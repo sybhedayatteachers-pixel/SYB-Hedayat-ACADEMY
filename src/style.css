@@ -17,18 +17,6 @@
 
 @layer base {
   body { @apply min-w-[360px] bg-pale text-ink; }
+  button { cursor: pointer; color: inherit; }
+  button:disabled { cursor: not-allowed; opacity: .45; }
 }
-
-@utility scrollbar-thin-soft {
-  scrollbar-width: thin;
-  scrollbar-color: #d9e2dd transparent;
-}
-
-.time-tag{display:inline-flex;flex-direction:column;line-height:1.3;gap:1px;vertical-align:middle}
-.time-tag .time-12{font-weight:600;white-space:nowrap}
-.time-tag em{font-style:normal;font-size:8px;font-weight:700;color:#39745c;background:#eaf4ee;border-radius:4px;padding:0 3px;margin-left:2px}
-.time-tag small{font-size:8px;color:#9aa39f;font-weight:500}
-.time-tag.empty{color:#9aa39f}
-.form-grid .time-tag{margin-top:4px}
-.agenda-item{grid-template-columns:64px 3px 1fr 25px}
-@media(max-width:900px){.agenda-item{grid-template-columns:56px 3px 1fr 20px}}

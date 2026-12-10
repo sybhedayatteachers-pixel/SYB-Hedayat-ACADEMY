@@ -82,7 +82,9 @@ Restart the dev server (stop it and run `npm run dev` again, or edit and save �
 
 ## 9. Team invitations (deploy only)
 
-The `/api/invite` endpoint is a Cloudflare Pages Function. It does not run under `npm run dev`.
+The `/api/invite` endpoint is a Cloudflare Pages Function. It runs only on Cloudflare Pages - not on a Worker that serves static assets only - and it does not run under `npm run dev`.
+
+Note: the app's `VITE_*` values are **build-time** variables. Set them where the build runs (for example Cloudflare Workers Builds → Settings → Build → Variables and secrets, or a local `.env.local`). The runtime "Variables and secrets" section of a static-assets-only Worker rejects entries by design; that message is expected.
 
 1. Push/deploy the repo to **Cloudflare Pages**.
    - Build command: `npm run build`
@@ -105,6 +107,8 @@ The `/api/invite` endpoint is a Cloudflare Pages Function. It does not run under
 | No login screen | Both `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` must be set. |
 | Invite returns 503 | Cloudflare secrets missing; this endpoint does not work in local dev. |
 | Invite returns 403 | Signed-in user is not an active Admin in `academy_members`. |
+| Cloudflare: "Variables cannot be added to a Worker that only has static assets" | Expected for a static site. Set `VITE_*` values as build variables (or in `.env.local`) and redeploy; nothing needs to be added at runtime. |
+| Settings no longer shows Supabase / ZenMux fields | Configuration moved to environment variables. See section 7 and `.env.example`. |
 
 ## Security notes
 
