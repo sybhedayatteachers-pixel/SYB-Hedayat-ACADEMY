@@ -50,7 +50,7 @@ static:{
   'empty-icon':'mb-[11px] grid h-[37px] w-[37px] place-items-center rounded-[11px] border border-[#e9efec] bg-[#fbfcfb] text-[#99aaa1]',
   'agenda-list':'px-[18px] py-[3px] max-[650px]:px-3 max-[650px]:py-0.5',
   'agenda-item':'grid min-h-[64px] grid-cols-[47px_3px_1fr_25px] items-center gap-3 border-b border-[#f1f3f2] last:border-0 max-[650px]:grid-cols-[41px_3px_1fr_20px] max-[650px]:gap-2',
-  'agenda-time':'text-[11px] font-semibold text-[#52615a]',
+  'agenda-time':'whitespace-nowrap text-[11px] font-semibold text-[#52615a] [&_em]:hidden [&_small]:hidden',
   'agenda-details':'min-w-0',
   'agenda-title':'flex items-center gap-[7px]',
   'agenda-meta':'mt-[6px] flex gap-[13px] max-[650px]:gap-2',
