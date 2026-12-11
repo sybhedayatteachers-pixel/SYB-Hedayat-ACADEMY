@@ -17,9 +17,11 @@ import {
   Video,
 } from 'lucide-react';
 import {
+  ACADEMY_FEE_PLANS,
   ENTITY_KEYS,
   TABLES,
   WEEKDAYS,
+  feeForPlan,
   genId,
   normalize,
   parseWeekdays,
@@ -144,19 +146,43 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
     return Array.from(names).sort();
   }, [data.students, data.demos, values.name, values.studentName]);
 
+  const standardFees = new Set(ACADEMY_FEE_PLANS.map((p) => p.fee));
+
   const change = (k, v) =>
-    setValues((prev) => ({
-      ...prev,
-      [k]: v,
-      ...(k === 'studyTogether' && !v ? { sharedConfirmed: false } : {}),
-    }));
+    setValues((prev) => {
+      const next = {
+        ...prev,
+        [k]: v,
+        ...(k === 'studyTogether' && !v ? { sharedConfirmed: false } : {}),
+      };
+      if (k === 'plan' && ['students', 'demos', 'intake'].includes(table)) {
+        const matchedFee = feeForPlan(v);
+        if (matchedFee && (!String(prev.fee || '').trim() || standardFees.has(String(prev.fee || '').trim()))) {
+          next.fee = matchedFee;
+        }
+      }
+      return next;
+    });
 
   const selectedDays = useMemo(() => parseWeekdays(values.days), [values.days]);
   const toggleDay = (day) => {
     const nextDays = selectedDays.includes(day)
       ? selectedDays.filter((d) => d !== day)
       : [...selectedDays, day].sort((a, b) => WEEKDAYS.indexOf(a) - WEEKDAYS.indexOf(b));
-    change('days', nextDays.join(', '));
+    setValues((prev) => {
+      const next = { ...prev, days: nextDays.join(', ') };
+      if (['students', 'demos', 'intake'].includes(table) && nextDays.length >= 2 && nextDays.length <= 5) {
+        const curPlan = String(prev.plan || '').trim();
+        if (!curPlan || /^[2-5]\s*days?\s*(a\s*)?week$/i.test(curPlan)) {
+          next.plan = `${nextDays.length} days a week`;
+          const matchedFee = feeForPlan(next.plan);
+          if (matchedFee && (!String(prev.fee || '').trim() || standardFees.has(String(prev.fee || '').trim()))) {
+            next.fee = matchedFee;
+          }
+        }
+      }
+      return next;
+    });
   };
 
   const availabilityCheck = useMemo(() => {
@@ -479,10 +505,11 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
               ) : (
                 <input
                   type={type}
+                  list={key === 'plan' && ['students', 'demos', 'intake'].includes(table) ? 'academy-plans-list' : undefined}
                   required={isRequired}
                   value={values[key] || ''}
                   onChange={(e) => change(key, e.target.value)}
-                  placeholder={type === 'time' ? 'HH:MM' : key === 'fee' ? 'e.g. 2000' : ''}
+                  placeholder={type === 'time' ? 'HH:MM' : key === 'fee' ? 'e.g. 3000 / 4000 / 5000 / 6000' : key === 'plan' ? 'e.g. 3 days a week' : ''}
                   className={inputCls}
                 />
               )}
@@ -639,6 +666,15 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                 </div>
               )}
           </div>
+        )}
+        {['students', 'demos', 'intake'].includes(table) && (
+          <datalist id="academy-plans-list">
+            {ACADEMY_FEE_PLANS.map((p) => (
+              <option key={p.label} value={p.label}>
+                {p.formatted}
+              </option>
+            ))}
+          </datalist>
         )}
       </form>
     </ModalShell>
@@ -861,6 +897,15 @@ export function InviteModal({ onInvite, onClose }) {
             Invitations are sent securely to authorized staff members. Public sign-ups remain disabled.
           </span>
         </div>
+        {['students', 'demos', 'intake'].includes(table) && (
+          <datalist id="academy-plans-list">
+            {ACADEMY_FEE_PLANS.map((p) => (
+              <option key={p.label} value={p.label}>
+                {p.formatted}
+              </option>
+            ))}
+          </datalist>
+        )}
       </form>
     </ModalShell>
   );

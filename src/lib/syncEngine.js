@@ -337,11 +337,30 @@ export function hydrateAndRepairData(raw) {
     allDay: Boolean(ev.allDay),
   }));
 
-  // Compute live needsAttention for intake records
-  next.intake = next.intake.map((row) => ({
-    ...row,
-    needsAttention: computeIntakeAttention(row, next),
-  }));
+  // Keep intake rows synced with enrolled student records before computing needsAttention
+  next.intake = next.intake.map((row) => {
+    const stu = next.students.find(
+      (s) => s.id === row.id || (row.name && normalize(s.name) === normalize(row.name))
+    );
+    const syncedRow =
+      stu && stu.status === 'Enrolled'
+        ? {
+            ...row,
+            teacher: stu.teacher || row.teacher || '',
+            days: stu.days || row.days || '',
+            plan: stu.plan || row.plan || '',
+            fee: stu.fee || row.fee || '',
+            paymentAmount: stu.paymentAmount || row.paymentAmount || '',
+            payment: stu.payment || row.payment || 'Pending',
+            rosterStatus: 'Enrolled',
+            enrollmentRequest: 'Enrolled',
+          }
+        : row;
+    return {
+      ...syncedRow,
+      needsAttention: computeIntakeAttention(syncedRow, next),
+    };
+  });
 
   syncEnrollmentAndDemoTasks(next);
 
@@ -512,6 +531,18 @@ export function syncEnrollmentAndDemoTasks(next, refDate = todayISO()) {
       });
     } else {
       resolveAutoTask(demoTaskId);
+    }
+  }
+
+  // Resolve orphaned auto-tasks if linked student or demo was deleted
+  const stuIdSet = new Set((next.students || []).map((s) => s.id));
+  const demoIdSet = new Set((next.demos || []).map((d) => d.id));
+  for (const t of next.tasks) {
+    if (t.status === 'Done') continue;
+    if ((t.id.startsWith('AUTO-PAY-') || t.id.startsWith('AUTO-ENR-')) && !stuIdSet.has(t.linkedId)) {
+      resolveAutoTask(t.id);
+    } else if (t.id.startsWith('AUTO-DEMO-STATUS-') && !demoIdSet.has(t.linkedId)) {
+      resolveAutoTask(t.id);
     }
   }
 
@@ -2173,6 +2204,22 @@ export function upsertRecord(data, table, record) {
 
     syncZoomBinding(next, saved.name, 'Student', saved.zoom, saved.link);
 
+    // Sync students -> leads
+    next.leads = next.leads.map((ld) => {
+      const matched =
+        (saved.sourceLeadId && ld.id === saved.sourceLeadId) ||
+        (oldNameNorm && normalize(ld.name) === oldNameNorm) ||
+        normalize(ld.name) === normalize(saved.name);
+      if (!matched) return ld;
+      return {
+        ...ld,
+        name: saved.name,
+        teacher: saved.teacher || ld.teacher,
+        contact: saved.contact || ld.contact,
+        whatsapp: saved.whatsapp || ld.whatsapp,
+      };
+    });
+
     // Sync students -> intake
     const stuIntakeIdx = next.intake.findIndex(
       (i) => i.id === saved.id || normalize(i.name) === normalize(saved.name)
@@ -2261,11 +2308,78 @@ export function upsertRecord(data, table, record) {
       } else {
         next.students.unshift(stuPatch);
       }
+
+      const targetStu = sIdx >= 0 ? next.students[sIdx] : next.students[0];
+      const intakeDays = parseWeekdays(saved.days || targetStu.days);
+      if (saved.teacher || intakeDays.length > 0) {
+        for (const sl of next.slots) {
+          if (
+            (sl.studentId === targetStu.id || normalize(sl.studentName) === normalize(targetStu.name)) &&
+            sl.status !== 'Closed'
+          ) {
+            if (saved.teacher) sl.teacher = saved.teacher;
+            sl.studentId = targetStu.id;
+            sl.studentName = targetStu.name;
+          }
+        }
+        if (intakeDays.length > 0 && targetStu.time) {
+          for (const day of intakeDays) {
+            const hasDay = next.slots.some(
+              (sl) =>
+                (sl.studentId === targetStu.id || normalize(sl.studentName) === normalize(targetStu.name)) &&
+                sl.weekday === day &&
+                sl.status !== 'Closed'
+            );
+            if (!hasDay) {
+              next.slots.push({
+                id: genId('W'),
+                studentId: targetStu.id,
+                studentName: targetStu.name,
+                teacher: saved.teacher || targetStu.teacher || '',
+                weekday: day,
+                time: targetStu.time,
+                duration: 30,
+                status: 'Active',
+                from: targetStu.joined || today,
+                until: '',
+              });
+            }
+          }
+        }
+        next.sessions = next.sessions.map((ss) => {
+          if (
+            (ss.student === targetStu.id || normalize(ss.name) === normalize(targetStu.name)) &&
+            ss.date >= today &&
+            !MARK_SET.has(ss.studentMark) &&
+            !MARK_SET.has(ss.teacherMark)
+          ) {
+            return {
+              ...ss,
+              student: targetStu.id,
+              name: targetStu.name,
+              teacher: saved.teacher || ss.teacher,
+            };
+          }
+          return ss;
+        });
+      }
+      syncZoomBinding(next, targetStu.name, 'Student', targetStu.zoom, targetStu.link);
+      saved.needsAttention = computeIntakeAttention(saved, next);
     }
   }
 
   if (table === 'slots') {
     recomputeStudentDaysFromSlots(next, saved.studentId, saved.studentName);
+    const linkedStu = findStudentFor(next.students, saved.studentId || saved.studentName);
+    next.intake = next.intake.map((i) => {
+      if (i.id !== saved.studentId && normalize(i.name) !== normalize(saved.studentName)) return i;
+      const updated = {
+        ...i,
+        teacher: linkedStu?.teacher || saved.teacher || i.teacher || '',
+        days: linkedStu?.days || i.days || '',
+      };
+      return { ...updated, needsAttention: computeIntakeAttention(updated, next) };
+    });
     next.sessions = next.sessions.map((ss) => {
       if (ss.date < today || MARK_SET.has(ss.studentMark) || MARK_SET.has(ss.teacherMark)) return ss;
       const d = new Date(`${ss.date}T12:00:00`);
@@ -2318,6 +2432,11 @@ export function upsertRecord(data, table, record) {
       next.events = next.events.map((ev) =>
         normalize(ev.teacher) === oldNorm ? { ...ev, teacher: newName } : ev
       );
+      next.intake = next.intake.map((row) => {
+        if (normalize(row.teacher) !== oldNorm) return row;
+        const updated = { ...row, teacher: newName };
+        return { ...updated, needsAttention: computeIntakeAttention(updated, next) };
+      });
     }
     syncZoomBinding(next, saved.name, 'Teacher', saved.zoom, saved.link);
   }
@@ -2343,6 +2462,62 @@ export function upsertRecord(data, table, record) {
         teacher: saved.teacher || next.leads[leadIdx].teacher,
       };
     }
+
+    next.intake = next.intake.map((row) => {
+      const matched =
+        row.sourceDemoId === saved.id || (dNorm && normalize(row.name) === dNorm);
+      if (!matched) return row;
+      const updated = {
+        ...row,
+        teacher: saved.teacher || row.teacher || '',
+        course: saved.course || row.course || '',
+        contact: saved.contact || row.contact || '',
+        whatsapp: saved.whatsapp || row.whatsapp || '',
+        fee: saved.fee || row.fee || '',
+        paymentAmount: saved.paymentAmount || row.paymentAmount || '',
+        plan: saved.plan || row.plan || '',
+        days: saved.days || row.days || '',
+        payment: saved.payment === 'Paid' ? 'Paid' : row.payment || 'Pending',
+      };
+      return { ...updated, needsAttention: computeIntakeAttention(updated, next) };
+    });
+  }
+
+  if (table === 'leads') {
+    const oldNorm = normalize(oldRecord?.name);
+    const lNorm = normalize(saved.name);
+    next.demos = next.demos.map((dm) => {
+      const matched =
+        (saved.demoId && dm.id === saved.demoId) ||
+        (oldNorm && normalize(dm.name) === oldNorm) ||
+        (lNorm && normalize(dm.name) === lNorm);
+      if (!matched) return dm;
+      return {
+        ...dm,
+        name: saved.name || dm.name,
+        contact: saved.contact || dm.contact,
+        whatsapp: saved.whatsapp || dm.whatsapp,
+        course: saved.course || dm.course,
+        teacher: dm.teacher || saved.teacher || '',
+      };
+    });
+    next.intake = next.intake.map((row) => {
+      const matched =
+        row.sourceLeadId === saved.id ||
+        (oldNorm && normalize(row.name) === oldNorm) ||
+        (lNorm && normalize(row.name) === lNorm);
+      if (!matched) return row;
+      const updated = {
+        ...row,
+        name: saved.name || row.name,
+        contact: saved.contact || row.contact,
+        whatsapp: saved.whatsapp || row.whatsapp,
+        email: saved.email || row.email,
+        course: saved.course || row.course,
+        teacher: row.teacher || saved.teacher || '',
+      };
+      return { ...updated, needsAttention: computeIntakeAttention(updated, next) };
+    });
   }
 
   if (table === 'zoom') {
@@ -2358,6 +2533,11 @@ export function upsertRecord(data, table, record) {
         normalize(s.name) === pNorm
           ? { ...s, zoom: saved.id, link: saved.meeting || s.link }
           : s
+      );
+      next.intake = next.intake.map((row) =>
+        normalize(row.name) === pNorm
+          ? { ...row, zoom: saved.id, link: saved.meeting || row.link }
+          : row
       );
     }
   }
@@ -2411,6 +2591,10 @@ export function deleteRecordSynced(data, table, row) {
         s.zoom === row.id || (pNorm && normalize(s.name) === pNorm) ? { ...s, zoom: '' } : s
       );
     }
+  }
+
+  if (['students', 'demos', 'slots', 'intake'].includes(table)) {
+    syncEnrollmentAndDemoTasks(next);
   }
 
   return next;

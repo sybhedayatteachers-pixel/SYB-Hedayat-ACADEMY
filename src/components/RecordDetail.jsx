@@ -4,6 +4,7 @@ import {
   CalendarPlus,
   Check,
   CheckSquare,
+  Copy,
   ExternalLink,
   GraduationCap,
   Plus,
@@ -12,7 +13,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { TABLES, fmtFee, normalize, prettyDate, todayISO } from '../lib/constants.js';
+import { TABLES, buildPaymentShareText, fmtFee, normalize, prettyDate, todayISO } from '../lib/constants.js';
 import {
   checkTeacherAvailability,
   getStudentMissingEnrollmentFields,
@@ -34,6 +35,7 @@ export function RecordDetail({
   onClose,
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [copiedPayment, setCopiedPayment] = useState(false);
 
   const studentSummary = useMemo(
     () => (table === 'students' ? getStudentSummary(row, data) : null),
@@ -122,6 +124,31 @@ export function RecordDetail({
                 }
               >
                 <Sparkles size={13} /> Ask Assistant
+              </Button>
+            )}
+            {['students', 'demos', 'leads'].includes(table) && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={async () => {
+                  const text = buildPaymentShareText({
+                    studentName: row.name,
+                    plan: row.plan,
+                    fee: row.fee,
+                    includePlans: true,
+                    includeAccount: true,
+                  });
+                  try {
+                    await navigator.clipboard.writeText(text);
+                    setCopiedPayment(true);
+                    setTimeout(() => setCopiedPayment(false), 1800);
+                  } catch {
+                    // Ignore clipboard block
+                  }
+                }}
+              >
+                {copiedPayment ? <Check size={13} /> : <Copy size={13} />}
+                {copiedPayment ? 'Copied Payment Info' : 'Copy Payment Info'}
               </Button>
             )}
             <Button

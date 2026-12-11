@@ -69,6 +69,76 @@ export const EVENT_CATEGORIES = [
 ];
 export const EVENT_STATUSES = ['Scheduled', 'Confirmed', 'Completed', 'Cancelled'];
 
+export const ACADEMY_FEE_PLANS = [
+  { daysPerWeek: 2, label: '2 days a week', fee: '3000', formatted: '3,000 PKR/month' },
+  { daysPerWeek: 3, label: '3 days a week', fee: '4000', formatted: '4,000 PKR/month' },
+  { daysPerWeek: 4, label: '4 days a week', fee: '5000', formatted: '5,000 PKR/month' },
+  { daysPerWeek: 5, label: '5 days a week', fee: '6000', formatted: '6,000 PKR/month' },
+];
+
+export const ACADEMY_PAYMENT_DETAILS = {
+  academyName: 'SYB Hedayat Academy',
+  bankName: 'HBL (Habib Bank Limited)',
+  accountTitle: 'Shaheryaar',
+  accountNumber: '53117000249203',
+  iban: 'PK53HABB0053117000249203',
+  branch: 'IBB LAKE CITY BR, LHR',
+  qrImagePath: '/hbl-qr.png',
+};
+
+export function feeForPlan(planText) {
+  const s = String(planText || '').trim().toLowerCase();
+  if (!s) return '';
+  const m = s.match(/\b([2-5])\b/);
+  if (!m) return '';
+  const match = ACADEMY_FEE_PLANS.find((p) => String(p.daysPerWeek) === m[1]);
+  return match ? match.fee : '';
+}
+
+export function buildPaymentShareText({
+  studentName = '',
+  plan = '',
+  fee = '',
+  includePlans = true,
+  includeAccount = true,
+} = {}) {
+  const lines = [];
+  const cleanName = String(studentName || '').trim();
+  const greeting = cleanName ? `Assalamu Alaikum ${cleanName},` : 'Assalamu Alaikum,';
+  lines.push(greeting);
+  lines.push('');
+
+  if (includePlans) {
+    const matchedFee = String(fee || '').trim() || feeForPlan(plan);
+    if (plan && matchedFee) {
+      lines.push(`Selected Plan (${plan}): PKR ${matchedFee}/month`);
+      lines.push('');
+    } else if (matchedFee) {
+      lines.push(`Monthly Fee: PKR ${matchedFee}/month`);
+      lines.push('');
+    } else {
+      lines.push(`${ACADEMY_PAYMENT_DETAILS.academyName} — Monthly Fee Plans:`);
+      for (const p of ACADEMY_FEE_PLANS) {
+        lines.push(`- ${p.label}: ${p.formatted}`);
+      }
+      lines.push('');
+    }
+  }
+
+  if (includeAccount) {
+    lines.push('Bank Account Details for Fee Payment:');
+    lines.push(`Bank: ${ACADEMY_PAYMENT_DETAILS.bankName}`);
+    lines.push(`Account Title: ${ACADEMY_PAYMENT_DETAILS.accountTitle}`);
+    lines.push(`Account Number: ${ACADEMY_PAYMENT_DETAILS.accountNumber}`);
+    lines.push(`IBAN: ${ACADEMY_PAYMENT_DETAILS.iban}`);
+    lines.push(`Branch: ${ACADEMY_PAYMENT_DETAILS.branch}`);
+    lines.push('');
+    lines.push('Please share a screenshot after completing the transfer.');
+  }
+
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export const todayISO = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' });
 
 export function shiftDate(date, by) {

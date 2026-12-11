@@ -11,6 +11,7 @@ import {
   CheckSquare,
   ChevronRight,
   ClipboardList,
+  CreditCard,
   GraduationCap,
   LayoutDashboard,
   Link,
@@ -74,6 +75,7 @@ import { EventsPage } from './components/EventsPage.jsx';
 import { SchedulePage } from './components/SchedulePage.jsx';
 import { AttendancePage } from './components/AttendancePage.jsx';
 import { IssuesPage } from './components/IssuesPage.jsx';
+import { PaymentDetailsPage } from './components/PaymentDetailsPage.jsx';
 import { TeacherPayoutsPage } from './components/TeacherPayoutsPage.jsx';
 import { RecordsPage } from './components/RecordsPage.jsx';
 import { ImportModal, InviteModal, QuickAddModal, RecordFormModal } from './components/Modals.jsx';
@@ -307,7 +309,13 @@ function App() {
   }, []);
 
   const activeTable = useMemo(() => {
-    if (['Attendance', 'Schedule', 'Tasks', 'Events', 'Issues', 'Teacher Payouts'].includes(page)) return null;
+    if (
+      ['Attendance', 'Schedule', 'Tasks', 'Events', 'Issues', 'Teacher Payouts', 'Payment Details'].includes(
+        page
+      )
+    ) {
+      return null;
+    }
     return Object.entries(TABLES).find(([, cfg]) => cfg.title === page)?.[0] || null;
   }, [page]);
 
@@ -331,6 +339,7 @@ function App() {
           ['Leads', Users],
           ['Demos', Video],
           ['Students', GraduationCap],
+          ['Payment Details', CreditCard],
         ],
       ],
       [
@@ -416,6 +425,7 @@ function App() {
       'Leads',
       'Demos',
       'Students',
+      'Payment Details',
       'Teachers',
       'Teacher Payouts',
       'Zoom Accounts',
@@ -1473,6 +1483,8 @@ function App() {
               askPrompt={askPrompt}
             />
           )}
+
+          {page === 'Payment Details' && <PaymentDetailsPage data={data} onNotify={setToast} />}
 
           {page === 'Issues' && (
             <IssuesPage
