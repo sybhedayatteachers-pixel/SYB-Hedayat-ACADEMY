@@ -246,7 +246,7 @@ export const TABLES = {
       ['name', 'Name', 'text', true],
       ['route', 'Entry Route', 'select', 'Demo|Direct|Account only'],
       ['enrollmentRequest', 'Enrollment Status', 'select', 'Enrolled|Pending|Refused'],
-      ['rosterStatus', 'Current Stage', 'select', 'Enrolled|Lead'],
+      ['rosterStatus', 'Current Stage', 'select', 'Enrolled|Follow-up|Lead'],
       ['payment', 'Payment', 'select', 'Paid|Pending|Due|Free'],
       ['joined', 'Joining date', 'date'],
       ['teacher', 'Class teacher', 'teacher-select'],
@@ -257,7 +257,7 @@ export const TABLES = {
       ['paymentAmount', 'Amount paid (PKR)', 'text'],
       ['contact', 'Contact number', 'text'],
       ['whatsapp', 'WhatsApp number', 'text'],
-      ['email', 'Email', 'email'],
+      ['email', 'Personal email', 'email'],
       ['parent', 'Parent / guardian', 'text'],
       ['country', 'Country', 'text'],
       ['gender', 'Gender', 'select', 'Male|Female|Kids'],
@@ -267,6 +267,7 @@ export const TABLES = {
       ['webAccount', 'Portal email', 'text'],
       ['roll', 'Roll number', 'text'],
       ['paymentProof', 'Payment proof link / file', 'text'],
+      ['followup', 'Follow-up date', 'date'],
       ['sourceLeadId', 'Lead Reference', 'text'],
       ['sourceDemoId', 'Demo Reference', 'text'],
       ['needsAttention', 'Needs attention', 'text'],
@@ -282,10 +283,10 @@ export const TABLES = {
       ['course', 'Course', 'text'],
       ['teacher', 'Class teacher', 'teacher-select'],
       ['joined', 'Joining date', 'date'],
-      ['status', 'Status', 'select', 'Enrolled|Paused|Withdrawn'],
+      ['status', 'Status', 'select', 'Enrolled|Follow-up|Paused|Withdrawn'],
       ['contact', 'Contact number', 'text'],
       ['whatsapp', 'WhatsApp number', 'text'],
-      ['email', 'Email', 'email'],
+      ['email', 'Personal email', 'email'],
       ['parent', 'Parent / guardian', 'text'],
       ['country', 'Country', 'text'],
       ['plan', 'Classes per week / Plan', 'text'],
@@ -296,6 +297,7 @@ export const TABLES = {
       ['payment', 'Payment status', 'select', 'Paid|Pending|Due|Free'],
       ['paymentDate', 'Payment date', 'date'],
       ['paymentProof', 'Payment proof link / file', 'text'],
+      ['followup', 'Follow-up date', 'date'],
       ['roll', 'Roll number', 'text'],
       ['zoom', 'Zoom account', 'zoom-select'],
       ['link', 'Meeting link', 'url'],
@@ -318,6 +320,7 @@ export const TABLES = {
       ['end', 'End Time (PKT)', 'time'],
       ['contact', 'Contact number', 'text'],
       ['whatsapp', 'WhatsApp number', 'text'],
+      ['email', 'Personal email (optional)', 'email'],
       ['age', 'Age', 'text'],
       ['parent', 'Parent / guardian', 'text'],
       ['course', 'Course', 'text'],
@@ -330,8 +333,8 @@ export const TABLES = {
       ['backup3', 'Teacher 3', 'teacher-select'],
       ['response3', 'Response 3', 'select', 'Not called|No answer|Unavailable|Awaiting reply|Confirmed'],
       ['status', 'Demo status', 'select', 'Scheduled|Done|Successful|Unsuccessful|Not joining|No show|Cancelled'],
-      ['enrollment', 'Enrollment decision', 'select', 'Pending|Enrolled|Not enrolled'],
-      ['payment', 'Payment', 'select', 'Pending|Paid|Due'],
+      ['enrollment', 'Enrollment decision', 'select', 'Pending|Follow-up|Enrolled|Not enrolled'],
+      ['payment', 'Payment', 'select', 'Pending|Paid|Due|Free'],
       ['fee', 'Agreed fee (PKR)', 'text'],
       ['paymentAmount', 'Amount paid (PKR)', 'text'],
       ['plan', 'Classes per week / Plan', 'text'],
@@ -533,6 +536,10 @@ export function statusBadgeClass(status) {
     s === 'high' ||
     s === 'fee milestone' ||
     s === 'follow-up' ||
+    s === 'awaiting payment' ||
+    s === 'committed' ||
+    s === 'post-demo' ||
+    s === 'post-demo pending' ||
     s === 'demo class'
   ) {
     return 'bg-[#f7f1e5] text-gold border border-gold/20';
@@ -541,6 +548,7 @@ export function statusBadgeClass(status) {
     s.includes('not joining') ||
     s.includes('blocked') ||
     s.includes('conflict') ||
+    s === 'unpaid in students' ||
     s === 'absent' ||
     s === 'disabled' ||
     s === 'withdrawn' ||

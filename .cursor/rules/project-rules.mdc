@@ -53,6 +53,7 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 - Model routing: `meta/muse-ember-1.1` (Muse) is the default and is tried first; free ZenMux models auto-switch silently in order when one fails. Never display AI model names, model badges, or a model selector in the UI.
 - Do not display tab/section pickers (`Add tab`, `Focus section`) in the chat composer; the agent reads academy context automatically.
 - Always show transparent live thinking progress (step-by-step activity and streamed reasoning) while the agent works.
+- Always name students, demos, leads, and teachers by their proper name in replies and summaries — never by roll number/ID or vague "this student/demo". Sent prompts must be copyable and editable without undoing already-saved academy changes.
 - The chat panel opens in `compact` layout by default (a user-chosen size persists); responsiveness must hold from 320px phones to full screen.
 
 ### 3.2 Events & Calendar
@@ -65,7 +66,8 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 
 - **Strict No-Overlap + 1-Hour Buffer**: Every booking (regular class, demo, coverup) reserves `max(actualDuration, 60)` minutes from start time. Block any overlapping booking for the same teacher across all days of a student's weekly schedule.
 - **Single Demo-Only Spare-Slot Exception**: Strictly for demos (never regular enrollments or coverup classes), if a regular student is absent on that date, mark them `Absent` or `Excused` first before assigning the demo.
-- **Coverup Classes**: Missed regular classes (`Absent`/`Excused`) may be covered on another date/time only in a completely free 1-hour teacher window.
+- **Coverup Classes**: Missed regular classes (`Absent`/`Excused`) link bi-directionally to `Coverup` classes (`makeupForDate`), disallow duplicate active coverups for the same missed date, require a completely free 1-hour teacher window, and sync across Attendance, Schedule, Calendar, and Teacher Payouts.
+- **Student Attendance Calendar**: Clicking any student opens a monthly calendar marking Present, Absent, Excused, Coverup, and Pending class days with non-class off-days disabled, day-click class/teacher details, inline attendance marking, and 1-click coverup scheduling.
 - **Related Students & Shared-Class Exception**: Record `relatedTo`/`relationType`. Separate-study siblings require different teachers or 1-hour apart slots; sharing the same teacher at the exact same start time requires `studyTogether`, `relationNotes` (or `notes`), and explicit admin confirmation (`sharedConfirmed`).
 - **Issues Tab**: Dedicated **`Issues`** tab lists existing overlaps (excluding `Absent`/`Excused`-freed demo slots) with direct Edit and attendance actions.
 
@@ -74,9 +76,12 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 - **Conducted Regular & Coverup Classes Only**: Pay counts only conducted non-demo classes (`!cancelled`, `studentMark === 'Present'`, `teacherMark === 'Present'`, `conducted !== false`). Teacher attendance alone is not payable; demos are tracked as unpaid; teacher attendance tracks punctuality & progress only.
 - **Dedicated `Teacher Payouts` Page**: Shows payable conducted classes, non-conducted classes, unpaid demos, punctuality %, breakdown, month/all-time filter, and `.xlsx` export.
 
-### 3.5 Demo Status, Enrollment Data & Pending Tasks
+### 3.5 Demo Status, Follow-ups, Enrollment Payment Gate & Pending Tasks
 
-- Maintain every demo's status (past `Scheduled` demos auto-create follow-up tasks). Fee, `paymentAmount`, `plan`, and `days` are optional on demos and mandatory (with `Paid`/`Free` confirmation) on enrolled students — missing/unconfirmed items auto-create and auto-complete tasks in **Tasks**.
+- Maintain every demo's status (past `Scheduled` demos auto-create follow-up tasks).
+- **Payment Gate & Follow-ups**: Unpaid committed or post-demo students (`payment` not `Paid`/`Free`) must stay in **`Follow-ups`** (`status: 'Follow-up'`), never in active `Enrolled` Students, so they do not trigger missing-teacher/timing/timetable tasks. Existing unpaid students with no active classes are flagged in **`Follow-ups`** for 1-click move or payment confirmation.
+- Personal email is optional on demos/follow-ups but **required for enrolled students**: enrollment can proceed, a task is opened in Tasks, and it clears only after the email is added. Student details must have quick copy for email.
+- Fee, `paymentAmount`, `plan`, and `days` are optional on demos/follow-ups and mandatory (with `Paid`/`Free` confirmation) once promoted to `Enrolled` Students - missing/unconfirmed items on enrolled students auto-create and auto-complete tasks in **Tasks**.
 
 ### 3.6 Payment Details, Fee Plans & Quick Share
 
@@ -142,3 +147,6 @@ _(Add user-defined role, access control, and permission requirements here.)_
 - **2026-12-11**: Added Related Students & Shared-Class Exception rules in Section 3.3 (siblings/relatives studying together with explicit confirmation & notes vs separate teachers/times when studying separately) and synced all AI rule files.
 - **2026-12-11**: Added Demo Status, Enrollment Data & Pending Tasks rules in Section 3.5 and synced all AI rule files.
 - **2026-12-11**: Split detailed operations rules into `docs/rules/academy-operations.md` (keeping `AGENTS.md` under 15 KB), added Cross-System Sync rule (Section 5) and Payment Details, Fee Plans & Quick Share rule (Section 3.6), and synced all AI rule files.
+- **2026-12-11**: Added Follow-ups pipeline & Enrollment Payment Gate rule in Section 3.5 and `docs/rules/academy-operations.md`, keeping unpaid committed/post-demo students out of active `Enrolled` Students until payment is confirmed (`Paid`/`Free`), and synced all AI rule files.
+- **2026-12-11**: Added Student Attendance Calendar Modal (disabled off-days, day-click class/teacher details, inline marking) and synced Coverup Class ledger rules in Section 3.3 and `docs/rules/academy-operations.md`, and synced all AI rule files.
+- **2026-12-11**: Required proper names (never IDs or vague "this student/demo") in SYB Agent output and copy/edit of sent prompts without undoing saved changes (Section 3.1), and synced all AI rule files.

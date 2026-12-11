@@ -2,6 +2,7 @@ import {
   DATA_VERSION,
   ENTITY_KEYS,
   WEEKDAYS,
+  feeForPlan,
   genId,
   normalize,
   pad2,
@@ -9,6 +10,18 @@ import {
   shiftDate,
   todayISO,
 } from './constants.js';
+
+export const isPaymentConfirmed = (payment) => payment === 'Paid' || payment === 'Free';
+
+export function studentHasActiveSlots(data, stu) {
+  if (!stu) return false;
+  const sNorm = normalize(stu.name);
+  return (data?.slots || []).some(
+    (sl) =>
+      sl.status === 'Active' &&
+      ((stu.id && sl.studentId === stu.id) || (sNorm && normalize(sl.studentName) === sNorm))
+  );
+}
 
 const MARK_SET = new Set(['Present', 'Absent', 'Excused']);
 
@@ -30,6 +43,12 @@ const cloneData = (d) => ({
   tasks: Array.isArray(d?.tasks) ? d.tasks.map(cloneTask) : [],
   events: Array.isArray(d?.events) ? d.events.map((x) => ({ ...x })) : [],
   users: Array.isArray(d?.users) ? d.users.map((x) => ({ ...x })) : [],
+  agentChats: Array.isArray(d?.agentChats)
+    ? d.agentChats.map((c) => ({
+        ...c,
+        messages: Array.isArray(c?.messages) ? c.messages.map((m) => ({ ...m })) : [],
+      }))
+    : [],
 });
 
 const toMinutes = (t) => {
@@ -78,7 +97,7 @@ function isSameStudentEntity(idA, nameA, idB, nameB) {
 
 function isStudentStopped(data, studentId, studentName) {
   const stu = findStudentFor(data?.students || [], studentId || studentName);
-  return Boolean(stu && ['Paused', 'Withdrawn'].includes(stu.status));
+  return Boolean(stu && ['Paused', 'Withdrawn', 'Follow-up'].includes(stu.status));
 }
 
 export function hasValidSharedRelation(rec) {
@@ -244,7 +263,7 @@ export function hydrateAndRepairData(raw) {
         ? slot.status
         : 'Active',
     };
-    if (stu && ['Paused', 'Withdrawn'].includes(stu.status) && updated.status === 'Active') {
+    if (stu && ['Paused', 'Withdrawn', 'Follow-up'].includes(stu.status) && updated.status === 'Active') {
       updated.status = 'Paused';
     }
     return updated;
@@ -337,7 +356,7 @@ export function hydrateAndRepairData(raw) {
     allDay: Boolean(ev.allDay),
   }));
 
-  // Keep intake rows synced with enrolled student records before computing needsAttention
+  // Keep intake rows synced with enrolled / follow-up student records before computing needsAttention
   next.intake = next.intake.map((row) => {
     const stu = next.students.find(
       (s) => s.id === row.id || (row.name && normalize(s.name) === normalize(row.name))
@@ -355,7 +374,20 @@ export function hydrateAndRepairData(raw) {
             rosterStatus: 'Enrolled',
             enrollmentRequest: 'Enrolled',
           }
-        : row;
+        : stu && stu.status === 'Follow-up'
+          ? {
+              ...row,
+              teacher: stu.teacher || row.teacher || '',
+              days: stu.days || row.days || '',
+              plan: stu.plan || row.plan || '',
+              fee: stu.fee || row.fee || '',
+              paymentAmount: stu.paymentAmount || row.paymentAmount || '',
+              payment: stu.payment || row.payment || 'Pending',
+              followup: stu.followup || row.followup || '',
+              rosterStatus: 'Follow-up',
+              enrollmentRequest: 'Pending',
+            }
+          : row;
     return {
       ...syncedRow,
       needsAttention: computeIntakeAttention(syncedRow, next),
@@ -395,6 +427,9 @@ export function getStudentMissingEnrollmentFields(stu, data = {}) {
   );
 
   const missingFields = [];
+  if (!String(stu.email || '').trim()) {
+    missingFields.push('Personal email');
+  }
   if (stu.payment !== 'Free' && !String(stu.fee || '').trim()) {
     missingFields.push('Monthly fee');
   }
@@ -601,7 +636,7 @@ export function recurringFor(date, data) {
     if (slot.from && slot.from > date) return false;
     if (slot.until && slot.until < date) return false;
     const stu = findStudentFor(data.students || [], slot.studentId || slot.studentName);
-    if (stu && ['Paused', 'Withdrawn'].includes(stu.status)) return false;
+    if (stu && ['Paused', 'Withdrawn', 'Follow-up'].includes(stu.status)) return false;
     return true;
   });
 }
@@ -677,6 +712,7 @@ export function getStudentSummary(student, data) {
   const events = (data?.events || []).filter(
     (ev) => sNorm && normalize(ev.student) === sNorm
   );
+  const coverupLedger = getStudentCoverupLedger(student, data);
 
   return {
     slots,
@@ -692,6 +728,10 @@ export function getStudentSummary(student, data) {
     zoomAccount,
     tasks,
     events,
+    coverupLedger,
+    coverupCompletedCount: coverupLedger.completedCoverupCount,
+    coverupScheduledCount: coverupLedger.scheduledCoverupCount,
+    needsCoverupCount: coverupLedger.needsCoverupCount,
   };
 }
 
@@ -1389,7 +1429,9 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
 
   // 2. Weekly timetable slots in Review status
   const reviewSlotsByStu = new Map();
-  for (const sl of (data?.slots || []).filter((s) => s.status === 'Review')) {
+  for (const sl of (data?.slots || []).filter(
+    (s) => s.status === 'Review' && !isStudentStopped(data, s.studentId, s.studentName)
+  )) {
     const key = sl.studentName || sl.studentId;
     if (!reviewSlotsByStu.has(key)) reviewSlotsByStu.set(key, []);
     reviewSlotsByStu.get(key).push(sl);
@@ -1835,7 +1877,7 @@ function checkBookingConflict(data, table, clean, existingId, oldRecord = null) 
 
   if (table === 'students') {
     const effStatus = clean.status || oldRecord?.status || 'Enrolled';
-    if (['Paused', 'Withdrawn'].includes(effStatus)) return null;
+    if (['Paused', 'Withdrawn', 'Follow-up'].includes(effStatus)) return null;
     const effTeacher = clean.teacher ?? oldRecord?.teacher ?? '';
     const effTime = clean.time ?? oldRecord?.time ?? '';
     let targetDays = parseWeekdays(clean.days ?? oldRecord?.days ?? '');
@@ -1883,7 +1925,7 @@ function checkBookingConflict(data, table, clean, existingId, oldRecord = null) 
     const isEnrolled = clean.rosterStatus === 'Enrolled' || clean.enrollmentRequest === 'Enrolled';
     if (isEnrolled && clean.teacher) {
       const existingStu = findStudentFor(data.students || [], clean.id || clean.name);
-      if (existingStu && !['Paused', 'Withdrawn'].includes(existingStu.status)) {
+      if (existingStu && !['Paused', 'Withdrawn', 'Follow-up'].includes(existingStu.status)) {
         const effTime = existingStu.time || '';
         const targetDays = parseWeekdays(existingStu.days).length
           ? parseWeekdays(existingStu.days)
@@ -1978,9 +2020,57 @@ export function upsertRecord(data, table, record) {
   }
 
   const oldRecord = existingId ? next[table].find((x) => x.id === existingId) : null;
+  let movedToFollowUp = false;
+
+  if (table === 'students') {
+    const effStatus = clean.status ?? oldRecord?.status ?? 'Enrolled';
+    const effPayment = clean.payment ?? oldRecord?.payment ?? 'Pending';
+    if (!existingId && effStatus === 'Enrolled' && !isPaymentConfirmed(effPayment)) {
+      clean.status = 'Follow-up';
+      movedToFollowUp = true;
+    } else if (existingId && oldRecord?.status === 'Follow-up' && clean.status === 'Enrolled' && !isPaymentConfirmed(effPayment)) {
+      return { ok: false, error: 'Confirm payment as Paid or Free before enrolling this student into Students.' };
+    }
+  }
+
+  if (table === 'intake') {
+    const effRoster = clean.rosterStatus ?? oldRecord?.rosterStatus ?? 'Lead';
+    const effReq = clean.enrollmentRequest ?? oldRecord?.enrollmentRequest ?? 'Pending';
+    const effPayment = clean.payment ?? oldRecord?.payment ?? 'Pending';
+    if ((effRoster === 'Enrolled' || effReq === 'Enrolled') && !isPaymentConfirmed(effPayment)) {
+      const existingStu = findStudentFor(next.students, existingId || clean.id || clean.name);
+      if (!(existingStu && existingStu.status === 'Enrolled' && studentHasActiveSlots(next, existingStu))) {
+        clean.rosterStatus = 'Follow-up';
+        clean.enrollmentRequest = 'Pending';
+        movedToFollowUp = true;
+      }
+    }
+  }
+
   const conflict = checkBookingConflict(next, table, clean, existingId, oldRecord);
   if (conflict) {
     return { ok: false, error: conflict };
+  }
+
+  if (table === 'sessions' && clean.type === 'Coverup' && clean.makeupForDate && !clean.cancelled) {
+    const stu = findStudentFor(next.students, clean.student || clean.name);
+    const sId = stu?.id || clean.student || '';
+    const sName = stu?.name || clean.name || '';
+    const duplicateCoverup = (next.sessions || []).find(
+      (ss) =>
+        ss.id !== existingId &&
+        !ss.cancelled &&
+        ss.type === 'Coverup' &&
+        !isAbsenceMark(ss.studentMark) &&
+        ss.makeupForDate === clean.makeupForDate &&
+        isSameStudentEntity(sId, sName, ss.student, sessionStudentName(ss))
+    );
+    if (duplicateCoverup) {
+      return {
+        ok: false,
+        error: `A coverup class for ${clean.makeupForDate} is already scheduled on ${duplicateCoverup.date} (${duplicateCoverup.time || 'time TBD'}).`,
+      };
+    }
   }
 
   const today = todayISO();
@@ -2075,7 +2165,7 @@ export function upsertRecord(data, table, record) {
       );
     }
 
-    const isStopped = ['Paused', 'Withdrawn'].includes(saved.status);
+    const isStopped = ['Paused', 'Withdrawn', 'Follow-up'].includes(saved.status);
     if (isStopped) {
       next.slots = next.slots.map((sl) =>
         (sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)) &&
@@ -2094,7 +2184,7 @@ export function upsertRecord(data, table, record) {
             )
         );
       }
-    } else if (oldRecord && ['Paused', 'Withdrawn'].includes(oldRecord.status) && saved.status === 'Enrolled') {
+    } else if (oldRecord && ['Paused', 'Withdrawn', 'Follow-up'].includes(oldRecord.status) && saved.status === 'Enrolled') {
       next.slots = next.slots.map((sl) =>
         (sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)) &&
         sl.status === 'Paused'
@@ -2135,7 +2225,7 @@ export function upsertRecord(data, table, record) {
           if (existingSlot.status !== 'Review' || (saved.teacher && saved.time)) {
             existingSlot.status = slotStatus;
           }
-        } else if (targetTime) {
+        } else if (targetTime && !isStopped) {
           next.slots.push({
             id: genId('W'),
             studentId: saved.id,
@@ -2204,7 +2294,27 @@ export function upsertRecord(data, table, record) {
 
     syncZoomBinding(next, saved.name, 'Student', saved.zoom, saved.link);
 
-    // Sync students -> leads
+    // Sync students -> demos & leads (including Follow-up -> Enrolled transition)
+    const promotedFromFollowUp = oldRecord?.status === 'Follow-up' && saved.status === 'Enrolled';
+    if (promotedFromFollowUp) {
+      next.demos = next.demos.map((dm) => {
+        const matched =
+          (saved.sourceDemoId && dm.id === saved.sourceDemoId) ||
+          (oldNameNorm && normalize(dm.name) === oldNameNorm) ||
+          normalize(dm.name) === normalize(saved.name);
+        if (!matched || dm.status === 'Cancelled' || dm.status === 'Not joining') return dm;
+        return {
+          ...dm,
+          status: 'Successful',
+          enrollment: 'Enrolled',
+          payment: saved.payment || dm.payment,
+          fee: saved.fee || dm.fee,
+          paymentAmount: saved.paymentAmount || dm.paymentAmount,
+          teacher: saved.teacher || dm.teacher,
+        };
+      });
+    }
+
     next.leads = next.leads.map((ld) => {
       const matched =
         (saved.sourceLeadId && ld.id === saved.sourceLeadId) ||
@@ -2217,6 +2327,7 @@ export function upsertRecord(data, table, record) {
         teacher: saved.teacher || ld.teacher,
         contact: saved.contact || ld.contact,
         whatsapp: saved.whatsapp || ld.whatsapp,
+        ...(promotedFromFollowUp ? { status: 'Converted' } : {}),
       };
     });
 
@@ -2244,8 +2355,9 @@ export function upsertRecord(data, table, record) {
       link: saved.link || '',
       webAccount: saved.webAccount || '',
       roll: saved.roll || '',
-      rosterStatus: saved.status === 'Enrolled' ? 'Enrolled' : 'Lead',
-      enrollmentRequest: saved.status === 'Enrolled' ? 'Enrolled' : 'Pending',
+      followup: saved.followup || '',
+      rosterStatus: saved.status === 'Enrolled' ? 'Enrolled' : saved.status === 'Follow-up' ? 'Follow-up' : 'Lead',
+      enrollmentRequest: saved.status === 'Enrolled' ? 'Enrolled' : saved.status === 'Withdrawn' ? 'Refused' : 'Pending',
     };
     if (stuIntakeIdx >= 0) {
       next.intake[stuIntakeIdx] = {
@@ -2365,6 +2477,43 @@ export function upsertRecord(data, table, record) {
       }
       syncZoomBinding(next, targetStu.name, 'Student', targetStu.zoom, targetStu.link);
       saved.needsAttention = computeIntakeAttention(saved, next);
+    } else if (saved.rosterStatus === 'Follow-up') {
+      const sIdx = next.students.findIndex(
+        (s) => s.id === saved.id || normalize(s.name) === normalize(saved.name)
+      );
+      const stuPatch = {
+        id: saved.id,
+        name: saved.name,
+        course: saved.course || '',
+        teacher: saved.teacher || '',
+        joined: saved.joined || '',
+        status: 'Follow-up',
+        contact: saved.contact || '',
+        whatsapp: saved.whatsapp || '',
+        email: saved.email || '',
+        parent: saved.parent || '',
+        country: saved.country || '',
+        plan: saved.plan || '',
+        days: saved.days || '',
+        fee: saved.fee || '',
+        payment: saved.payment || 'Pending',
+        paymentAmount: saved.paymentAmount || '',
+        paymentDate: saved.paymentDate || '',
+        paymentProof: saved.paymentProof || '',
+        followup: saved.followup || '',
+        notes: saved.notes || '',
+      };
+      if (sIdx >= 0) {
+        next.students[sIdx] = { ...next.students[sIdx], ...stuPatch };
+      } else {
+        next.students.unshift(stuPatch);
+      }
+      next.slots = next.slots.map((sl) =>
+        (sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)) && sl.status !== 'Closed'
+          ? { ...sl, status: 'Paused' }
+          : sl
+      );
+      saved.needsAttention = computeIntakeAttention(saved, next);
     }
   }
 
@@ -2451,7 +2600,7 @@ export function upsertRecord(data, table, record) {
     );
     if (leadIdx >= 0) {
       const targetStatus =
-        saved.enrollment === 'Enrolled' || saved.status === 'Successful'
+        saved.enrollment === 'Enrolled'
           ? 'Converted'
           : saved.status === 'Not joining'
             ? 'Not Interested'
@@ -2477,7 +2626,11 @@ export function upsertRecord(data, table, record) {
         paymentAmount: saved.paymentAmount || row.paymentAmount || '',
         plan: saved.plan || row.plan || '',
         days: saved.days || row.days || '',
-        payment: saved.payment === 'Paid' ? 'Paid' : row.payment || 'Pending',
+        followup: saved.followup || row.followup || '',
+        payment: isPaymentConfirmed(saved.payment) ? saved.payment : row.payment || 'Pending',
+        ...(saved.enrollment === 'Follow-up' && row.rosterStatus !== 'Enrolled'
+          ? { rosterStatus: 'Follow-up', enrollmentRequest: 'Pending' }
+          : {}),
       };
       return { ...updated, needsAttention: computeIntakeAttention(updated, next) };
     });
@@ -2546,7 +2699,7 @@ export function upsertRecord(data, table, record) {
     syncEnrollmentAndDemoTasks(next);
   }
 
-  return { ok: true, data: next, record: saved };
+  return { ok: true, data: next, record: saved, movedToFollowUp };
 }
 
 export function deleteRecordSynced(data, table, row) {
@@ -2837,6 +2990,31 @@ export function enrollStudentFromDemo(data, demoId, overrides = {}) {
   if (!demo) return { ok: false, error: 'Demo record not found.' };
 
   const existingStu = findStudentFor(data.students || [], demo.name);
+  const effectivePayment =
+    overrides.payment ||
+    (demo.payment === 'Paid' ? 'Paid' : demo.payment === 'Free' ? 'Free' : existingStu?.payment || 'Pending');
+
+  if (!isPaymentConfirmed(effectivePayment)) {
+    const res = moveToFollowUp(data, {
+      demoId: demo.id,
+      studentId: existingStu?.id || '',
+      name: overrides.name || demo.name,
+      course: overrides.course || demo.course || '',
+      teacher: overrides.teacher || demo.teacher || demo.backup1 || '',
+      contact: overrides.contact || demo.contact || '',
+      whatsapp: overrides.whatsapp || demo.whatsapp || '',
+      email: overrides.email ?? demo.email ?? existingStu?.email ?? '',
+      days: overrides.days || demo.days || '',
+      plan: overrides.plan || demo.plan || existingStu?.plan || '',
+      fee: overrides.fee || demo.fee || existingStu?.fee || '',
+      time: overrides.time || demo.time || '',
+      followupDate: overrides.followup || demo.followup || todayISO(),
+      notes: overrides.notes || demo.notes || '',
+    });
+    if (!res.ok) return res;
+    return { ok: true, data: res.data, student: res.student, movedToFollowUp: true };
+  }
+
   const studentPayload = {
     ...(existingStu ? { ...existingStu, _existing: existingStu.id } : {}),
     name: overrides.name || demo.name,
@@ -2846,12 +3024,13 @@ export function enrollStudentFromDemo(data, demoId, overrides = {}) {
     status: 'Enrolled',
     contact: overrides.contact || demo.contact || '',
     whatsapp: overrides.whatsapp || demo.whatsapp || '',
+    email: overrides.email ?? demo.email ?? existingStu?.email ?? '',
     days: overrides.days || demo.days || '',
     plan: overrides.plan || demo.plan || existingStu?.plan || '',
     time: overrides.time || demo.time || '',
-    payment: overrides.payment || (demo.payment === 'Paid' ? 'Paid' : 'Pending'),
+    payment: effectivePayment,
     paymentAmount: overrides.paymentAmount || demo.paymentAmount || existingStu?.paymentAmount || '',
-    fee: overrides.fee || demo.fee || existingStu?.fee || '',
+    fee: overrides.fee || demo.fee || existingStu?.fee || feeForPlan(overrides.plan || demo.plan) || '',
     relatedTo: overrides.relatedTo ?? demo.relatedTo ?? existingStu?.relatedTo ?? '',
     relationType: overrides.relationType ?? demo.relationType ?? existingStu?.relationType ?? '',
     studyTogether: overrides.studyTogether ?? demo.studyTogether ?? existingStu?.studyTogether ?? false,
@@ -2868,6 +3047,9 @@ export function enrollStudentFromDemo(data, demoId, overrides = {}) {
     _existing: demo.id,
     status: 'Successful',
     enrollment: 'Enrolled',
+    payment: effectivePayment,
+    fee: studentPayload.fee || demo.fee || '',
+    paymentAmount: studentPayload.paymentAmount || demo.paymentAmount || '',
     teacher: studentPayload.teacher || demo.teacher,
   });
   if (!demoResult.ok) return demoResult;
@@ -2882,7 +3064,7 @@ export function enrollStudentFromDemo(data, demoId, overrides = {}) {
   );
   syncEnrollmentAndDemoTasks(next, today);
 
-  return { ok: true, data: next, student: stuResult.record };
+  return { ok: true, data: next, student: stuResult.record, movedToFollowUp: false };
 }
 
 export function convertLeadToDemo(data, leadId, demoOverrides = {}) {
@@ -2929,7 +3111,7 @@ export function auditAndRepairDatabase(data) {
           message: `Slot ${sl.id} (${sl.studentName}) is not linked by student ID (${stu.id}).`,
         });
       }
-      if (['Paused', 'Withdrawn'].includes(stu.status) && sl.status === 'Active') {
+      if (['Paused', 'Withdrawn', 'Follow-up'].includes(stu.status) && sl.status === 'Active') {
         issues.push({
           severity: 'high',
           category: 'Status mismatch',
@@ -3324,5 +3506,955 @@ export function getScheduleConflicts(data) {
     const dateCmp = (b.date || '9999-99-99').localeCompare(a.date || '9999-99-99');
     if (dateCmp !== 0) return dateCmp;
     return (a.time || '').localeCompare(b.time || '');
+  });
+}
+
+function resolveLinkedEntities(data, target = {}) {
+  const students = data?.students || [];
+  const demos = data?.demos || [];
+  const intake = data?.intake || [];
+  const leads = data?.leads || [];
+
+  const targetName = target.name || target.studentName || '';
+  const nameNorm = normalize(targetName);
+
+  const student =
+    (target.studentId && students.find((s) => s.id === target.studentId)) ||
+    (target.id && students.find((s) => s.id === target.id)) ||
+    (nameNorm && students.find((s) => normalize(s.name) === nameNorm)) ||
+    null;
+
+  const resolvedNorm = normalize(student?.name || targetName);
+
+  const demo =
+    (target.demoId && demos.find((d) => d.id === target.demoId)) ||
+    (target.sourceDemoId && demos.find((d) => d.id === target.sourceDemoId)) ||
+    (target.id && demos.find((d) => d.id === target.id)) ||
+    (resolvedNorm && demos.find((d) => normalize(d.name) === resolvedNorm)) ||
+    null;
+
+  const intakeRow =
+    (target.intakeId && intake.find((i) => i.id === target.intakeId)) ||
+    (student?.id && intake.find((i) => i.id === student.id)) ||
+    (demo?.id && intake.find((i) => i.sourceDemoId === demo.id)) ||
+    (target.id && intake.find((i) => i.id === target.id)) ||
+    (resolvedNorm && intake.find((i) => normalize(i.name) === resolvedNorm)) ||
+    null;
+
+  const lead =
+    (target.leadId && leads.find((l) => l.id === target.leadId)) ||
+    (demo?.id && leads.find((l) => l.demoId === demo.id)) ||
+    (student?.sourceLeadId && leads.find((l) => l.id === student.sourceLeadId)) ||
+    (target.id && leads.find((l) => l.id === target.id)) ||
+    (resolvedNorm && leads.find((l) => normalize(l.name) === resolvedNorm)) ||
+    null;
+
+  return { student, demo, intakeRow, lead };
+}
+
+export function getFollowUpPipeline(data, refDate = todayISO()) {
+  const students = data?.students || [];
+  const demos = data?.demos || [];
+  const intake = data?.intake || [];
+  const leads = data?.leads || [];
+
+  const byKey = new Map();
+  const keyFor = (name, fallbackId) => normalize(name) || `id:${fallbackId}`;
+
+  const ensureEntry = (name, fallbackId) => {
+    const k = keyFor(name, fallbackId);
+    if (!byKey.has(k)) {
+      byKey.set(k, {
+        name: name || '',
+        student: null,
+        demo: null,
+        intakeRow: null,
+        lead: null,
+      });
+    }
+    const entry = byKey.get(k);
+    if (!entry.name && name) entry.name = name;
+    return entry;
+  };
+
+  for (const s of students) {
+    const e = ensureEntry(s.name, s.id);
+    if (!e.student) e.student = s;
+  }
+  for (const d of demos) {
+    const e = ensureEntry(d.name, d.id);
+    if (!e.demo || (e.demo.status === 'Cancelled' && d.status !== 'Cancelled')) {
+      e.demo = d;
+    }
+  }
+  for (const i of intake) {
+    const e = ensureEntry(i.name, i.id);
+    if (!e.intakeRow) e.intakeRow = i;
+  }
+  for (const l of leads) {
+    const e = ensureEntry(l.name, l.id);
+    if (!e.lead) e.lead = l;
+  }
+
+  const items = [];
+
+  for (const entry of byKey.values()) {
+    const { student, demo, intakeRow, lead } = entry;
+
+    // Skip withdrawn/paused students or refused/cancelled/not-joining without an explicit Follow-up flag
+    if (student && ['Paused', 'Withdrawn'].includes(student.status)) continue;
+    if (
+      student &&
+      student.status === 'Enrolled' &&
+      (isPaymentConfirmed(student.payment) || studentHasActiveSlots(data, student))
+    ) {
+      continue;
+    }
+
+    if (!student && demo) {
+      if (['Cancelled', 'Not joining', 'Unsuccessful', 'No show'].includes(demo.status)) continue;
+      if (demo.enrollment === 'Not enrolled' || demo.enrollment === 'Enrolled') continue;
+    }
+
+    if (!student && !demo && intakeRow) {
+      if (intakeRow.enrollmentRequest === 'Refused' || intakeRow.rosterStatus === 'Enrolled') continue;
+    }
+
+    let category = '';
+    const commitHint = /expected|commit|will pay|ready|join|agreed|confirm|follow/i.test(
+      `${demo?.notes || ''} ${intakeRow?.notes || ''}`
+    );
+
+    if (
+      student?.status === 'Follow-up' ||
+      demo?.enrollment === 'Follow-up' ||
+      intakeRow?.rosterStatus === 'Follow-up' ||
+      (demo &&
+        ['Done', 'Successful'].includes(demo.status) &&
+        demo.enrollment === 'Pending' &&
+        (demo.status === 'Successful' || commitHint))
+    ) {
+      category = 'awaiting-payment';
+    } else if (
+      student &&
+      student.status === 'Enrolled' &&
+      !isPaymentConfirmed(student.payment) &&
+      !studentHasActiveSlots(data, student)
+    ) {
+      category = 'unpaid-roster';
+    } else if (demo && demo.status === 'Done' && demo.enrollment === 'Pending') {
+      category = 'post-demo';
+    } else {
+      continue;
+    }
+
+    const plan = student?.plan || demo?.plan || intakeRow?.plan || '';
+    const explicitFee = student?.fee || demo?.fee || intakeRow?.fee || '';
+    const suggestedFee = feeForPlan(plan);
+    const fee = explicitFee || suggestedFee || '';
+    const followupDate = student?.followup || demo?.followup || intakeRow?.followup || '';
+    const isOverdue = Boolean(followupDate && followupDate < refDate);
+
+    const categoryLabel =
+      category === 'awaiting-payment'
+        ? 'Awaiting Payment'
+        : category === 'unpaid-roster'
+          ? 'Unpaid in Students'
+          : 'Post-Demo Pending';
+
+    items.push({
+      uid: student?.id || demo?.id || intakeRow?.id || keyFor(entry.name, Math.random()),
+      category,
+      categoryLabel,
+      name: student?.name || demo?.name || intakeRow?.name || lead?.name || 'Student',
+      course: student?.course || demo?.course || intakeRow?.course || lead?.course || '',
+      teacher:
+        student?.teacher ||
+        demo?.teacher ||
+        demo?.backup1 ||
+        intakeRow?.teacher ||
+        lead?.teacher ||
+        '',
+      plan,
+      fee,
+      suggestedFee,
+      payment: student?.payment || demo?.payment || intakeRow?.payment || 'Pending',
+      paymentAmount: student?.paymentAmount || demo?.paymentAmount || intakeRow?.paymentAmount || '',
+      contact: student?.contact || demo?.contact || intakeRow?.contact || lead?.contact || '',
+      whatsapp: student?.whatsapp || demo?.whatsapp || intakeRow?.whatsapp || lead?.whatsapp || '',
+      email: student?.email || intakeRow?.email || lead?.email || '',
+      demoDate: demo?.date || '',
+      demoStatus: demo?.status || '',
+      followupDate,
+      isOverdue,
+      days: student?.days || demo?.days || intakeRow?.days || '',
+      time: student?.time || demo?.time || '',
+      notes: [student?.notes, demo?.notes, intakeRow?.notes].filter(Boolean).join(' · '),
+      studentId: student?.id || '',
+      demoId: demo?.id || '',
+      intakeId: intakeRow?.id || '',
+      leadId: lead?.id || '',
+      studentRecord: student,
+      demoRecord: demo,
+      intakeRecord: intakeRow,
+      leadRecord: lead,
+    });
+  }
+
+  const catRank = { 'awaiting-payment': 0, 'unpaid-roster': 1, 'post-demo': 2 };
+  items.sort((a, b) => {
+    const cDiff = (catRank[a.category] ?? 9) - (catRank[b.category] ?? 9);
+    if (cDiff !== 0) return cDiff;
+    if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+    const fDiff = (a.followupDate || '9999-99-99').localeCompare(b.followupDate || '9999-99-99');
+    if (fDiff !== 0) return fDiff;
+    return (b.demoDate || '').localeCompare(a.demoDate || '');
+  });
+
+  return {
+    items,
+    counts: {
+      total: items.length,
+      awaitingPayment: items.filter((x) => x.category === 'awaiting-payment').length,
+      unpaidRoster: items.filter((x) => x.category === 'unpaid-roster').length,
+      postDemo: items.filter((x) => x.category === 'post-demo').length,
+      overdue: items.filter((x) => x.isOverdue).length,
+    },
+  };
+}
+
+export function moveToFollowUp(data, target = {}) {
+  const { student, demo, intakeRow, lead } = resolveLinkedEntities(data, target);
+  const today = todayISO();
+  const next = cloneData(data);
+
+  const name = target.name || student?.name || demo?.name || intakeRow?.name || lead?.name || '';
+  if (!name) return { ok: false, error: 'Student name is required for follow-up.' };
+
+  const plan = target.plan ?? student?.plan ?? demo?.plan ?? intakeRow?.plan ?? '';
+  const fee =
+    target.fee ?? student?.fee ?? demo?.fee ?? intakeRow?.fee ?? feeForPlan(plan) ?? '';
+  const followupDate =
+    target.followupDate ?? target.followup ?? student?.followup ?? demo?.followup ?? intakeRow?.followup ?? today;
+  const teacher = target.teacher ?? student?.teacher ?? demo?.teacher ?? intakeRow?.teacher ?? lead?.teacher ?? '';
+  const course = target.course ?? student?.course ?? demo?.course ?? intakeRow?.course ?? lead?.course ?? '';
+  const contact = target.contact ?? student?.contact ?? demo?.contact ?? intakeRow?.contact ?? lead?.contact ?? '';
+  const whatsapp = target.whatsapp ?? student?.whatsapp ?? demo?.whatsapp ?? intakeRow?.whatsapp ?? lead?.whatsapp ?? '';
+  const email = target.email ?? student?.email ?? intakeRow?.email ?? lead?.email ?? '';
+  const days = target.days ?? student?.days ?? demo?.days ?? intakeRow?.days ?? '';
+  const time = target.time ?? student?.time ?? demo?.time ?? '';
+  const payment =
+    isPaymentConfirmed(target.payment)
+      ? 'Pending'
+      : target.payment ||
+        (student && !isPaymentConfirmed(student.payment) ? student.payment : '') ||
+        demo?.payment ||
+        'Pending';
+  const notes = target.notes ?? student?.notes ?? demo?.notes ?? intakeRow?.notes ?? '';
+
+  let savedStudent = null;
+  if (student) {
+    next.students = next.students.map((s) => {
+      if (s.id !== student.id) return s;
+      savedStudent = {
+        ...s,
+        status: 'Follow-up',
+        payment,
+        plan,
+        fee,
+        teacher,
+        course,
+        contact,
+        whatsapp,
+        email,
+        days,
+        time,
+        followup: followupDate,
+        notes,
+      };
+      return savedStudent;
+    });
+  } else {
+    savedStudent = {
+      id: genId('P'),
+      name,
+      course,
+      teacher,
+      joined: '',
+      status: 'Follow-up',
+      contact,
+      whatsapp,
+      email,
+      plan,
+      fee,
+      paymentAmount: '',
+      days,
+      time,
+      payment,
+      followup: followupDate,
+      notes,
+      ...(demo?.id ? { sourceDemoId: demo.id } : {}),
+      ...(lead?.id ? { sourceLeadId: lead.id } : {}),
+    };
+    next.students.unshift(savedStudent);
+  }
+
+  // Pause any non-closed weekly slots so Follow-up students never schedule active classes
+  next.slots = next.slots.map((sl) =>
+    (sl.studentId === savedStudent.id || normalize(sl.studentName) === normalize(savedStudent.name)) &&
+    sl.status !== 'Closed'
+      ? { ...sl, status: 'Paused' }
+      : sl
+  );
+
+  if (demo) {
+    next.demos = next.demos.map((d) =>
+      d.id !== demo.id
+        ? d
+        : {
+            ...d,
+            status: d.status === 'Scheduled' ? 'Done' : d.status || 'Done',
+            enrollment: 'Follow-up',
+            followup: followupDate,
+            plan: plan || d.plan || '',
+            fee: fee || d.fee || '',
+            teacher: teacher || d.teacher || '',
+            notes: notes || d.notes || '',
+          }
+    );
+  }
+
+  const intakePatch = {
+    name: savedStudent.name,
+    course,
+    teacher,
+    contact,
+    whatsapp,
+    email,
+    plan,
+    days,
+    fee,
+    payment,
+    followup: followupDate,
+    rosterStatus: 'Follow-up',
+    enrollmentRequest: 'Pending',
+    ...(demo?.id ? { sourceDemoId: demo.id } : {}),
+    ...(lead?.id ? { sourceLeadId: lead.id } : {}),
+  };
+  if (intakeRow) {
+    next.intake = next.intake.map((row) => {
+      if (row.id !== intakeRow.id) return row;
+      const updated = { ...row, ...intakePatch };
+      return { ...updated, needsAttention: computeIntakeAttention(updated, next) };
+    });
+  } else {
+    next.intake.unshift({
+      id: savedStudent.id,
+      route: demo ? 'Demo' : 'Direct',
+      ...intakePatch,
+      needsAttention: computeIntakeAttention({ id: savedStudent.id, ...intakePatch }, next),
+    });
+  }
+
+  if (lead && lead.status !== 'Converted') {
+    next.leads = next.leads.map((l) =>
+      l.id === lead.id ? { ...l, status: demo ? 'Demo Booked' : 'Contacted', teacher: teacher || l.teacher } : l
+    );
+  }
+
+  syncEnrollmentAndDemoTasks(next, today);
+  return { ok: true, data: next, student: savedStudent };
+}
+
+export function confirmPaymentAndEnroll(data, target = {}, paymentData = {}) {
+  const { student, demo, intakeRow, lead } = resolveLinkedEntities(data, target);
+  const paymentStatus = paymentData.payment;
+  if (!isPaymentConfirmed(paymentStatus)) {
+    return { ok: false, error: 'Select Paid or Free to confirm payment and enroll.' };
+  }
+
+  const name = paymentData.name || target.name || student?.name || demo?.name || intakeRow?.name || lead?.name || '';
+  if (!name) return { ok: false, error: 'Student name is required.' };
+
+  const plan = paymentData.plan ?? target.plan ?? student?.plan ?? demo?.plan ?? intakeRow?.plan ?? '';
+  const fee =
+    paymentStatus === 'Free'
+      ? String(paymentData.fee ?? '0')
+      : String(
+          paymentData.fee ?? target.fee ?? student?.fee ?? demo?.fee ?? intakeRow?.fee ?? feeForPlan(plan) ?? ''
+        ).trim();
+  const paymentAmount =
+    paymentStatus === 'Free'
+      ? String(paymentData.paymentAmount ?? '0')
+      : String(
+          paymentData.paymentAmount ??
+            target.paymentAmount ??
+            student?.paymentAmount ??
+            demo?.paymentAmount ??
+            intakeRow?.paymentAmount ??
+            ''
+        ).trim();
+
+  if (paymentStatus === 'Paid' && !fee) {
+    return { ok: false, error: 'Enter monthly fee (PKR) before enrolling this student.' };
+  }
+  if (paymentStatus === 'Paid' && !paymentAmount) {
+    return { ok: false, error: 'Enter amount paid (PKR) before confirming Paid status.' };
+  }
+
+  const today = todayISO();
+  const teacher = paymentData.teacher ?? target.teacher ?? student?.teacher ?? demo?.teacher ?? demo?.backup1 ?? intakeRow?.teacher ?? lead?.teacher ?? '';
+  const days = paymentData.days ?? target.days ?? student?.days ?? demo?.days ?? intakeRow?.days ?? '';
+  const time = paymentData.time ?? target.time ?? student?.time ?? demo?.time ?? '';
+  const course = paymentData.course ?? target.course ?? student?.course ?? demo?.course ?? intakeRow?.course ?? lead?.course ?? '';
+
+  const studentPayload = {
+    ...(student ? { ...student, _existing: student.id } : {}),
+    name,
+    course,
+    teacher,
+    joined: paymentData.joined || student?.joined || today,
+    status: 'Enrolled',
+    contact: paymentData.contact ?? student?.contact ?? demo?.contact ?? intakeRow?.contact ?? lead?.contact ?? '',
+    whatsapp: paymentData.whatsapp ?? student?.whatsapp ?? demo?.whatsapp ?? intakeRow?.whatsapp ?? lead?.whatsapp ?? '',
+    email: paymentData.email ?? student?.email ?? demo?.email ?? intakeRow?.email ?? lead?.email ?? '',
+    plan,
+    days,
+    time,
+    fee,
+    payment: paymentStatus,
+    paymentAmount,
+    paymentDate: paymentData.paymentDate || today,
+    paymentProof: paymentData.paymentProof ?? student?.paymentProof ?? '',
+    notes: paymentData.notes ?? student?.notes ?? demo?.notes ?? '',
+    ...(demo?.id ? { sourceDemoId: demo.id } : {}),
+    ...(lead?.id ? { sourceLeadId: lead.id } : {}),
+  };
+
+  const stuRes = upsertRecord(data, 'students', studentPayload);
+  if (!stuRes.ok) return stuRes;
+
+  const next = cloneData(stuRes.data);
+
+  if (demo) {
+    next.demos = next.demos.map((d) =>
+      d.id !== demo.id
+        ? d
+        : {
+            ...d,
+            status: 'Successful',
+            enrollment: 'Enrolled',
+            payment: paymentStatus,
+            fee,
+            paymentAmount,
+            plan: plan || d.plan || '',
+            days: days || d.days || '',
+            teacher: teacher || d.teacher || '',
+          }
+    );
+  }
+
+  if (lead) {
+    next.leads = next.leads.map((l) =>
+      l.id !== lead.id ? l : { ...l, status: 'Converted', teacher: teacher || l.teacher || '' }
+    );
+  }
+
+  if (intakeRow) {
+    next.intake = next.intake.map((row) => {
+      if (row.id !== intakeRow.id && row.id !== stuRes.record.id) return row;
+      const updated = {
+        ...row,
+        teacher: teacher || row.teacher || '',
+        course: course || row.course || '',
+        plan: plan || row.plan || '',
+        days: days || row.days || '',
+        fee,
+        payment: paymentStatus,
+        paymentAmount,
+        paymentDate: paymentData.paymentDate || today,
+        rosterStatus: 'Enrolled',
+        enrollmentRequest: 'Enrolled',
+      };
+      return { ...updated, needsAttention: computeIntakeAttention(updated, next) };
+    });
+  }
+
+  if (demo) {
+    next.tasks = next.tasks.map((t) =>
+      t.linkedTable === 'demos' && t.linkedId === demo.id && t.status !== 'Done'
+        ? { ...t, status: 'Done', completedAt: today }
+        : t
+    );
+  }
+
+  syncEnrollmentAndDemoTasks(next, today);
+  return { ok: true, data: next, student: stuRes.record };
+}
+
+export function updateFollowUpDetails(data, target = {}, patch = {}) {
+  const { student, demo, intakeRow } = resolveLinkedEntities(data, target);
+  const next = cloneData(data);
+  const nextPlan = patch.plan !== undefined ? patch.plan : student?.plan ?? demo?.plan ?? intakeRow?.plan ?? '';
+  const nextFee =
+    patch.fee !== undefined
+      ? patch.fee
+      : patch.plan !== undefined && feeForPlan(patch.plan)
+        ? feeForPlan(patch.plan)
+        : student?.fee ?? demo?.fee ?? intakeRow?.fee ?? '';
+
+  const applyCommon = (rec, isStu = false) => ({
+    ...rec,
+    ...(patch.followupDate !== undefined ? { followup: patch.followupDate } : {}),
+    ...(patch.followup !== undefined ? { followup: patch.followup } : {}),
+    ...(patch.plan !== undefined ? { plan: nextPlan } : {}),
+    ...(patch.fee !== undefined || (patch.plan !== undefined && nextFee) ? { fee: nextFee } : {}),
+    ...(patch.teacher !== undefined ? { teacher: patch.teacher } : {}),
+    ...(patch.course !== undefined ? { course: patch.course } : {}),
+    ...(patch.contact !== undefined ? { contact: patch.contact } : {}),
+    ...(patch.whatsapp !== undefined ? { whatsapp: patch.whatsapp } : {}),
+    ...(patch.days !== undefined ? { days: patch.days } : {}),
+    ...(patch.time !== undefined ? { time: patch.time } : {}),
+    ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+    ...(isStu && patch.payment !== undefined ? { payment: patch.payment } : {}),
+  });
+
+  if (student) {
+    next.students = next.students.map((s) => (s.id === student.id ? applyCommon(s, true) : s));
+  }
+  if (demo) {
+    next.demos = next.demos.map((d) => (d.id === demo.id ? applyCommon(d, false) : d));
+  }
+  if (intakeRow) {
+    next.intake = next.intake.map((row) => {
+      if (row.id !== intakeRow.id) return row;
+      const updated = applyCommon(row, false);
+      return { ...updated, needsAttention: computeIntakeAttention(updated, next) };
+    });
+  }
+
+  syncEnrollmentAndDemoTasks(next);
+  return { ok: true, data: next };
+}
+
+export function markFollowUpNotJoining(data, target = {}, reason = '') {
+  const { student, demo, intakeRow, lead } = resolveLinkedEntities(data, target);
+  const next = cloneData(data);
+  const today = todayISO();
+  const reasonNote = String(reason || '').trim();
+  const mergeNotes = (existing) =>
+    reasonNote ? [existing, `Not joining: ${reasonNote}`].filter(Boolean).join(' · ') : existing || '';
+
+  if (student) {
+    next.students = next.students.map((s) =>
+      s.id !== student.id
+        ? s
+        : { ...s, status: 'Withdrawn', notes: mergeNotes(s.notes) }
+    );
+    next.slots = next.slots.map((sl) =>
+      (sl.studentId === student.id || normalize(sl.studentName) === normalize(student.name)) &&
+      sl.status !== 'Closed'
+        ? { ...sl, status: 'Paused' }
+        : sl
+    );
+  }
+
+  if (demo) {
+    next.demos = next.demos.map((d) =>
+      d.id !== demo.id
+        ? d
+        : {
+            ...d,
+            status: 'Not joining',
+            enrollment: 'Not enrolled',
+            notes: mergeNotes(d.notes),
+          }
+    );
+  }
+
+  if (lead) {
+    next.leads = next.leads.map((l) =>
+      l.id !== lead.id ? l : { ...l, status: 'Not Interested', notes: mergeNotes(l.notes) }
+    );
+  }
+
+  if (intakeRow) {
+    next.intake = next.intake.map((row) => {
+      if (row.id !== intakeRow.id) return row;
+      const updated = {
+        ...row,
+        rosterStatus: 'Lead',
+        enrollmentRequest: 'Refused',
+        notes: mergeNotes(row.notes),
+      };
+      return { ...updated, needsAttention: computeIntakeAttention(updated, next) };
+    });
+  }
+
+  next.tasks = next.tasks.map((t) => {
+    if (t.status === 'Done') return t;
+    const matched =
+      (demo?.id && t.linkedTable === 'demos' && t.linkedId === demo.id) ||
+      (student?.id && t.linkedTable === 'students' && t.linkedId === student.id);
+    return matched ? { ...t, status: 'Done', completedAt: today } : t;
+  });
+
+  syncEnrollmentAndDemoTasks(next, today);
+  return { ok: true, data: next };
+}
+
+export function getStudentCoverupLedger(student, data) {
+  if (!student) {
+    return {
+      missedItems: [],
+      coverupSessions: [],
+      coverupByMissedDate: {},
+      missedByCoverupId: {},
+      needsCoverupCount: 0,
+      scheduledCoverupCount: 0,
+      completedCoverupCount: 0,
+    };
+  }
+
+  const sNorm = normalize(student.name);
+  const allSessions = (data?.sessions || []).filter(
+    (s) =>
+      !s.cancelled &&
+      s.type !== 'Demo' &&
+      (isSameStudentEntity(student.id, student.name, s.student, sessionStudentName(s)) ||
+        (sNorm && normalize(sessionStudentName(s)) === sNorm))
+  );
+
+  const missedSessions = allSessions
+    .filter((s) => s.type !== 'Coverup' && isAbsenceMark(s.studentMark))
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.time || '').localeCompare(b.time || ''));
+
+  const coverupSessions = allSessions
+    .filter((s) => s.type === 'Coverup')
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.time || '').localeCompare(b.time || ''));
+
+  const coverupByMissedDate = {};
+  const missedByCoverupId = {};
+  const missedItems = [];
+
+  for (const m of missedSessions) {
+    const activeCoverup = coverupSessions.find(
+      (c) =>
+        !isAbsenceMark(c.studentMark) &&
+        ((c.makeupForSessionId && c.makeupForSessionId === m.id) ||
+          (c.makeupForDate && c.makeupForDate === m.date))
+    );
+    const anyCoverup =
+      activeCoverup ||
+      coverupSessions.find(
+        (c) =>
+          (c.makeupForSessionId && c.makeupForSessionId === m.id) ||
+          (c.makeupForDate && c.makeupForDate === m.date)
+      ) ||
+      null;
+
+    const status = activeCoverup
+      ? isSessionConducted(activeCoverup)
+        ? 'Covered'
+        : 'Coverup Scheduled'
+      : 'Needs Coverup';
+
+    if (activeCoverup && m.date) {
+      coverupByMissedDate[m.date] = activeCoverup;
+      missedByCoverupId[activeCoverup.id] = m;
+    } else if (anyCoverup && !missedByCoverupId[anyCoverup.id]) {
+      missedByCoverupId[anyCoverup.id] = m;
+    }
+
+    missedItems.push({
+      session: m,
+      coverup: activeCoverup || anyCoverup,
+      status,
+    });
+  }
+
+  for (const c of coverupSessions) {
+    if (!missedByCoverupId[c.id] && c.makeupForDate) {
+      const m = missedSessions.find((x) => x.date === c.makeupForDate) || null;
+      if (m) missedByCoverupId[c.id] = m;
+    }
+  }
+
+  const needsCoverupCount = missedItems.filter((x) => x.status === 'Needs Coverup').length;
+  const scheduledCoverupCount = coverupSessions.filter(
+    (c) => !isSessionConducted(c) && !isAbsenceMark(c.studentMark)
+  ).length;
+  const completedCoverupCount = coverupSessions.filter((c) => isSessionConducted(c)).length;
+
+  return {
+    missedItems,
+    coverupSessions,
+    coverupByMissedDate,
+    missedByCoverupId,
+    needsCoverupCount,
+    scheduledCoverupCount,
+    completedCoverupCount,
+  };
+}
+
+export function getAllCoverupOverview(data) {
+  const needsCoverup = [];
+  const scheduledCoverups = [];
+  const completedCoverups = [];
+
+  for (const student of (data?.students || []).filter((s) => s.status !== 'Follow-up')) {
+    const ledger = getStudentCoverupLedger(student, data);
+    for (const item of ledger.missedItems) {
+      if (item.status === 'Needs Coverup') {
+        needsCoverup.push({ student, missedSession: item.session });
+      }
+    }
+    for (const c of ledger.coverupSessions) {
+      const missedSession = ledger.missedByCoverupId[c.id] || null;
+      if (isSessionConducted(c)) {
+        completedCoverups.push({ student, coverupSession: c, missedSession });
+      } else if (!isAbsenceMark(c.studentMark)) {
+        scheduledCoverups.push({ student, coverupSession: c, missedSession });
+      }
+    }
+  }
+
+  needsCoverup.sort((a, b) => (b.missedSession.date || '').localeCompare(a.missedSession.date || ''));
+  scheduledCoverups.sort((a, b) => (a.coverupSession.date || '').localeCompare(b.coverupSession.date || ''));
+  completedCoverups.sort((a, b) => (b.coverupSession.date || '').localeCompare(a.coverupSession.date || ''));
+
+  return {
+    needsCoverup,
+    scheduledCoverups,
+    completedCoverups,
+    counts: {
+      needsCoverup: needsCoverup.length,
+      scheduled: scheduledCoverups.length,
+      completed: completedCoverups.length,
+      total: needsCoverup.length + scheduledCoverups.length + completedCoverups.length,
+    },
+  };
+}
+
+export function getStudentAttendanceCalendar(student, data, yearInput, monthIndexInput) {
+  const today = todayISO();
+  const [defY, defM] = today.split('-').map(Number);
+  const year = Number.isFinite(Number(yearInput)) ? Number(yearInput) : defY;
+  const monthIndex = Number.isFinite(Number(monthIndexInput)) ? Number(monthIndexInput) : defM - 1;
+  const monthPrefix = `${year}-${pad2(monthIndex + 1)}`;
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const firstDay = new Date(year, monthIndex, 1, 12, 0, 0);
+  const leadingBlanks = (firstDay.getDay() + 6) % 7;
+  const monthLabel = firstDay.toLocaleDateString('en', { month: 'long', year: 'numeric' });
+
+  const sNorm = normalize(student?.name);
+  const rawSlots = (data?.slots || []).filter(
+    (sl) =>
+      sl.status !== 'Closed' &&
+      (isSameStudentEntity(student?.id, student?.name, sl.studentId, sl.studentName) ||
+        (sNorm && normalize(sl.studentName) === sNorm))
+  );
+
+  const weeklySlots =
+    rawSlots.length > 0
+      ? rawSlots
+      : student && student.status === 'Enrolled'
+        ? parseWeekdays(student.days).map((wd, idx) => ({
+            id: `virtual-${student.id}-${idx}`,
+            studentId: student.id,
+            studentName: student.name,
+            teacher: student.teacher || '',
+            weekday: wd,
+            time: student.time || '',
+            duration: 30,
+            status: 'Active',
+            from: student.joined || '',
+            until: '',
+          }))
+        : [];
+
+  const scheduledWeekdays = [...new Set(weeklySlots.map((sl) => sl.weekday).filter(Boolean))].sort(
+    (a, b) => WEEKDAYS.indexOf(a) - WEEKDAYS.indexOf(b)
+  );
+
+  const coverupLedger = getStudentCoverupLedger(student, data);
+
+  const studentSessionsInMonth = (data?.sessions || []).filter(
+    (s) =>
+      !s.cancelled &&
+      s.type !== 'Demo' &&
+      String(s.date || '').startsWith(monthPrefix) &&
+      (isSameStudentEntity(student?.id, student?.name, s.student, sessionStudentName(s)) ||
+        (sNorm && normalize(sessionStudentName(s)) === sNorm))
+  );
+
+  const days = [];
+  const summary = {
+    present: 0,
+    absent: 0,
+    excused: 0,
+    coverups: 0,
+    coverupsDone: 0,
+    pending: 0,
+    coveredMissed: 0,
+    needsCoverup: 0,
+  };
+
+  for (let dayNum = 1; dayNum <= daysInMonth; dayNum++) {
+    const dateStr = `${monthPrefix}-${pad2(dayNum)}`;
+    const weekday = weekdayOfDate(dateStr);
+    const persisted = studentSessionsInMonth
+      .filter((s) => s.date === dateStr)
+      .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+
+    const matchingSlots =
+      student?.status === 'Follow-up'
+        ? []
+        : weeklySlots.filter((sl) => {
+            if (sl.weekday !== weekday) return false;
+            const effFrom = sl.from || student?.joined || '';
+            const effUntil = sl.until || '';
+            if (effFrom && effFrom > dateStr) return false;
+            if (effUntil && effUntil < dateStr) return false;
+            if (dateStr > today && (sl.status !== 'Active' || ['Paused', 'Withdrawn'].includes(student?.status))) {
+              return false;
+            }
+            if (sl.status === 'Paused' && dateStr >= today) return false;
+            return true;
+          });
+
+    const hasPersistedRegular = persisted.some((s) => s.type !== 'Coverup');
+    const templates =
+      !hasPersistedRegular && matchingSlots.length > 0
+        ? [
+            {
+              id: `template-${matchingSlots[0].id}-${dateStr}`,
+              slotId: matchingSlots[0].id,
+              student: student?.id || '',
+              name: student?.name || '',
+              type: 'Class',
+              date: dateStr,
+              time: matchingSlots[0].time || student?.time || '',
+              duration: Number(matchingSlots[0].duration) || 30,
+              teacher: matchingSlots[0].teacher || student?.teacher || '',
+              studentMark: '',
+              teacherMark: '',
+              conducted: false,
+              reviewed: false,
+              status: 'Scheduled',
+              notes: '',
+              template: true,
+            },
+          ]
+        : [];
+
+    const sessions = [...persisted, ...templates].sort((a, b) =>
+      (a.time || '').localeCompare(b.time || '')
+    );
+
+    const isActive = sessions.length > 0;
+    const regularSessions = sessions.filter((s) => s.type !== 'Coverup');
+    const coverupSessions = sessions.filter((s) => s.type === 'Coverup');
+    const hasCoverup = coverupSessions.length > 0;
+    const coveredBy = coverupLedger.coverupByMissedDate[dateStr] || null;
+
+    let state = 'disabled';
+    if (isActive) {
+      if (regularSessions.length > 0) {
+        const primary = regularSessions[0];
+        if (primary.studentMark === 'Present') {
+          state = 'present';
+          summary.present++;
+        } else if (primary.studentMark === 'Absent') {
+          state = 'absent';
+          summary.absent++;
+          if (coveredBy) summary.coveredMissed++;
+          else summary.needsCoverup++;
+        } else if (primary.studentMark === 'Excused') {
+          state = 'excused';
+          summary.excused++;
+          if (coveredBy) summary.coveredMissed++;
+          else summary.needsCoverup++;
+        } else if (dateStr < today) {
+          state = 'unmarked';
+          summary.pending++;
+        } else {
+          state = 'scheduled';
+          summary.pending++;
+        }
+      }
+
+      if (hasCoverup) {
+        summary.coverups += coverupSessions.length;
+        const doneCount = coverupSessions.filter((c) => isSessionConducted(c)).length;
+        summary.coverupsDone += doneCount;
+        if (regularSessions.length === 0) {
+          if (doneCount > 0) {
+            state = 'coverup-done';
+          } else if (coverupSessions.every((c) => isAbsenceMark(c.studentMark))) {
+            state = 'coverup-missed';
+          } else {
+            state = 'coverup-scheduled';
+            summary.pending++;
+          }
+        }
+      }
+    }
+
+    days.push({
+      dayNum,
+      date: dateStr,
+      weekday,
+      isToday: dateStr === today,
+      isPast: dateStr < today,
+      isActive,
+      state,
+      hasCoverup,
+      coveredBy,
+      sessions,
+    });
+  }
+
+  return {
+    year,
+    monthIndex,
+    monthLabel,
+    leadingBlanks,
+    days,
+    scheduledWeekdays,
+    summary,
+    coverupLedger,
+  };
+}
+
+export function scheduleCoverupClass(data, payload = {}) {
+  const stu = findStudentFor(data?.students || [], payload.studentId || payload.studentName || payload.name);
+  const studentId = stu?.id || payload.studentId || '';
+  const studentName = stu?.name || payload.studentName || payload.name || '';
+  if (!studentName) return { ok: false, error: 'Select a student for the coverup class.' };
+  if (!payload.teacher) return { ok: false, error: 'Select a teacher for the coverup class.' };
+  if (!payload.date || !payload.time) {
+    return { ok: false, error: 'Select both date and start time (PKT) for the coverup class.' };
+  }
+
+  return upsertRecord(data, 'sessions', {
+    student: studentId,
+    name: studentName,
+    type: 'Coverup',
+    date: payload.date,
+    time: payload.time,
+    end: payload.end || '',
+    duration: Number(payload.duration) || 30,
+    teacher: payload.teacher,
+    makeupForDate: payload.makeupForDate || '',
+    makeupForSessionId: payload.makeupForSessionId || '',
+    status: 'Pending',
+    studentMark: '',
+    teacherMark: '',
+    conducted: false,
+    reviewed: false,
+    notes:
+      String(payload.notes || '').trim() ||
+      (payload.makeupForDate ? `Coverup for missed class on ${payload.makeupForDate}` : 'Coverup class'),
   });
 }

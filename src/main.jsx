@@ -20,6 +20,7 @@ import {
   LogIn,
   LogOut,
   Menu,
+  PhoneCall,
   Plus,
   Search,
   Settings,
@@ -36,6 +37,7 @@ import {
   CONFIG,
   DATA_VERSION,
   TABLES,
+  genId,
   normalize,
   prettyDate,
   todayISO,
@@ -43,22 +45,29 @@ import {
 import {
   addTaskChecklistItem,
   approveReviewSlot,
+  confirmPaymentAndEnroll,
   convertLeadToDemo,
   createSessionsForDate,
   deleteRecordSynced,
   enrollStudentFromDemo,
+  findStudentFor,
   getAttendanceHeadlineCounts,
   getDayActivity,
+  getFollowUpPipeline,
   getOverdueSessions,
   getPendingAttendance,
   getScheduleConflicts,
   hydrateAndRepairData,
   markAllPresentForDate,
+  markFollowUpNotJoining,
   markSessionAttendance,
+  moveToFollowUp,
+  scheduleCoverupClass,
   toggleSessionConducted,
   toggleSessionReviewed,
   toggleTaskChecklistItem,
   toggleTaskStatus,
+  updateFollowUpDetails,
   upsertRecord,
 } from './lib/syncEngine.js';
 import {
@@ -74,13 +83,30 @@ import { TasksPage } from './components/TasksPage.jsx';
 import { EventsPage } from './components/EventsPage.jsx';
 import { SchedulePage } from './components/SchedulePage.jsx';
 import { AttendancePage } from './components/AttendancePage.jsx';
+import { StudentAttendanceModal } from './components/StudentAttendanceModal.jsx';
 import { IssuesPage } from './components/IssuesPage.jsx';
+import { FollowUpsPage } from './components/FollowUpsPage.jsx';
 import { PaymentDetailsPage } from './components/PaymentDetailsPage.jsx';
 import { TeacherPayoutsPage } from './components/TeacherPayoutsPage.jsx';
 import { RecordsPage } from './components/RecordsPage.jsx';
 import { ImportModal, InviteModal, QuickAddModal, RecordFormModal } from './components/Modals.jsx';
 import { SettingsPage } from './components/SettingsPage.jsx';
 import { Toast } from './components/ui.jsx';
+import {
+  PermissionsProvider,
+  canEditData,
+  canManageStaff,
+  canRemoveMember,
+  canViewAllHistories,
+  resolveMember,
+} from './lib/permissions.js';
+import {
+  appendMessages,
+  conversationToChat,
+  createConversation,
+  upsertConversation,
+  visibleConversations,
+} from './lib/chatHistory.js';
 
 function readStore() {
   try {
@@ -105,6 +131,7 @@ function App() {
   const [globalQuery, setGlobalQuery] = useState('');
   const [filter, setFilter] = useState('All');
   const [modal, setModal] = useState(null);
+  const [calendarModal, setCalendarModal] = useState(null);
   const [toast, setToast] = useState('');
   const [mobileMenu, setMobileMenu] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -113,6 +140,7 @@ function App() {
   // AI State
   const [chatOpen, setChatOpen] = useState(false);
   const [chat, setChat] = useState([]);
+  const [activeChatId, setActiveChatId] = useState('');
   const [chatText, setChatText] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
@@ -120,12 +148,13 @@ function App() {
   const [aiMode, setAiMode] = useState('quick');
   const [replyStyle, setReplyStyle] = useState('detailed');
   const aiAbortRef = useRef(null);
+  const chatRef = useRef(chat);
 
   // Cloud / Auth State
   const fileRef = useRef(null);
   const [sync, setSync] = useState('Offline mode');
   const [backend, setBackend] = useState(null);
-  const [authState, setAuthState] = useState({ ready: false, user: null, error: '' });
+  const [authState, setAuthState] = useState({ ready: false, user: null, error: '', member: null });
   const [cloudLoaded, setCloudLoaded] = useState(false);
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
@@ -155,6 +184,23 @@ function App() {
 
     const client = createClient(url, anon);
     setBackend(client);
+
+    const loadMemberRole = async (user) => {
+      if (!user) {
+        setAuthState((s) => ({ ...s, member: null }));
+        return;
+      }
+      try {
+        const { data: memberRow } = await client
+          .from('academy_members')
+          .select('role,status,name,email')
+          .eq('user_id', user.id)
+          .maybeSingle();
+        setAuthState((s) => (s.user?.id === user.id ? { ...s, member: memberRow || null } : s));
+      } catch {
+        setAuthState((s) => (s.user?.id === user.id ? { ...s, member: null } : s));
+      }
+    };
 
     const loadCloud = async (user) => {
       if (!user) {
@@ -222,14 +268,16 @@ function App() {
 
     client.auth.getSession().then(({ data: sessionData }) => {
       const user = sessionData.session?.user || null;
-      setAuthState({ ready: true, user, error: '' });
+      setAuthState({ ready: true, user, error: '', member: null });
       loadCloud(user);
+      loadMemberRole(user);
     });
 
     const { data: sub } = client.auth.onAuthStateChange((event, session) => {
       const user = session?.user || null;
-      setAuthState((s) => ({ ...s, ready: true, user }));
+      setAuthState((s) => ({ ...s, ready: true, user, member: user ? s.member : null }));
       if (event === 'SIGNED_IN' || !user) loadCloud(user);
+      if (event === 'SIGNED_IN' || event === 'USER_UPDATED') loadMemberRole(user);
     });
 
     return () => sub.subscription.unsubscribe();
@@ -292,6 +340,47 @@ function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  // Keep the latest chat in a ref so sends never use a stale history.
+  useEffect(() => {
+    chatRef.current = chat;
+  }, [chat]);
+
+  // --- Access control ---
+  const member = useMemo(
+    () =>
+      resolveMember({
+        user: authState.user,
+        memberRow: authState.member,
+        users: data.users,
+      }),
+    [authState.user, authState.member, data.users]
+  );
+  const hasCloudAuth = Boolean(backend);
+  const canEdit = canEditData(member, hasCloudAuth);
+  const isAdmin = canManageStaff(member);
+  const canSeeAllHistories = canViewAllHistories(member);
+  const permissions = useMemo(
+    () => ({
+      member,
+      canEdit,
+      isAdmin,
+      canManageStaff: isAdmin,
+      isGuest: member.isGuest,
+    }),
+    [member, canEdit, isAdmin]
+  );
+
+  const guardEdit = () => {
+    if (canEdit) return true;
+    setToast('Sign in with an authorized account to make changes.');
+    return false;
+  };
+
+  const chatConversations = useMemo(
+    () => visibleConversations(data.agentChats || [], member, canSeeAllHistories),
+    [data.agentChats, member, canSeeAllHistories]
+  );
+
   // Global keyboard shortcuts (Cmd/Ctrl+K search, Cmd/Ctrl+J AI)
   useEffect(() => {
     const onKey = (e) => {
@@ -310,9 +399,16 @@ function App() {
 
   const activeTable = useMemo(() => {
     if (
-      ['Attendance', 'Schedule', 'Tasks', 'Events', 'Issues', 'Teacher Payouts', 'Payment Details'].includes(
-        page
-      )
+      [
+        'Attendance',
+        'Schedule',
+        'Tasks',
+        'Events',
+        'Issues',
+        'Follow-ups',
+        'Teacher Payouts',
+        'Payment Details',
+      ].includes(page)
     ) {
       return null;
     }
@@ -338,6 +434,7 @@ function App() {
           ['Enrollment Intake', ClipboardList],
           ['Leads', Users],
           ['Demos', Video],
+          ['Follow-ups', PhoneCall],
           ['Students', GraduationCap],
           ['Payment Details', CreditCard],
         ],
@@ -382,12 +479,14 @@ function App() {
     [data.students]
   );
   const scheduleConflicts = useMemo(() => getScheduleConflicts(data), [data]);
+  const followUpPipeline = useMemo(() => getFollowUpPipeline(data, today), [data, today]);
   const notifCount =
     overdueCount +
     unassignedDemosCount +
     incompleteStudentsCount +
     overdueTasksCount +
-    scheduleConflicts.length;
+    scheduleConflicts.length +
+    followUpPipeline.counts.overdue;
 
   const dateLabel = useMemo(
     () =>
@@ -424,6 +523,7 @@ function App() {
       'Enrollment Intake',
       'Leads',
       'Demos',
+      'Follow-ups',
       'Students',
       'Payment Details',
       'Teachers',
@@ -458,6 +558,7 @@ function App() {
 
   // --- Data Handlers ---
   function saveRecord(table, record) {
+    if (!guardEdit()) return false;
     const res = upsertRecord(data, table, record);
     if (!res.ok) {
       setToast(res.error);
@@ -466,17 +567,25 @@ function App() {
     setData(res.data);
     setModal(null);
     setSelected(res.record);
-    setToast(record._existing ? 'Changes saved' : `Added ${TABLES[table].singular}`);
+    setToast(
+      res.movedToFollowUp
+        ? 'Saved to Follow-ups (awaiting payment confirmation)'
+        : record._existing
+          ? 'Changes saved'
+          : `Added ${TABLES[table].singular}`
+    );
     return true;
   }
 
   function handleDeleteRecord(table, row) {
+    if (!guardEdit()) return;
     setData((prev) => deleteRecordSynced(prev, table, row));
     setSelected(null);
     setToast('Deleted successfully');
   }
 
   function handleBulkDelete(table, ids) {
+    if (!guardEdit()) return;
     let working = data;
     for (const idVal of ids) {
       const row = (working[table] || []).find((r) => r.id === idVal);
@@ -488,6 +597,7 @@ function App() {
   }
 
   function handleMarkAttendance(row, field, value) {
+    if (!guardEdit()) return;
     const res = markSessionAttendance(data, row, field, value);
     setData(res.data);
     setToast(`${row.name || 'Student'} · ${field === 'studentMark' ? 'student' : 'teacher'} marked ${value}`);
@@ -536,6 +646,7 @@ function App() {
   }
 
   function handleToggleTaskStatus(taskId, nextStatus) {
+    if (!guardEdit()) return;
     setData((prev) => toggleTaskStatus(prev, taskId, nextStatus));
     setToast(nextStatus ? `Task moved to ${nextStatus}` : 'Task status updated');
   }
@@ -571,17 +682,129 @@ function App() {
   }
 
   function handleEnrollFromDemo(demoRow) {
+    if (!guardEdit()) return;
     const res = enrollStudentFromDemo(data, demoRow.id);
     if (!res.ok) {
       setToast(res.error);
       return;
     }
     setData(res.data);
+    if (res.movedToFollowUp) {
+      setToast(`${demoRow.name} moved to Follow-ups until payment is confirmed.`);
+      go('Follow-ups');
+      return;
+    }
     setToast(`${demoRow.name} enrolled! Complete class days and time if needed.`);
     setModal({ type: 'record', table: 'students', record: res.student });
   }
 
+  function handleMoveToFollowUp(target) {
+    if (!guardEdit()) return { ok: false };
+    const res = moveToFollowUp(data, target);
+    if (!res.ok) {
+      setToast(res.error);
+      return res;
+    }
+    setData(res.data);
+    setSelected(null);
+    setToast(`${res.student?.name || target.name || 'Student'} moved to Follow-ups`);
+    return res;
+  }
+
+  function handleConfirmPaymentAndEnroll(target, paymentData) {
+    if (!guardEdit()) return { ok: false };
+    const res = confirmPaymentAndEnroll(data, target, paymentData);
+    if (!res.ok) {
+      setToast(res.error);
+      return res;
+    }
+    setData(res.data);
+    setToast(`${res.student?.name || target.name} payment confirmed and enrolled!`);
+    return res;
+  }
+
+  function handleUpdateFollowUp(target, patch) {
+    const res = updateFollowUpDetails(data, target, patch);
+    if (!res.ok) {
+      setToast(res.error);
+      return res;
+    }
+    setData(res.data);
+    setToast(`Updated follow-up for ${target.name}`);
+    return res;
+  }
+
+  function handleMarkFollowUpNotJoining(target, reason) {
+    const res = markFollowUpNotJoining(data, target, reason);
+    if (!res.ok) {
+      setToast(res.error);
+      return res;
+    }
+    setData(res.data);
+    setToast(`Marked ${target.name} as Not joining`);
+    return res;
+  }
+
+  function handleAddFollowUp(form) {
+    const res = moveToFollowUp(data, {
+      ...form,
+      payment: 'Pending',
+    });
+    if (!res.ok) {
+      setToast(res.error);
+      return res;
+    }
+    setData(res.data);
+    setToast(`Added ${res.student?.name || form.name} to Follow-ups`);
+    return res;
+  }
+
+  function handleOpenStudentCalendar(studentOrName, opts = {}) {
+    if (!studentOrName) return;
+    const isObj = typeof studentOrName === 'object';
+    const stu = findStudentFor(
+      data.students || [],
+      isObj ? studentOrName.id || studentOrName.name : studentOrName
+    );
+    setCalendarModal({
+      studentId: stu?.id || (isObj ? studentOrName.id || '' : ''),
+      studentName: stu?.name || (isObj ? studentOrName.name || '' : String(studentOrName)),
+      teacher: stu?.teacher || (isObj ? studentOrName.teacher || '' : ''),
+      initialDate: opts.initialDate || '',
+      initialCoverupForDate: opts.initialCoverupForDate || '',
+    });
+  }
+
+  function handleScheduleCoverup(payload) {
+    if (!guardEdit()) return { ok: false };
+    const res = scheduleCoverupClass(data, payload);
+    if (!res.ok) {
+      setToast(res.error);
+      return res;
+    }
+    setData(res.data);
+    setToast(`Coverup class scheduled on ${prettyDate(payload.date)} with ${payload.teacher}`);
+    return res;
+  }
+
+  const calendarStudent = useMemo(() => {
+    if (!calendarModal) return null;
+    const live = findStudentFor(
+      data.students || [],
+      calendarModal.studentId || calendarModal.studentName
+    );
+    if (live) return live;
+    if (!calendarModal.studentName) return null;
+    return {
+      id: calendarModal.studentId || '',
+      name: calendarModal.studentName,
+      teacher: calendarModal.teacher || '',
+      status: 'Enrolled',
+    };
+  }, [calendarModal, data.students]);
+
   function handleConvertLeadToDemo(leadRow) {
+    if (!guardEdit()) return;
     const res = convertLeadToDemo(data, leadRow.id);
     if (!res.ok) {
       setToast(res.error);
@@ -594,7 +817,7 @@ function App() {
 
   // --- Spreadsheet Import / Export ---
   function handleImportFile(file) {
-    if (!file) return;
+    if (!file || !guardEdit()) return;
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
@@ -689,6 +912,10 @@ function App() {
 
   // --- Invite User ---
   async function inviteUser(person) {
+    if (!isAdmin) {
+      setToast('Only an administrator can create team accounts.');
+      return;
+    }
     if (!backend || !authState.user) {
       setToast('Please sign in before inviting staff members');
       return;
@@ -724,7 +951,56 @@ function App() {
   }
 
   // --- AI Chat Engine ---
-  async function runChatTurn(historyMessages) {
+  function saveConversation(conversation) {
+    if (!conversation) return;
+    setData((prev) => ({
+      ...prev,
+      agentChats: upsertConversation(prev.agentChats || [], conversation),
+    }));
+  }
+
+  function mergeAssistantIntoConversation(conversationId, assistantMessage) {
+    if (!conversationId || !assistantMessage) return;
+    setData((prev) => {
+      const conversationsList = prev.agentChats || [];
+      const conversation = conversationsList.find((c) => c.id === conversationId);
+      if (!conversation) return prev;
+      const updated = appendMessages(conversation, [assistantMessage]);
+      return { ...prev, agentChats: upsertConversation(conversationsList, updated) };
+    });
+  }
+
+  function openConversation(conversation) {
+    if (aiBusy || !conversation) return;
+    setActiveChatId(conversation.id);
+    setChat(conversationToChat(conversation));
+    setPendingAction(null);
+    setLastAppliedUndo(null);
+    setChatOpen(true);
+  }
+
+  function deleteConversation(conversationId) {
+    if (aiBusy) return;
+    const conversation = (data.agentChats || []).find((c) => c.id === conversationId);
+    if (!conversation) return;
+    const isOwner = conversation.ownerId === member.id;
+    if (!isOwner && !canSeeAllHistories) {
+      setToast('You can only remove your own conversations.');
+      return;
+    }
+    setData((prev) => ({
+      ...prev,
+      agentChats: (prev.agentChats || []).filter((c) => c.id !== conversationId),
+    }));
+    if (activeChatId === conversationId) {
+      setChat([]);
+      setActiveChatId('');
+      setPendingAction(null);
+      setLastAppliedUndo(null);
+    }
+  }
+
+  async function runChatTurn(historyMessages, conversationId = activeChatId) {
     const startedAt = Date.now();
     const lastUser = [...historyMessages].reverse().find((m) => m.role === 'user');
     const baseSteps = buildThinkingSteps(lastUser?.content || '', data, { page, selected });
@@ -736,6 +1012,7 @@ function App() {
       }));
 
     const assistantStub = {
+      id: `MSG-${genId('M')}`,
       role: 'assistant',
       content: '',
       reasoning: '',
@@ -749,6 +1026,7 @@ function App() {
       firstTokenAt: null,
       thinkingMs: null,
       elapsedMs: null,
+      createdAt: new Date().toISOString(),
     };
 
     setChat([...historyMessages, assistantStub]);
@@ -870,52 +1148,89 @@ function App() {
         setPendingAction(action);
       }
 
-      updateLastAssistant((cur) => ({
+      const finalPatch = {
         content:
           visibleText ||
           (action
             ? 'I prepared the requested updates below. Please review and confirm to apply them.'
             : res.content),
         reasoning: res.reasoning,
-        thinkingSteps: finalizeSteps(cur.thinkingSteps),
         phase: 'done',
         pending: false,
         error: false,
         elapsedMs: finishedAt - startedAt,
         thinkingMs: (firstTokenAt || finishedAt) - startedAt,
+      };
+      updateLastAssistant((cur) => ({
+        ...finalPatch,
+        thinkingSteps: finalizeSteps(cur.thinkingSteps),
       }));
+      mergeAssistantIntoConversation(conversationId, {
+        id: assistantStub.id,
+        role: 'assistant',
+        ...finalPatch,
+        createdAt: new Date().toISOString(),
+      });
     } catch (err) {
       if (err?.name === 'AbortError') {
         const stoppedAt = Date.now();
-        updateLastAssistant((cur) => ({
+        const stoppedPatch = {
           pending: false,
           phase: 'done',
-          thinkingSteps: finalizeSteps(cur.thinkingSteps),
           elapsedMs: stoppedAt - startedAt,
           content: '(Response stopped by user)',
+        };
+        updateLastAssistant((cur) => ({
+          ...stoppedPatch,
+          thinkingSteps: finalizeSteps(cur.thinkingSteps),
         }));
+        mergeAssistantIntoConversation(conversationId, {
+          id: assistantStub.id,
+          role: 'assistant',
+          ...stoppedPatch,
+          reasoning: '',
+          createdAt: new Date().toISOString(),
+        });
       } else {
         const msg = String(err?.message || '');
         if (/not configured|ZENMUX_API_KEY/i.test(msg)) {
-          updateLastAssistant((cur) => ({
+          const fallbackPatch = {
             content: localFallbackAssistant(lastUser?.content || '', data),
             reasoning: '',
-            thinkingSteps: finalizeSteps(cur.thinkingSteps),
             phase: 'done',
             pending: false,
             error: false,
             elapsedMs: Date.now() - startedAt,
-          }));
-        } else {
+          };
           updateLastAssistant((cur) => ({
+            ...fallbackPatch,
+            thinkingSteps: finalizeSteps(cur.thinkingSteps),
+          }));
+          mergeAssistantIntoConversation(conversationId, {
+            id: assistantStub.id,
+            role: 'assistant',
+            ...fallbackPatch,
+            createdAt: new Date().toISOString(),
+          });
+        } else {
+          const errorPatch = {
             content: msg || 'Could not reach SYB Agent. Please try again.',
             reasoning: '',
-            thinkingSteps: finalizeSteps(cur.thinkingSteps),
             phase: 'done',
             pending: false,
             error: true,
             elapsedMs: Date.now() - startedAt,
+          };
+          updateLastAssistant((cur) => ({
+            ...errorPatch,
+            thinkingSteps: finalizeSteps(cur.thinkingSteps),
           }));
+          mergeAssistantIntoConversation(conversationId, {
+            id: assistantStub.id,
+            role: 'assistant',
+            ...errorPatch,
+            createdAt: new Date().toISOString(),
+          });
         }
       }
     } finally {
@@ -927,9 +1242,25 @@ function App() {
   function sendChat(overrideText) {
     const text = String(overrideText ?? chatText).trim();
     if (!text || aiBusy) return;
-    const nextHistory = [...chat, { role: 'user', content: text }];
+    const userMessage = {
+      id: `MSG-${genId('M')}`,
+      role: 'user',
+      content: text,
+      createdAt: new Date().toISOString(),
+    };
+    const nextHistory = [...chatRef.current, userMessage];
     if (overrideText === undefined) setChatText('');
-    runChatTurn(nextHistory);
+
+    let conversation = (data.agentChats || []).find((c) => c.id === activeChatId);
+    if (conversation) {
+      conversation = appendMessages(conversation, [userMessage]);
+    } else {
+      conversation = createConversation(member, nextHistory);
+      setActiveChatId(conversation.id);
+    }
+    saveConversation(conversation);
+
+    runChatTurn(nextHistory, conversation.id);
   }
 
   function askPrompt(prompt) {
@@ -944,6 +1275,7 @@ function App() {
   function resetChat() {
     if (aiBusy) return;
     setChat([]);
+    setActiveChatId('');
     setPendingAction(null);
     setLastAppliedUndo(null);
   }
@@ -953,11 +1285,22 @@ function App() {
     const idx = [...chat].reverse().findIndex((m) => m.role === 'user');
     if (idx < 0) return;
     const realIdx = chat.length - 1 - idx;
-    runChatTurn(chat.slice(0, realIdx + 1));
+    runChatTurn(chat.slice(0, realIdx + 1), activeChatId);
+  }
+
+  function editUserMessage(index) {
+    if (aiBusy) return;
+    const message = chat[index];
+    if (!message || message.role !== 'user') return;
+    // Pull the prompt back into the composer without undoing saved academy changes.
+    setChat((current) => current.slice(0, index));
+    setChatText(message.content || '');
+    setPendingAction(null);
   }
 
   function confirmPendingAiAction() {
     if (!pendingAction) return;
+    if (!guardEdit()) return;
     const snapshotBefore = data;
     const result = executeAiAction(pendingAction, data);
     if (!result.ok) {
@@ -971,10 +1314,19 @@ function App() {
     setPendingAction(null);
     setToast(result.summary);
     setChat((c) => [...c, { role: 'assistant', content: `Done — ${result.summary}` }]);
+    const conversation = (data.agentChats || []).find((c) => c.id === activeChatId);
+    if (conversation) {
+      saveConversation(
+        appendMessages(conversation, [
+          { role: 'assistant', content: `Done — ${result.summary}`, createdAt: new Date().toISOString() },
+        ])
+      );
+    }
   }
 
   function undoLastAiAction() {
     if (!lastAppliedUndo) return;
+    if (!guardEdit()) return;
     setData(lastAppliedUndo);
     setLastAppliedUndo(null);
     setToast('Undid last change');
@@ -1037,7 +1389,8 @@ function App() {
     'Admin';
 
   return (
-    <div className="min-h-screen bg-pale text-ink">
+    <PermissionsProvider value={permissions}>
+      <div className="min-h-screen bg-pale text-ink">
       <input
         ref={fileRef}
         type="file"
@@ -1117,6 +1470,11 @@ function App() {
                       {label === 'Issues' && scheduleConflicts.length > 0 && (
                         <span className="rounded-full bg-danger/10 px-2 py-0.5 text-[10px] font-bold text-danger">
                           {scheduleConflicts.length}
+                        </span>
+                      )}
+                      {label === 'Follow-ups' && followUpPipeline.counts.total > 0 && (
+                        <span className="rounded-full bg-[#f8f1e5] px-2 py-0.5 text-[10px] font-bold text-gold">
+                          {followUpPipeline.counts.total}
                         </span>
                       )}
                     </button>
@@ -1218,19 +1576,21 @@ function App() {
               <span className="text-gold">{pendingCount} Pending</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() =>
-                setModal({
-                  type: 'record',
-                  table: 'sessions',
-                  record: { date: today, type: 'Class', status: 'Pending' },
-                })
-              }
-              className="hidden h-8 items-center gap-1.5 rounded-full bg-brand px-3 text-xs font-semibold text-white shadow-xs transition hover:bg-brand-2 sm:inline-flex"
-            >
-              <Plus size={14} /> Add Class
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() =>
+                  setModal({
+                    type: 'record',
+                    table: 'sessions',
+                    record: { date: today, type: 'Class', status: 'Pending' },
+                  })
+                }
+                className="hidden h-8 items-center gap-1.5 rounded-full bg-brand px-3 text-xs font-semibold text-white shadow-xs transition hover:bg-brand-2 sm:inline-flex"
+              >
+                <Plus size={14} /> Add Class
+              </button>
+            )}
 
             <button
               type="button"
@@ -1315,6 +1675,14 @@ function App() {
                     >
                       <span>Teacher schedule conflicts</span>
                       <b className="text-danger">{scheduleConflicts.length}</b>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => go('Follow-ups')}
+                      className="flex w-full items-center justify-between px-2.5 py-2.5 text-left text-xs hover:bg-pale"
+                    >
+                      <span>Students awaiting payment / follow-up</span>
+                      <b className="text-gold">{followUpPipeline.counts.total}</b>
                     </button>
                   </div>
                 </div>
@@ -1470,6 +1838,7 @@ function App() {
               onToggleConducted={handleToggleConducted}
               onMarkAllPresent={handleMarkAllPresent}
               onCreateDay={handleCreateDaySessions}
+              onOpenStudentCalendar={handleOpenStudentCalendar}
               setModal={setModal}
               askPrompt={askPrompt}
             />
@@ -1497,6 +1866,20 @@ function App() {
             />
           )}
 
+          {page === 'Follow-ups' && (
+            <FollowUpsPage
+              data={data}
+              go={go}
+              onMoveToFollowUp={handleMoveToFollowUp}
+              onConfirmPaymentAndEnroll={handleConfirmPaymentAndEnroll}
+              onUpdateFollowUp={handleUpdateFollowUp}
+              onMarkNotJoining={handleMarkFollowUpNotJoining}
+              onAddFollowUp={handleAddFollowUp}
+              onNotify={setToast}
+              askPrompt={askPrompt}
+            />
+          )}
+
           {activeTable && (
             <RecordsPage
               table={activeTable}
@@ -1517,6 +1900,10 @@ function App() {
               onEnrollFromDemo={handleEnrollFromDemo}
               onConvertLeadToDemo={handleConvertLeadToDemo}
               onQuickSessionMark={handleMarkAttendance}
+              onMoveToFollowUp={handleMoveToFollowUp}
+              onConfirmPaymentAndEnroll={handleConfirmPaymentAndEnroll}
+              onOpenStudentCalendar={handleOpenStudentCalendar}
+              go={go}
               askPrompt={askPrompt}
             />
           )}
@@ -1581,6 +1968,7 @@ function App() {
           onStop={stopChat}
           onNewChat={resetChat}
           onRegenerate={regenerateLast}
+          onEditUserMessage={editUserMessage}
           onClose={() => setChatOpen(false)}
           data={data}
           currentPage={page}
@@ -1589,11 +1977,31 @@ function App() {
           setAiMode={setAiMode}
           replyStyle={replyStyle}
           setReplyStyle={setReplyStyle}
+          conversations={chatConversations}
+          activeConversationId={activeChatId}
+          onOpenConversation={openConversation}
+          onDeleteConversation={deleteConversation}
+          member={member}
+          isAdmin={canSeeAllHistories}
+          canApplyActions={canEdit}
         />
       )}
 
       {/* Modals */}
-      {modal?.type === 'quick-add' && (
+      {calendarStudent && (
+        <StudentAttendanceModal
+          student={calendarStudent}
+          data={data}
+          initialDate={calendarModal?.initialDate || ''}
+          initialCoverupForDate={calendarModal?.initialCoverupForDate || ''}
+          onMark={handleMarkAttendance}
+          onToggleConducted={handleToggleConducted}
+          onScheduleCoverup={handleScheduleCoverup}
+          onEditSession={(sess) => setModal({ type: 'record', table: 'sessions', record: sess })}
+          onClose={() => setCalendarModal(null)}
+        />
+      )}
+      {modal?.type === 'quick-add' && canEdit && (
         <QuickAddModal setModal={setModal} onClose={() => setModal(null)} />
       )}
       {modal?.type === 'record' && (
@@ -1617,12 +2025,13 @@ function App() {
           onClose={() => setModal(null)}
         />
       )}
-      {modal?.type === 'invite' && (
+      {modal?.type === 'invite' && isAdmin && (
         <InviteModal onInvite={inviteUser} onClose={() => setModal(null)} />
       )}
 
       <Toast message={toast} />
-    </div>
+      </div>
+    </PermissionsProvider>
   );
 }
 

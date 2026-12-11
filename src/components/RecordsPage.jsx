@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FileUp,
   MoreHorizontal,
+  PhoneCall,
   Plus,
   Search,
   Sparkles,
@@ -12,7 +13,7 @@ import {
 } from 'lucide-react';
 import { TABLES, fmtFee, normalize, prettyDate } from '../lib/constants.js';
 import { sortItems, toggleSortState } from '../lib/sorting.js';
-import { checkTeacherAvailability } from '../lib/syncEngine.js';
+import { checkTeacherAvailability, getFollowUpPipeline } from '../lib/syncEngine.js';
 import { RecordDetail } from './RecordDetail.jsx';
 import {
   Badge,
@@ -230,6 +231,10 @@ export function RecordsPage({
   onEnrollFromDemo,
   onConvertLeadToDemo,
   onQuickSessionMark,
+  onMoveToFollowUp,
+  onConfirmPaymentAndEnroll,
+  onOpenStudentCalendar,
+  go,
   askPrompt,
 }) {
   const cfg = TABLES[table];
@@ -255,7 +260,7 @@ export function RecordsPage({
     () => [
       'All',
       ...(table === 'intake'
-        ? ['Enrolled', 'Lead', 'Needs Attention']
+        ? ['Enrolled', 'Follow-up', 'Lead', 'Needs Attention']
         : table === 'students'
           ? ['Enrolled', 'Paused', 'Withdrawn']
           : table === 'demos'
@@ -299,6 +304,9 @@ export function RecordsPage({
           )
       )
       .filter((r) => {
+        if (table === 'students' && filter === 'All' && r.status === 'Follow-up') {
+          return false;
+        }
         if (filter === 'All') return true;
         if (table === 'intake') {
           if (filter === 'Needs Attention') return Boolean(r.needsAttention);
@@ -378,7 +386,15 @@ export function RecordsPage({
           {row.payment || 'Pending'}
         </Badge>,
         <div key="ros" className="flex flex-wrap items-center gap-1.5">
-          <Badge status={row.rosterStatus === 'Enrolled' ? 'Enrolled' : 'Contacted'}>
+          <Badge
+            status={
+              row.rosterStatus === 'Enrolled'
+                ? 'Enrolled'
+                : row.rosterStatus === 'Follow-up'
+                  ? 'Follow-up'
+                  : 'Contacted'
+            }
+          >
             {row.rosterStatus || 'Lead'}
           </Badge>
           {row.needsAttention && (
@@ -393,7 +409,10 @@ export function RecordsPage({
       return [
         row.course || '—',
         row.teacher || 'Unassigned',
-        <CopyChip key="ph" value={row.whatsapp || row.contact} />,
+        <div key="ph" className="space-y-1">
+          <CopyChip value={row.whatsapp || row.contact} />
+          {row.email ? <CopyChip value={row.email} /> : null}
+        </div>,
         prettyDate(row.joined),
         <div key="pay" className="flex items-center gap-2">
           <Badge status={row.payment || 'Pending'}>
@@ -495,6 +514,11 @@ export function RecordsPage({
     ];
   };
 
+  const studentFollowUpPipeline = useMemo(
+    () => (table === 'students' ? getFollowUpPipeline(data) : null),
+    [table, data]
+  );
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -548,6 +572,24 @@ export function RecordsPage({
         }
       />
 
+      {table === 'students' && studentFollowUpPipeline && studentFollowUpPipeline.counts.total > 0 && go && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gold/25 bg-[#fbf7ec] px-4 py-2.5 text-xs text-[#755d34]">
+          <div className="flex items-center gap-2">
+            <PhoneCall size={15} className="shrink-0 text-gold" />
+            <span>
+              <b>{studentFollowUpPipeline.counts.total}</b> student{studentFollowUpPipeline.counts.total === 1 ? '' : 's'} awaiting payment or post-demo follow-up{' '}
+              {studentFollowUpPipeline.counts.unpaidRoster > 0
+                ? `(${studentFollowUpPipeline.counts.unpaidRoster} unpaid with no active classes in this list)`
+                : ''}
+              .
+            </span>
+          </div>
+          <Button size="sm" variant="secondary" onClick={() => go('Follow-ups')}>
+            Open Follow-ups ({studentFollowUpPipeline.counts.total})
+          </Button>
+        </div>
+      )}
+
       <div
         className={`grid items-start gap-4 ${
           selectedRow ? 'grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px]' : 'grid-cols-1'
@@ -569,7 +611,11 @@ export function RecordsPage({
                   }`}
                 >
                   {f}
-                  {f === 'All' && <span className="ml-1.5 text-muted">({rows.length})</span>}
+                  {f === 'All' && (
+                    <span className="ml-1.5 text-muted">
+                      ({table === 'students' ? rows.filter((r) => r.status !== 'Follow-up').length : rows.length})
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -863,6 +909,9 @@ export function RecordsPage({
             onEnrollFromDemo={onEnrollFromDemo}
             onConvertLeadToDemo={onConvertLeadToDemo}
             onQuickSessionMark={onQuickSessionMark}
+            onMoveToFollowUp={onMoveToFollowUp}
+            onConfirmPaymentAndEnroll={onConfirmPaymentAndEnroll}
+            onOpenStudentCalendar={onOpenStudentCalendar}
             askPrompt={askPrompt}
             onClose={() => setSelected(null)}
           />

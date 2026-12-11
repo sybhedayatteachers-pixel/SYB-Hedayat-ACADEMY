@@ -11,6 +11,7 @@ import {
   Columns2,
   Copy,
   GraduationCap,
+  History,
   ListChecks,
   RotateCcw,
   Search,
@@ -18,6 +19,7 @@ import {
   Sparkles,
   Square,
   SquarePen,
+  Trash2,
   Undo2,
   Users,
   Video,
@@ -126,6 +128,50 @@ function ThinkingBlock({
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+function UserMessage({ content, onEdit }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(String(content || ''));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard may be unavailable; the user can still select the text.
+    }
+  };
+
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <div className="max-w-[88%] break-words whitespace-pre-wrap rounded-2xl rounded-br-sm bg-brand px-3.5 py-2.5 text-[13px] leading-relaxed text-white shadow-xs">
+        {content}
+      </div>
+      <div className="flex items-center gap-1.5 pr-0.5">
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted transition hover:bg-pale hover:text-ink"
+          title="Copy your message"
+        >
+          {copied ? <Check size={11} className="text-brand" /> : <Copy size={11} />}
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+        {onEdit && (
+          <button
+            type="button"
+            onClick={onEdit}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted transition hover:bg-pale hover:text-ink"
+            title="Edit this message and resend — saved academy changes are not undone"
+          >
+            <SquarePen size={11} />
+            Edit
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -260,6 +306,7 @@ export function ChatPanel({
   onStop,
   onNewChat,
   onRegenerate,
+  onEditUserMessage,
   onClose,
   data,
   currentPage,
@@ -268,6 +315,13 @@ export function ChatPanel({
   setAiMode,
   replyStyle,
   setReplyStyle,
+  conversations = [],
+  activeConversationId,
+  onOpenConversation,
+  onDeleteConversation,
+  member,
+  isAdmin,
+  canApplyActions = true,
 }) {
   const [layoutSize, setLayoutSize] = useState(() => {
     try {
@@ -278,7 +332,7 @@ export function ChatPanel({
     }
     return 'compact';
   });
-  const [openMenu, setOpenMenu] = useState(null); // 'layout' | 'prefs' | null
+  const [openMenu, setOpenMenu] = useState(null); // 'layout' | 'prefs' | 'history' | null
   const [alwaysExpandThinking, setAlwaysExpandThinking] = useState(false);
   const [isNearBottom, setIsNearBottom] = useState(true);
 
@@ -328,7 +382,7 @@ export function ChatPanel({
         {
           icon: Search,
           label: `Review ${label}'s complete status`,
-          prompt: `Give me a complete summary of ${label} (${selectedRecord.id}) including schedule, teacher, attendance rate, and any issues.`,
+          prompt: `Give me a complete summary of ${label} including schedule, teacher, attendance rate, and any issues.`,
         },
         {
           icon: CalendarDays,
@@ -343,7 +397,7 @@ export function ChatPanel({
         {
           icon: GraduationCap,
           label: `Check ${label}'s fee & follow-ups`,
-          prompt: `Show ${label} (${selectedRecord.id}) fee payment status, any pending dues, and open follow-ups or next actions.`,
+          prompt: `Show ${label} fee payment status, any pending dues, and open follow-ups or next actions.`,
         },
       ];
     }
@@ -566,6 +620,86 @@ export function ChatPanel({
             )}
           </div>
 
+          {/* Conversation history */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu((m) => (m === 'history' ? null : 'history'))}
+              title="Conversation history"
+              aria-label="Conversation history"
+              className={`grid size-8 place-items-center rounded-lg transition hover:bg-pale hover:text-ink ${
+                openMenu === 'history' ? 'bg-pale text-ink' : 'text-muted'
+              }`}
+            >
+              <History size={15} />
+            </button>
+
+            {openMenu === 'history' && (
+              <div className="absolute right-0 top-10 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-line bg-white shadow-xl">
+                <div className="flex items-center justify-between border-b border-line px-3 py-2.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                    History
+                  </span>
+                  <span className="text-[11px] text-muted">
+                    {conversations.length} conversation{conversations.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="max-h-72 overflow-y-auto">
+                  {conversations.length === 0 ? (
+                    <div className="px-3 py-6 text-center text-xs text-muted">
+                      No saved conversations yet.
+                    </div>
+                  ) : (
+                    conversations.map((conversation) => {
+                      const isActive = conversation.id === activeConversationId;
+                      const isMine = (conversation.ownerId || 'guest') === (member?.id || 'guest');
+                      return (
+                        <div
+                          key={conversation.id}
+                          className={`flex items-start gap-2 border-b border-line/70 px-3 py-2.5 last:border-b-0 ${
+                            isActive ? 'bg-mint/50' : 'hover:bg-pale/60'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onOpenConversation?.(conversation);
+                              setOpenMenu(null);
+                            }}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <b className="block truncate text-xs font-semibold text-ink">
+                              {conversation.title || 'Conversation'}
+                            </b>
+                            <span className="mt-0.5 block truncate text-[10px] text-muted">
+                              {isAdmin && !isMine ? `${conversation.ownerName || conversation.ownerEmail || 'Team member'} · ` : ''}
+                              {(conversation.messages || []).length} messages ·{' '}
+                              {new Date(conversation.updatedAt || conversation.createdAt || Date.now()).toLocaleString(
+                                'en',
+                                { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
+                              )}
+                            </span>
+                          </button>
+                          {(isMine || isAdmin) && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteConversation?.(conversation.id)}
+                              title="Delete conversation"
+                              aria-label="Delete conversation"
+                              className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md text-muted transition hover:bg-danger/10 hover:text-danger"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* New Conversation */}
           <button
             type="button"
@@ -698,11 +832,11 @@ export function ChatPanel({
             <div className="mx-auto w-full max-w-3xl space-y-5">
               {chat.map((m, idx) =>
                 m.role === 'user' ? (
-                  <div key={idx} className="flex justify-end">
-                    <div className="max-w-[88%] break-words whitespace-pre-wrap rounded-2xl rounded-br-sm bg-brand px-3.5 py-2.5 text-[13px] leading-relaxed text-white shadow-xs">
-                      {m.content}
-                    </div>
-                  </div>
+                  <UserMessage
+                    key={idx}
+                    content={m.content}
+                    onEdit={onEditUserMessage ? () => onEditUserMessage(idx) : undefined}
+                  />
                 ) : (
                   <AssistantMessage
                     key={idx}
@@ -743,7 +877,12 @@ export function ChatPanel({
                       <li key={i}>{line}</li>
                     ))}
                   </ul>
-                  <div className="mt-3 flex flex-wrap justify-end gap-2">
+                  <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+                    {!canApplyActions && (
+                      <span className="mr-auto text-[11px] font-medium text-danger">
+                        Sign in with an authorized account to apply changes.
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() => setPendingAction(null)}
@@ -751,17 +890,19 @@ export function ChatPanel({
                     >
                       Cancel
                     </button>
-                    <button
-                      type="button"
-                      onClick={onConfirmAction}
-                      className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white transition ${
-                        isDestructive
-                          ? 'bg-danger hover:bg-danger/90'
-                          : 'bg-brand hover:bg-brand-2'
-                      }`}
-                    >
-                      Confirm &amp; Apply
-                    </button>
+                    {canApplyActions && (
+                      <button
+                        type="button"
+                        onClick={onConfirmAction}
+                        className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white transition ${
+                          isDestructive
+                            ? 'bg-danger hover:bg-danger/90'
+                            : 'bg-brand hover:bg-brand-2'
+                        }`}
+                      >
+                        Confirm &amp; Apply
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

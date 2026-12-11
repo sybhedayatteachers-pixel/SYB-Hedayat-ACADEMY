@@ -11,6 +11,7 @@ import {
   FileUp,
   GraduationCap,
   LoaderCircle,
+  PhoneCall,
   Send,
   Shield,
   Users,
@@ -32,6 +33,7 @@ import {
   checkTeacherWeeklyAvailability,
   findStudentFor,
   getStudentMissingEnrollmentFields,
+  isPaymentConfirmed,
   validateSharedIntent,
 } from '../lib/syncEngine.js';
 import { Button, ModalShell, TimeTag } from './ui.jsx';
@@ -86,6 +88,7 @@ export function QuickAddModal({ setModal, onClose }) {
           ['events', 'Schedule an event', 'Add a meeting, fee reminder, or academy event', CalendarRange],
           ['leads', 'Add a lead', 'Save a new prospective student inquiry', Users],
           ['demos', 'Book a demo', 'Schedule a trial class and assign teachers', Video],
+          ['followup', 'Add a follow-up', 'Track a committed or post-demo student awaiting payment', PhoneCall],
           ['students', 'Enroll a student', 'Add an enrolled student and set their weekly classes', GraduationCap],
           ['sessions', 'Add a class', 'Add a dated class to today\'s attendance', CalendarDays],
           ['coverup', 'Schedule a coverup class', 'Book a makeup class for a missed regular class in a free 1-hour window', CalendarDays],
@@ -100,7 +103,13 @@ export function QuickAddModal({ setModal, onClose }) {
                     table: 'sessions',
                     record: { date: todayISO(), type: 'Coverup', status: 'Pending' },
                   })
-                : setModal({ type: 'record', table: t })
+                : t === 'followup'
+                  ? setModal({
+                      type: 'record',
+                      table: 'students',
+                      record: { status: 'Follow-up', payment: 'Pending', followup: todayISO() },
+                    })
+                  : setModal({ type: 'record', table: t })
             }
             className="flex w-full items-center gap-3 py-3.5 text-left transition hover:bg-pale/70"
           >
@@ -263,7 +272,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
     }
 
     if (table === 'students') {
-      if (['Paused', 'Withdrawn'].includes(values.status)) return null;
+      if (['Paused', 'Withdrawn', 'Follow-up'].includes(values.status)) return null;
       let targetDays = parseWeekdays(values.days);
       if (!targetDays.length && (values._existing || values.name)) {
         const stuId = values._existing || values.id || '';
@@ -295,7 +304,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
       const isEnrolled = values.rosterStatus === 'Enrolled' || values.enrollmentRequest === 'Enrolled';
       if (!isEnrolled || !values.teacher) return null;
       const stu = findStudentFor(data.students || [], values._existing || values.id || values.name);
-      if (!stu || ['Paused', 'Withdrawn'].includes(stu.status) || !stu.time) return null;
+      if (!stu || ['Paused', 'Withdrawn', 'Follow-up'].includes(stu.status) || !stu.time) return null;
       const targetDays = parseWeekdays(stu.days).length
         ? parseWeekdays(stu.days)
         : [
@@ -330,9 +339,16 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
   const enrollmentChecklist = useMemo(() => {
     if (table !== 'students') return null;
     const effStatus = values.status || 'Enrolled';
-    if (['Paused', 'Withdrawn'].includes(effStatus)) return null;
+    if (['Paused', 'Withdrawn', 'Follow-up'].includes(effStatus)) return null;
+    if (!values._existing && effStatus === 'Enrolled' && !isPaymentConfirmed(values.payment)) return null;
     return getStudentMissingEnrollmentFields({ ...values, status: effStatus }, data);
   }, [table, values, data]);
+
+  const willRouteToFollowUp =
+    table === 'students' &&
+    !values._existing &&
+    (values.status || 'Enrolled') === 'Enrolled' &&
+    !isPaymentConfirmed(values.payment);
 
   const isBlocked = Boolean((availabilityCheck && !availabilityCheck.available) || sharedValidationError);
 
@@ -537,6 +553,16 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
             <CircleHelp size={15} className="mt-0.5 shrink-0 text-brand-2" />
             <span>
               Selecting class days and a class time automatically sets up the student&apos;s weekly timetable and upcoming classes.
+            </span>
+          </div>
+        )}
+
+        {table === 'students' && willRouteToFollowUp && (
+          <div className="rounded-xl border border-gold/30 bg-[#fbf7ec] px-3 py-2.5 text-[11px] text-[#755d34] sm:col-span-2">
+            <b className="block font-bold">Payment Gate — saves to Follow-ups first</b>
+            <span>
+              Payment status is not confirmed as <b>Paid</b> or <b>Free</b> yet. Saving now places this student in{' '}
+              <b>Follow-ups</b> instead of Enrolled Students so missing teacher or class timing tasks are not created until payment is confirmed.
             </span>
           </div>
         )}

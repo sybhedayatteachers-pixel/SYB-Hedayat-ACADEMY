@@ -1,15 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarDays,
   CalendarPlus,
   Check,
   CheckSquare,
   Copy,
   ExternalLink,
   GraduationCap,
+  PhoneCall,
   Plus,
   Sparkles,
   Trash2,
+  UserCheck,
   Video,
   X,
 } from 'lucide-react';
@@ -19,6 +22,7 @@ import {
   getStudentMissingEnrollmentFields,
   getStudentSummary,
   getTeacherSummary,
+  isPaymentConfirmed,
 } from '../lib/syncEngine.js';
 import { Badge, Button, CopyChip, TimeTag } from './ui.jsx';
 
@@ -31,11 +35,15 @@ export function RecordDetail({
   onEnrollFromDemo,
   onConvertLeadToDemo,
   onQuickSessionMark,
+  onMoveToFollowUp,
+  onConfirmPaymentAndEnroll,
+  onOpenStudentCalendar,
   askPrompt,
   onClose,
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedPayment, setCopiedPayment] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
 
   const studentSummary = useMemo(
     () => (table === 'students' ? getStudentSummary(row, data) : null),
@@ -126,6 +134,24 @@ export function RecordDetail({
                 <Sparkles size={13} /> Ask Assistant
               </Button>
             )}
+            {row.email && ['students', 'demos', 'leads', 'intake'].includes(table) && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(String(row.email));
+                    setCopiedEmail(true);
+                    setTimeout(() => setCopiedEmail(false), 1800);
+                  } catch {
+                    // Ignore clipboard block
+                  }
+                }}
+              >
+                {copiedEmail ? <Check size={13} /> : <Copy size={13} />}
+                {copiedEmail ? 'Copied Email' : 'Copy Email'}
+              </Button>
+            )}
             {['students', 'demos', 'leads'].includes(table) && (
               <Button
                 size="sm"
@@ -149,6 +175,39 @@ export function RecordDetail({
               >
                 {copiedPayment ? <Check size={13} /> : <Copy size={13} />}
                 {copiedPayment ? 'Copied Payment Info' : 'Copy Payment Info'}
+              </Button>
+            )}
+            {table === 'students' && onOpenStudentCalendar && (
+              <Button
+                size="sm"
+                variant="soft"
+                onClick={() => onOpenStudentCalendar(row)}
+              >
+                <CalendarDays size={13} /> Attendance Calendar
+              </Button>
+            )}
+            {table === 'students' && row.status === 'Enrolled' && !isPaymentConfirmed(row.payment) && onMoveToFollowUp && (
+              <Button
+                size="sm"
+                variant="soft"
+                onClick={() => onMoveToFollowUp({ studentId: row.id, name: row.name })}
+              >
+                <PhoneCall size={13} /> Move to Follow-ups
+              </Button>
+            )}
+            {table === 'students' && row.status === 'Follow-up' && onConfirmPaymentAndEnroll && (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() =>
+                  setModal({
+                    type: 'record',
+                    table: 'students',
+                    record: { ...row, status: 'Enrolled', payment: 'Paid', paymentDate: todayISO() },
+                  })
+                }
+              >
+                <UserCheck size={13} /> Confirm Payment &amp; Enroll
               </Button>
             )}
             <Button
@@ -503,14 +562,29 @@ export function RecordDetail({
                 </div>
               ))}
             </div>
-            {row.enrollment !== 'Enrolled' && onEnrollFromDemo && (
-              <Button
-                variant="primary"
-                className="w-full"
-                onClick={() => onEnrollFromDemo(row)}
-              >
-                <GraduationCap size={15} /> Enroll Student
-              </Button>
+            {row.enrollment !== 'Enrolled' && (
+              <div className="space-y-2">
+                {onEnrollFromDemo && (
+                  <Button
+                    variant="primary"
+                    className="w-full"
+                    onClick={() => onEnrollFromDemo(row)}
+                  >
+                    <GraduationCap size={15} /> Enroll Student
+                  </Button>
+                )}
+                {row.enrollment !== 'Follow-up' &&
+                  !['Cancelled', 'Not joining'].includes(row.status) &&
+                  onMoveToFollowUp && (
+                    <Button
+                      variant="secondary"
+                      className="w-full"
+                      onClick={() => onMoveToFollowUp({ demoId: row.id, name: row.name })}
+                    >
+                      <PhoneCall size={15} /> Move to Follow-ups
+                    </Button>
+                  )}
+              </div>
             )}
           </div>
         )}

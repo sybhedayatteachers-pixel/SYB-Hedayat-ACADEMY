@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CalendarDays,
   CalendarPlus,
   Check,
   CheckCheck,
@@ -8,14 +9,18 @@ import {
   CircleHelp,
   ListChecks,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
 } from 'lucide-react';
 import { normalize, prettyDate, shiftDate, todayISO } from '../lib/constants.js';
 import { sortItems, toggleSortState } from '../lib/sorting.js';
 import {
+  findStudentFor,
+  getAllCoverupOverview,
   getDaySessions,
   getOverdueSessions,
+  getStudentCoverupLedger,
   getStudentSummary,
   getTeacherSummary,
   isSessionConducted,
@@ -80,6 +85,7 @@ export function AttendancePage({
   onToggleConducted,
   onMarkAllPresent,
   onCreateDay,
+  onOpenStudentCalendar,
   setModal,
   askPrompt,
 }) {
@@ -163,6 +169,14 @@ export function AttendancePage({
   );
 
   const openCoverupModal = (row) => {
+    const stu = findStudentFor(data?.students || [], row.student || sessionStudentName(row));
+    if (stu && onOpenStudentCalendar) {
+      onOpenStudentCalendar(stu, {
+        initialDate: row.date || today,
+        initialCoverupForDate: row.date || '',
+      });
+      return;
+    }
     setModal({
       type: 'record',
       table: 'sessions',
@@ -174,9 +188,28 @@ export function AttendancePage({
         time: '',
         teacher: row.teacher || '',
         makeupForDate: row.date || '',
+        makeupForSessionId: row.template ? '' : row.id || '',
         status: 'Pending',
         notes: row.date ? `Coverup for missed class on ${prettyDate(row.date)}` : 'Coverup class',
       },
+    });
+  };
+
+  const coverupOverview = useMemo(() => getAllCoverupOverview(data), [data]);
+
+  const coverupForMissedRow = (row) => {
+    if (!row?.date || row.type === 'Demo' || row.type === 'Coverup') return null;
+    const stu = findStudentFor(data?.students || [], row.student || sessionStudentName(row));
+    if (!stu) return null;
+    const ledger = getStudentCoverupLedger(stu, data);
+    return ledger.coverupByMissedDate[row.date] || null;
+  };
+
+  const openStudentCalForRow = (row) => {
+    if (!onOpenStudentCalendar) return;
+    const stu = findStudentFor(data?.students || [], row.student || sessionStudentName(row));
+    onOpenStudentCalendar(stu || { id: row.student || '', name: sessionStudentName(row), teacher: row.teacher || '' }, {
+      initialDate: row.date || date,
     });
   };
 
@@ -189,6 +222,7 @@ export function AttendancePage({
     () =>
       sortItems(
         (data.students || [])
+          .filter((stu) => stu.status !== 'Follow-up')
           .filter((stu) => teacherFilter === 'All' || normalize(stu.teacher) === normalize(teacherFilter))
           .filter(
             (stu) =>
@@ -287,6 +321,14 @@ export function AttendancePage({
                 ['Day', 'Day'],
                 ['Week', 'Week'],
                 ['Overdue', `Overdue${overdue.length ? ` (${overdue.length})` : ''}`],
+                [
+                  'Coverups',
+                  `Coverups${
+                    coverupOverview.counts.needsCoverup + coverupOverview.counts.scheduled > 0
+                      ? ` (${coverupOverview.counts.needsCoverup + coverupOverview.counts.scheduled})`
+                      : ''
+                  }`,
+                ],
                 ['Students', 'Student summary'],
                 ['Teachers', 'Teacher summary'],
               ].map(([key, label]) => (
@@ -361,7 +403,7 @@ export function AttendancePage({
               ))}
             </select>
 
-            {view !== 'Week' && activeSortOptions.length > 0 && (
+            {view !== 'Week' && view !== 'Coverups' && activeSortOptions.length > 0 && (
               <SortControl
                 options={activeSortOptions}
                 sort={activeSort}
@@ -465,7 +507,13 @@ export function AttendancePage({
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <b className="text-sm font-bold text-ink">{sessionStudentName(r)}</b>
+                            <button
+                              type="button"
+                              onClick={() => openStudentCalForRow(r)}
+                              className="text-left text-sm font-bold text-ink underline-offset-2 hover:text-brand hover:underline"
+                            >
+                              {sessionStudentName(r)}
+                            </button>
                             {r.type === 'Coverup' && <Badge status="Coverup Class">Coverup</Badge>}
                           </div>
                           <div className="mt-0.5 text-xs text-muted">
@@ -507,11 +555,23 @@ export function AttendancePage({
                         </div>
                         {r.type !== 'Demo' &&
                           r.type !== 'Coverup' &&
-                          (r.studentMark === 'Absent' || r.studentMark === 'Excused') && (
-                            <Button size="sm" variant="soft" onClick={() => openCoverupModal(r)}>
-                              <CalendarPlus size={12} /> Schedule Coverup
-                            </Button>
-                          )}
+                          (r.studentMark === 'Absent' || r.studentMark === 'Excused') &&
+                          (() => {
+                            const existingCover = coverupForMissedRow(r);
+                            return existingCover ? (
+                              <button
+                                type="button"
+                                onClick={() => openStudentCalForRow({ ...r, date: existingCover.date })}
+                                className="inline-flex items-center gap-1 rounded-lg border border-brand-2/25 bg-[#edf2f2] px-2.5 py-1 text-[11px] font-semibold text-brand-2 hover:underline"
+                              >
+                                <RefreshCw size={11} /> Coverup: {prettyDate(existingCover.date)}
+                              </button>
+                            ) : (
+                              <Button size="sm" variant="soft" onClick={() => openCoverupModal(r)}>
+                                <CalendarPlus size={12} /> Schedule Coverup
+                              </Button>
+                            );
+                          })()}
                       </div>
                     </div>
                   ))}
@@ -540,7 +600,14 @@ export function AttendancePage({
                           </td>
                           <td className="px-4 py-3 font-semibold text-ink">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span>{sessionStudentName(r)}</span>
+                              <button
+                                type="button"
+                                onClick={() => openStudentCalForRow(r)}
+                                className="inline-flex items-center gap-1.5 text-left font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
+                                title="Open student attendance calendar"
+                              >
+                                <span>{sessionStudentName(r)}</span>
+                              </button>
                               {r.type === 'Coverup' && <Badge status="Coverup Class">Coverup</Badge>}
                             </div>
                             {r.type === 'Coverup' && r.makeupForDate && (
@@ -602,11 +669,23 @@ export function AttendancePage({
                               )}
                               {r.type !== 'Demo' &&
                                 r.type !== 'Coverup' &&
-                                (r.studentMark === 'Absent' || r.studentMark === 'Excused') && (
-                                  <Button size="sm" variant="soft" onClick={() => openCoverupModal(r)}>
-                                    <CalendarPlus size={12} /> Schedule Coverup
-                                  </Button>
-                                )}
+                                (r.studentMark === 'Absent' || r.studentMark === 'Excused') &&
+                                (() => {
+                                  const existingCover = coverupForMissedRow(r);
+                                  return existingCover ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => openStudentCalForRow({ ...r, date: existingCover.date })}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-brand-2/25 bg-[#edf2f2] px-2 py-1 text-[11px] font-semibold text-brand-2 hover:underline"
+                                    >
+                                      <RefreshCw size={11} /> Coverup: {prettyDate(existingCover.date)}
+                                    </button>
+                                  ) : (
+                                    <Button size="sm" variant="soft" onClick={() => openCoverupModal(r)}>
+                                      <CalendarPlus size={12} /> Schedule Coverup
+                                    </Button>
+                                  );
+                                })()}
                             </div>
                           </td>
                         </tr>
@@ -727,7 +806,15 @@ export function AttendancePage({
                           <td className="px-4 py-3 font-semibold tabular-nums text-ink">
                             {prettyDate(r.date)}
                           </td>
-                          <td className="px-4 py-3 font-semibold text-ink">{sessionStudentName(r)}</td>
+                          <td className="px-4 py-3 font-semibold text-ink">
+                            <button
+                              type="button"
+                              onClick={() => openStudentCalForRow(r)}
+                              className="text-left font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
+                            >
+                              {sessionStudentName(r)}
+                            </button>
+                          </td>
                           <td className="px-4 py-3 text-muted">{r.teacher || 'Unassigned'}</td>
                           <td className="px-4 py-3">
                             <MarkButtons row={r} field="studentMark" />
@@ -745,9 +832,212 @@ export function AttendancePage({
           </>
         )}
 
+        {/* COVERUPS VIEW */}
+        {view === 'Coverups' && (
+          <div className="space-y-5 p-4 sm:p-5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-gold/25 bg-[#fbf7ec] px-4 py-3">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-gold">
+                  Missed Classes Needing Coverup
+                </span>
+                <b className="mt-1 block font-display text-2xl font-extrabold text-ink">
+                  {coverupOverview.counts.needsCoverup}
+                </b>
+              </div>
+              <div className="rounded-xl border border-brand-2/25 bg-[#edf2f2] px-4 py-3">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-brand-2">
+                  Scheduled Coverups
+                </span>
+                <b className="mt-1 block font-display text-2xl font-extrabold text-ink">
+                  {coverupOverview.counts.scheduled}
+                </b>
+              </div>
+              <div className="rounded-xl border border-brand/25 bg-mint/60 px-4 py-3">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-brand">
+                  Completed Coverups (Payable)
+                </span>
+                <b className="mt-1 block font-display text-2xl font-extrabold text-ink">
+                  {coverupOverview.counts.completed}
+                </b>
+              </div>
+            </div>
+
+            {coverupOverview.counts.total === 0 ? (
+              <EmptyState
+                icon={RefreshCw}
+                title="No missed classes or coverup classes yet"
+                sub="Whenever a regular class is marked Absent or Excused, you can book a synced coverup in a free 1-hour teacher window."
+              />
+            ) : (
+              <div className="space-y-5">
+                {coverupOverview.needsCoverup.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="font-display text-sm font-bold text-ink">
+                      Needs Coverup ({coverupOverview.needsCoverup.length})
+                    </h3>
+                    <div className="divide-y divide-line rounded-xl border border-line bg-white">
+                      {coverupOverview.needsCoverup.map(({ student, missedSession }) => (
+                        <div
+                          key={missedSession.id}
+                          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                        >
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenStudentCalendar?.(student, { initialDate: missedSession.date })
+                              }
+                              className="font-bold text-ink hover:text-brand hover:underline"
+                            >
+                              {student.name}
+                            </button>
+                            <div className="mt-0.5 text-muted">
+                              Missed on <b>{prettyDate(missedSession.date)}</b> ({missedSession.studentMark}) ·{' '}
+                              Teacher: <b>{missedSession.teacher || student.teacher || 'Unassigned'}</b>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() =>
+                                onOpenStudentCalendar?.(student, { initialDate: missedSession.date })
+                              }
+                            >
+                              <CalendarDays size={13} /> Calendar
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() =>
+                                onOpenStudentCalendar?.(student, {
+                                  initialDate: missedSession.date,
+                                  initialCoverupForDate: missedSession.date,
+                                })
+                              }
+                            >
+                              <CalendarPlus size={13} /> Schedule Coverup
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {coverupOverview.scheduledCoverups.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="font-display text-sm font-bold text-ink">
+                      Scheduled Coverups ({coverupOverview.scheduledCoverups.length})
+                    </h3>
+                    <div className="divide-y divide-line rounded-xl border border-line bg-white">
+                      {coverupOverview.scheduledCoverups.map(({ student, coverupSession }) => (
+                        <div
+                          key={coverupSession.id}
+                          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenStudentCalendar?.(student, { initialDate: coverupSession.date })
+                                }
+                                className="font-bold text-ink hover:text-brand hover:underline"
+                              >
+                                {student.name}
+                              </button>
+                              <Badge status="Coverup Class">Coverup</Badge>
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-muted">
+                              <span>
+                                Date: <b>{prettyDate(coverupSession.date)}</b>
+                              </span>
+                              <TimeTag t={coverupSession.time} compact />
+                              <span>
+                                Teacher: <b>{coverupSession.teacher || 'Unassigned'}</b>
+                              </span>
+                              {coverupSession.makeupForDate && (
+                                <span>· For missed {prettyDate(coverupSession.makeupForDate)}</span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <MarkButtons row={coverupSession} field="studentMark" />
+                            <MarkButtons row={coverupSession} field="teacherMark" />
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() =>
+                                onOpenStudentCalendar?.(student, { initialDate: coverupSession.date })
+                              }
+                            >
+                              <CalendarDays size={13} /> Calendar
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {coverupOverview.completedCoverups.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="font-display text-sm font-bold text-ink">
+                      Completed Coverups ({coverupOverview.completedCoverups.length})
+                    </h3>
+                    <div className="divide-y divide-line rounded-xl border border-line bg-white">
+                      {coverupOverview.completedCoverups.map(({ student, coverupSession }) => (
+                        <div
+                          key={coverupSession.id}
+                          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenStudentCalendar?.(student, { initialDate: coverupSession.date })
+                                }
+                                className="font-bold text-ink hover:text-brand hover:underline"
+                              >
+                                {student.name}
+                              </button>
+                              <Badge status="Conducted">Conducted (Payable)</Badge>
+                            </div>
+                            <div className="mt-0.5 text-muted">
+                              Covered on <b>{prettyDate(coverupSession.date)}</b> with{' '}
+                              <b>{coverupSession.teacher || 'Teacher'}</b>
+                              {coverupSession.makeupForDate
+                                ? ` · Made up for ${prettyDate(coverupSession.makeupForDate)}`
+                                : ''}
+                            </div>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() =>
+                              onOpenStudentCalendar?.(student, { initialDate: coverupSession.date })
+                            }
+                          >
+                            <CalendarDays size={13} /> Open Calendar
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* STUDENT SUMMARY VIEW */}
         {view === 'Students' && (
           <div className="overflow-x-auto">
+            <div className="border-b border-line bg-pale/50 px-4 py-2 text-[11px] text-muted">
+              Click any student row to open their monthly attendance calendar (showing class days, disabled off-days, teacher details, and coverups).
+            </div>
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
@@ -758,13 +1048,23 @@ export function AttendancePage({
                   <SortableTh label="Absent" sortKey="absent" defaultDir="desc" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
                   <SortableTh label="Excused" sortKey="excused" defaultDir="desc" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
                   <SortableTh label="Pending" sortKey="pending" defaultDir="desc" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <th className="px-4 py-3">Coverups</th>
                   <SortableTh label="Rate" sortKey="rate" defaultDir="desc" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
                 {studentSummaries.map(({ student, summary }) => (
-                  <tr key={student.id} className="hover:bg-pale/50">
-                    <td className="px-4 py-3 font-semibold text-ink">{student.name}</td>
+                  <tr
+                    key={student.id}
+                    onClick={() => onOpenStudentCalendar?.(student)}
+                    className="group cursor-pointer transition hover:bg-mint/25"
+                  >
+                    <td className="px-4 py-3 font-semibold text-ink">
+                      <div className="flex items-center gap-2">
+                        <CalendarDays size={14} className="shrink-0 text-brand opacity-70 group-hover:opacity-100" />
+                        <span className="group-hover:text-brand group-hover:underline">{student.name}</span>
+                      </div>
+                    </td>
                     <td className="px-4 py-3 text-muted">{student.teacher || '—'}</td>
                     <td className="px-4 py-3">
                       <Badge status={student.status}>{student.status}</Badge>
@@ -773,6 +1073,25 @@ export function AttendancePage({
                     <td className="px-4 py-3 font-semibold text-danger">{summary.absent}</td>
                     <td className="px-4 py-3 text-gold">{summary.excused}</td>
                     <td className="px-4 py-3 text-muted">{summary.pendingCount}</td>
+                    <td className="px-4 py-3 text-[11px]">
+                      {summary.coverupCompletedCount > 0 ||
+                      summary.coverupScheduledCount > 0 ||
+                      summary.needsCoverupCount > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {summary.coverupCompletedCount > 0 && (
+                            <Badge status="Conducted">{summary.coverupCompletedCount} done</Badge>
+                          )}
+                          {summary.coverupScheduledCount > 0 && (
+                            <Badge status="Coverup Class">{summary.coverupScheduledCount} booked</Badge>
+                          )}
+                          {summary.needsCoverupCount > 0 && (
+                            <Badge status="Pending">{summary.needsCoverupCount} needed</Badge>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-muted">—</span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 font-bold text-ink">
                       {summary.attendanceRate !== null ? `${summary.attendanceRate}%` : '—'}
                     </td>

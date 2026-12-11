@@ -10,17 +10,23 @@ import {
 } from './constants.js';
 import {
   auditAndRepairDatabase,
+  confirmPaymentAndEnroll,
   convertLeadToDemo,
   deleteRecordSynced,
   enrollStudentFromDemo,
+  getAllCoverupOverview,
   getAutoOperationalTasks,
   getDaySessions,
+  getFollowUpPipeline,
   getOverdueSessions,
   getPendingAttendance,
   getScheduleConflicts,
   getTeacherPayoutReport,
   markAllPresentForDate,
+  markFollowUpNotJoining,
   markSessionFields,
+  moveToFollowUp,
+  scheduleCoverupClass,
   toggleTaskStatus,
   upsertRecord,
 } from './syncEngine.js';
@@ -39,6 +45,8 @@ export function aiDataSnapshot(data, context = {}) {
     .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
   const autoAlerts = getAutoOperationalTasks(data, today);
   const conflicts = getScheduleConflicts(data);
+  const followUpPipeline = getFollowUpPipeline(data, today);
+  const coverupOverview = getAllCoverupOverview(data);
   const payoutMonth = getTeacherPayoutReport(data, { month: today.slice(0, 7) });
   const payoutAll = getTeacherPayoutReport(data);
 
@@ -75,6 +83,10 @@ export function aiDataSnapshot(data, context = {}) {
       upcomingEvents: upcomingEvents.length,
       autoOperationalAlerts: autoAlerts.length,
       scheduleConflictsCount: conflicts.length,
+      followUpsCount: followUpPipeline.counts.total,
+      awaitingPaymentCount: followUpPipeline.counts.awaitingPayment,
+      pendingCoverupsCount: coverupOverview.counts.needsCoverup,
+      scheduledCoverupsCount: coverupOverview.counts.scheduled,
     },
     students: cap(data.students, 100).map(({ id, name, course, teacher, joined, status, plan, days, time, payment, paymentAmount, fee, zoom, roll, relatedTo, relationType, studyTogether }) => ({
       id,
@@ -199,6 +211,36 @@ export function aiDataSnapshot(data, context = {}) {
       location,
     })),
     autoOperationalAlerts: cap(autoAlerts, 30),
+    followUps: cap(followUpPipeline.items, 40).map((f) => ({
+      name: f.name,
+      categoryLabel: f.categoryLabel,
+      course: f.course,
+      teacher: f.teacher,
+      plan: f.plan,
+      fee: f.fee,
+      payment: f.payment,
+      demoDate: f.demoDate,
+      followupDate: f.followupDate,
+      isOverdue: f.isOverdue,
+      studentId: f.studentId,
+      demoId: f.demoId,
+      notes: f.notes,
+    })),
+    coverupsOverview: {
+      needsCoverup: cap(coverupOverview.needsCoverup, 25).map((x) => ({
+        student: x.student.name,
+        missedDate: x.missedSession.date,
+        mark: x.missedSession.studentMark,
+        teacher: x.missedSession.teacher || x.student.teacher,
+      })),
+      scheduledCoverups: cap(coverupOverview.scheduledCoverups, 25).map((x) => ({
+        student: x.student.name,
+        date: x.coverupSession.date,
+        time: x.coverupSession.time,
+        teacher: x.coverupSession.teacher,
+        makeupForDate: x.coverupSession.makeupForDate,
+      })),
+    },
     scheduleConflicts: cap(conflicts, 40).map((c) => ({
       id: c.id,
       typeLabel: c.typeLabel,
@@ -378,12 +420,14 @@ RESPONSE STYLE (CRITICAL):
 - The UI automatically parses clean structured formatting into rich HTML and rich copy-paste. Never talk about Markdown syntax or dump raw JSON in normal text.
 - Be accurate, helpful, proactive, and concise. Include PKT times clearly.
 - Always use plain, non-technical academy-administration English. Never mention AI model names, providers, database tables, JSON, templates, slots, or technical jargon to the admin.
+- ALWAYS NAME PEOPLE AND RECORDS: Every time you mention a student, demo, lead, teacher, or task, use their proper human name (e.g. "Ayesha Khan"). Never refer to them by roll number, record ID, or vague wording like "this student" or "this demo". IDs belong only inside action blocks, never in your visible reply.
 - You are the academy admin's operations assistant with full database CRUD rights, not a development or audit tool. Never proactively suggest database audits or sync checks; instead proactively suggest admin tasks: pending student fees, follow-ups, demo bookings, and today's/week's class schedule.
 - TEACHER CONFLICT RULE: Never assign a teacher to a regular class, demo, or coverup class when they already have an overlapping regular class (on any day of the student's weekly schedule), demo, or coverup class. Every booking reserves a minimum 1-hour scheduling window from its start time (even for 30-min classes/demos) for error and time management.
 - COVERUP CLASSES: If a student misses a regular class (Absent or Excused), you may schedule a Coverup Class using table "sessions" with {"type":"Coverup","makeupForDate":"YYYY-MM-DD",...}, ONLY when the teacher has a completely free 1-hour window on that date/time (no demo, regular class, or coverup class).
 - DEMO SPARE-SLOT EXCEPTION: Strictly for demos (never for regular enrollments or coverup classes), if a regular student is not taking class on that specific date, first propose marking that regular student Absent or Excused for that date, then assign the demo (you can bundle both in a batch_actions block).
 - RELATED / SHARED STUDENTS RULE: Siblings, brothers/sisters, or cousins can record their family relation (relatedTo, relationType). If they study separately, keep the relation recorded and assign different teachers or separate 1-hour windows. Only when they explicitly study together with the same teacher at the exact same start time may they share a teacher — and only after asking the admin to confirm and including relatedTo, relationType, studyTogether:true, relationNotes, and sharedConfirmed:true.
 - DEMO STATUS & ENROLLMENT COMPLETENESS RULE: Every demo's status must be maintained (update past Scheduled demos to Done, Successful, No show, Not joining, or Cancelled). Fee, paymentAmount, plan (classes per week), and days may be pre-captured on a demo optionally, and are REQUIRED upon enrollment along with confirmed payment (Paid/Free). Any unconfirmed/partial payment or missing fee/amount/plan/days automatically creates open tasks in Tasks.
+- FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
 - PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}. Every update or deletion synchronously updates all linked tables and tasks.
 - TEACHER PAYOUT & PUNCTUALITY RULE: Teacher pay is strictly based on conducted regular and coverup classes (both student and teacher present, class conducted — never teacher attendance alone). Demos are tracked as unpaid and excluded from payable counts. Teacher attendance is tracked strictly for punctuality and progress records.
 
@@ -408,8 +452,16 @@ Supported action schemas:
   {"action":"delete_record","table":"intake|students|demos|leads|teachers|sessions|slots|zoom|tasks|events","id":"...","reason":"..."}
 - Complete a task:
   {"action":"complete_task","id":"T-..."}
-- Enroll a student directly from a demo:
+- Enroll a student directly from a demo (auto-routes to Follow-ups if payment is not Paid/Free):
   {"action":"enroll_from_demo","demoId":"D-...","overrides":{"days":"Monday, Wednesday","time":"18:00","teacher":"..."}}
+- Move an unpaid student or post-demo lead to Follow-ups:
+  {"action":"move_to_followup","name":"...","studentId":"P-...","demoId":"D-...","plan":"4 days a week","fee":"5000","followupDate":"YYYY-MM-DD","notes":"..."}
+- Confirm payment (Paid/Free) and promote a Follow-up into Enrolled Students:
+  {"action":"confirm_payment_and_enroll","name":"...","studentId":"P-...","demoId":"D-...","payment":"Paid","fee":"5000","paymentAmount":"5000","plan":"4 days a week","teacher":"...","days":"Monday, Tuesday, Thursday, Friday","time":"18:00"}
+- Mark a Follow-up as Not Joining:
+  {"action":"mark_followup_not_joining","name":"...","studentId":"P-...","demoId":"D-...","reason":"..."}
+- Schedule a synced Coverup Class (strictly requires free 1-hour teacher window & prevents duplicate coverups for same missed date):
+  {"action":"schedule_coverup_class","studentName":"...","teacher":"...","date":"YYYY-MM-DD","time":"HH:MM","makeupForDate":"YYYY-MM-DD","notes":"..."}
 - Convert a lead into a scheduled demo:
   {"action":"convert_lead_to_demo","leadId":"L-...","record":{"date":"YYYY-MM-DD","time":"17:00","teacher":"..."}}
 - Audit and auto-repair relational sync issues:
@@ -808,7 +860,7 @@ export function describeAiAction(action, data) {
   }
   if (action.action === 'update_record') {
     const existing = (data?.[action.table] || []).find((x) => x.id === action.id);
-    const label = existing?.name || existing?.title || existing?.studentName || existing?.person || action.id;
+    const label = existing?.name || existing?.title || existing?.studentName || existing?.person || 'this record';
     const fields = Object.entries(action.patch || {})
       .map(([k, v]) => `${k}: ${v}`)
       .join(', ');
@@ -816,8 +868,8 @@ export function describeAiAction(action, data) {
   }
   if (action.action === 'delete_record') {
     const existing = (data?.[action.table] || []).find((x) => x.id === action.id);
-    const label = existing?.name || existing?.title || existing?.studentName || existing?.person || action.id;
-    return [`Delete ${TABLES[action.table]?.singular || action.table} "${label}" (${action.id})`];
+    const label = existing?.name || existing?.title || existing?.studentName || existing?.person || 'this record';
+    return [`Delete ${TABLES[action.table]?.singular || action.table} "${label}"`];
   }
   if (action.action === 'complete_task') {
     const t = (data?.tasks || []).find((x) => x.id === action.id);
@@ -825,7 +877,19 @@ export function describeAiAction(action, data) {
   }
   if (action.action === 'enroll_from_demo') {
     const demo = (data?.demos || []).find((d) => d.id === action.demoId);
-    return [`Enroll student "${demo?.name || action.demoId}" from demo ${action.demoId} and sync timetable`];
+    return [`Enroll student "${demo?.name || 'this student'}" and sync timetable`];
+  }
+  if (action.action === 'move_to_followup') {
+    return [`Move "${action.name || action.studentId || action.demoId}" to Follow-ups (awaiting payment)`];
+  }
+  if (action.action === 'confirm_payment_and_enroll') {
+    return [`Confirm payment (${action.payment || 'Paid'}) and enroll "${action.name || action.studentId || action.demoId}" into Students`];
+  }
+  if (action.action === 'mark_followup_not_joining') {
+    return [`Mark follow-up "${action.name || action.studentId || action.demoId}" as Not joining`];
+  }
+  if (action.action === 'schedule_coverup_class') {
+    return [`Schedule coverup class for ${action.studentName || 'student'} on ${action.date} at ${fmtTime(action.time)} with ${action.teacher}${action.makeupForDate ? ` (for missed ${action.makeupForDate})` : ''}`];
   }
   if (action.action === 'convert_lead_to_demo') {
     const lead = (data?.leads || []).find((l) => l.id === action.leadId);
@@ -927,7 +991,7 @@ export function executeAiAction(action, data) {
     }
     const existing = (data[action.table] || []).find((x) => x.id === action.id);
     if (!existing) {
-      return { ok: false, data, summary: `Could not find ${action.id} in ${TABLES[action.table]?.title || action.table}.` };
+      return { ok: false, data, summary: `Could not find that record in ${TABLES[action.table]?.title || action.table}.` };
     }
     const res = upsertRecord(data, action.table, {
       ...existing,
@@ -938,7 +1002,7 @@ export function executeAiAction(action, data) {
     return {
       ok: true,
       data: res.data,
-      summary: `Updated ${TABLES[action.table].singular} ${action.id}.`,
+      summary: `Updated ${TABLES[action.table].singular} ${res.record?.name || existing.name || existing.title || existing.studentName || 'record'}.`,
     };
   }
 
@@ -948,13 +1012,13 @@ export function executeAiAction(action, data) {
     }
     const existing = (data[action.table] || []).find((x) => x.id === action.id);
     if (!existing) {
-      return { ok: false, data, summary: `Could not find ${action.id} in ${TABLES[action.table]?.title || action.table}.` };
+      return { ok: false, data, summary: `Could not find that record in ${TABLES[action.table]?.title || action.table}.` };
     }
     const next = deleteRecordSynced(data, action.table, existing);
     return {
       ok: true,
       data: next,
-      summary: `Deleted ${TABLES[action.table].singular} ${existing.name || existing.studentName || existing.id}.`,
+      summary: `Deleted ${TABLES[action.table].singular} ${existing.name || existing.title || existing.studentName || 'record'}.`,
     };
   }
 
@@ -964,7 +1028,49 @@ export function executeAiAction(action, data) {
     return {
       ok: true,
       data: res.data,
-      summary: `Enrolled ${res.student.name} from demo ${action.demoId} and synced schedule/lead status.`,
+      summary: res.movedToFollowUp
+        ? `Moved ${res.student.name} to Follow-ups until payment is confirmed.`
+        : `Enrolled ${res.student.name} and synced schedule/lead status.`,
+    };
+  }
+
+  if (action.action === 'move_to_followup') {
+    const res = moveToFollowUp(data, action);
+    if (!res.ok) return { ok: false, data, summary: res.error };
+    return {
+      ok: true,
+      data: res.data,
+      summary: `Moved ${res.student.name} to Follow-ups (awaiting payment confirmation).`,
+    };
+  }
+
+  if (action.action === 'confirm_payment_and_enroll') {
+    const res = confirmPaymentAndEnroll(data, action, action);
+    if (!res.ok) return { ok: false, data, summary: res.error };
+    return {
+      ok: true,
+      data: res.data,
+      summary: `Confirmed payment and enrolled ${res.student.name} into Students.`,
+    };
+  }
+
+  if (action.action === 'mark_followup_not_joining') {
+    const res = markFollowUpNotJoining(data, action, action.reason || '');
+    if (!res.ok) return { ok: false, data, summary: res.error };
+    return {
+      ok: true,
+      data: res.data,
+      summary: `Marked ${action.name || 'follow-up'} as Not joining.`,
+    };
+  }
+
+  if (action.action === 'schedule_coverup_class') {
+    const res = scheduleCoverupClass(data, action);
+    if (!res.ok) return { ok: false, data, summary: res.error };
+    return {
+      ok: true,
+      data: res.data,
+      summary: `Scheduled synced coverup class for ${action.studentName || 'student'} on ${action.date}.`,
     };
   }
 
