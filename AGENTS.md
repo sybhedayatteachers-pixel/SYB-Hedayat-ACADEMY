@@ -52,6 +52,22 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 
 - Today's Events must always include regular classes, demos, and academy events by default (`classes` enabled by default), matching real daily academy activity even when no manual academy events exist.
 
+### 3.3 Teacher Schedule & Conflict Prevention
+
+- **Strict No-Overlap Booking**: If a teacher has any regular class (weekly or dated) or demo booked at an overlapping time, block assigning any new demo or regular class to that teacher at that time.
+- **Multi-Day Enrollment Check**: When enrolling, editing, or reassigning a student (across Students, Weekly Schedule, Enrollment Intake, or SYB Agent), if the teacher's regular classes or upcoming demos conflict on **any** of the student's class days and times, block the assignment and show the exact conflicting day, time, and student or demo.
+- **Single Demo-Only Spare-Slot Exception**: The only exception — strictly for **demos** (never for regular classes or recurring enrollments) — is when the conflicting regular student is not taking class on that specific date (did not attend or informed absence). Only **after** that student's attendance for that date is marked **`Absent`** or **`Excused`** (or that single dated class is cancelled) may a demo be assigned to that teacher at that time for that date.
+- **1-Hour Teacher Buffer Window**: Although classes and demos are typically 30 minutes, every teacher booking (regular class, demo, or coverup class) reserves a **minimum 1-hour (60-minute) scheduling window** from start time (`max(actualDuration, 60)` minutes) for error and time management. No overlapping booking may be scheduled within that 1-hour window.
+- **Coverup / Makeup Classes**: When a student misses a regular class (`Absent` or `Excused`), a **Coverup Class** may be scheduled for that student on another date and time **only if** the teacher has no conflicting demo, regular class (weekly or dated), or coverup class within the 1-hour scheduling window on that date and time. Coverup classes cannot use the Demo-only spare-slot override, and once scheduled they also block new demos or classes for that teacher within their 1-hour window.
+- **Issues Tab**: Maintain a dedicated **`Issues`** navigation tab listing all existing/historical teacher timing conflicts across regular classes and demos (excluding demo-vs-regular overlaps properly freed via `Absent`/`Excused` attendance), with direct edit and attendance-marking resolution actions.
+
+### 3.4 Teacher Payouts, Conducted Classes & Punctuality
+
+- **Payable Classes = Conducted Regular & Coverup Classes Only**: Teacher pay is calculated strictly from regular classes (including coverup classes) that were **actually conducted** (`!cancelled`, `type !== 'Demo'`, `studentMark === 'Present'`, `teacherMark === 'Present'`, and `conducted !== false`). Teacher attendance alone (e.g., teacher `Present` while student is `Absent`/`Excused`) is **not** payable.
+- **Demos Tracked as Unpaid**: Demos taken by a teacher (`Done`, `Successful`, `Unsuccessful`, `Not joining`) are tracked and shown alongside classes for visibility, but demos are **unpaid** and excluded from payable class totals.
+- **Teacher Attendance = Punctuality & Progress Record**: Track teacher attendance (`Present`, `Absent`, `Excused`) on classes strictly for punctuality rate and progress records, never as the sole basis for payment.
+- **Dedicated Teacher Payouts Page**: Maintain a **`Teacher Payouts`** navigation page showing each teacher's conducted payable classes (regular & coverup), non-conducted classes, unpaid demos taken, punctuality rate, per-class breakdown, month/all-time filtering, and spreadsheet export.
+
 ---
 
 ## 4. Roles, Permissions & Security
@@ -105,3 +121,6 @@ _(No custom schema, naming, validation, or data-flow rules added yet. Add entrie
 - **2026-12-11**: Added SYB Agent panel requirements in Section 3.1 (admin-task suggestions instead of DB audits, Muse-first free-model auto routing, compact-by-default responsive panel) and synced all AI rule files.
 - **2026-12-11**: Added Events & Calendar rule in Section 3.2 (Today's Events includes regular classes, demos, and academy events by default) and Plain Admin Language rule in Section 6.2, and synced all AI rule files.
 - **2026-12-11**: Updated SYB Agent rules in Section 3.1 (hide all model names/selectors from UI, remove composer tab/section pickers, and show transparent live thinking steps & streamed reasoning) and synced all AI rule files.
+- **2026-12-11**: Added Teacher Schedule & Conflict Prevention rules in Section 3.3 (strict teacher conflict blocking across regular classes & demos, multi-day student enrollment checks, single demo-only `Absent`/`Excused` spare-slot exception, and `Issues` tab for existing conflicts) and synced all AI rule files.
+- **2026-12-11**: Added 1-hour minimum teacher scheduling buffer window and Coverup / Makeup Class rules in Section 3.3 and synced all AI rule files.
+- **2026-12-11**: Added Teacher Payouts, Conducted Classes & Punctuality rules in Section 3.4 (conducted regular/coverup classes only for pay, unpaid demos, teacher attendance for punctuality tracking, and `Teacher Payouts` page) and synced all AI rule files.

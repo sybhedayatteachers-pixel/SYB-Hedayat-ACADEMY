@@ -41,7 +41,10 @@ export function RecordDetail({
   const demoAvail = useMemo(
     () =>
       table === 'demos' && row?.teacher && row?.date && row?.time
-        ? checkTeacherAvailability(data, row.teacher, row.date, row.time, row.end, row.id)
+        ? checkTeacherAvailability(data, row.teacher, row.date, row.time, row.end, row.id, {
+            bookingKind: 'demo',
+            excludeTable: 'demos',
+          })
         : null,
     [table, row, data]
   );
@@ -281,6 +284,26 @@ export function RecordDetail({
                   {teacherSummary.todaySessions.length}
                 </b>
                 <span className="text-[10px] text-muted">Today</span>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg border border-line bg-white py-2">
+                <b className="block font-display text-sm text-brand">
+                  {teacherSummary.conductedCount}
+                </b>
+                <span className="text-[10px] text-muted">Conducted (Payable)</span>
+              </div>
+              <div className="rounded-lg border border-line bg-white py-2">
+                <b className="block font-display text-sm text-ink">
+                  {teacherSummary.demosConducted}
+                </b>
+                <span className="text-[10px] text-muted">Demos (Unpaid)</span>
+              </div>
+              <div className="rounded-lg border border-line bg-white py-2">
+                <b className="block font-display text-sm text-brand-2">
+                  {teacherSummary.punctualityRate != null ? `${teacherSummary.punctualityRate}%` : '—'}
+                </b>
+                <span className="text-[10px] text-muted">Punctuality</span>
               </div>
             </div>
             {teacherSummary.students.length > 0 && (

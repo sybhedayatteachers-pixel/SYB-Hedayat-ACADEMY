@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CalendarPlus,
   Check,
   CheckCheck,
   ChevronLeft,
@@ -17,6 +18,7 @@ import {
   getOverdueSessions,
   getStudentSummary,
   getTeacherSummary,
+  isSessionConducted,
   sessionStudentName,
 } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, TimeTag } from './ui.jsx';
@@ -62,7 +64,9 @@ const ATTENDANCE_SORTS = {
     { key: 'status', label: 'Status', type: 'text', getValue: (x) => x.teacher.status },
     { key: 'students', label: 'Students', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.students.length },
     { key: 'slots', label: 'Weekly Classes', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.slots.length },
-    { key: 'held', label: 'Classes Held', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.heldCount },
+    { key: 'held', label: 'Conducted (Payable)', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.conductedCount },
+    { key: 'demos', label: 'Demos (Unpaid)', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.demosConducted },
+    { key: 'punctuality', label: 'Punctuality %', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.punctualityRate ?? -1 },
     { key: 'pending', label: 'Pending', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.pendingCount },
     { key: 'today', label: "Today's Classes", type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.todaySessions.length },
   ],
@@ -73,6 +77,7 @@ export function AttendancePage({
   initialDate,
   onMark,
   onToggleReviewed,
+  onToggleConducted,
   onMarkAllPresent,
   onCreateDay,
   setModal,
@@ -156,6 +161,24 @@ export function AttendancePage({
     () => allDayRows.filter((r) => r.template).length,
     [allDayRows]
   );
+
+  const openCoverupModal = (row) => {
+    setModal({
+      type: 'record',
+      table: 'sessions',
+      record: {
+        student: row.student || '',
+        name: sessionStudentName(row),
+        type: 'Coverup',
+        date: today,
+        time: '',
+        teacher: row.teacher || '',
+        makeupForDate: row.date || '',
+        status: 'Pending',
+        notes: row.date ? `Coverup for missed class on ${prettyDate(row.date)}` : 'Coverup class',
+      },
+    });
+  };
 
   const overdue = useMemo(
     () => sortItems(filterRows(getOverdueSessions(data, today)), sortsByView.Overdue, ATTENDANCE_SORTS.Overdue),
@@ -441,9 +464,15 @@ export function AttendancePage({
                     <div key={r.id} className="space-y-3 p-4">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <b className="text-sm font-bold text-ink">{sessionStudentName(r)}</b>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <b className="text-sm font-bold text-ink">{sessionStudentName(r)}</b>
+                            {r.type === 'Coverup' && <Badge status="Coverup Class">Coverup</Badge>}
+                          </div>
                           <div className="mt-0.5 text-xs text-muted">
                             {r.teacher || 'Unassigned'} · <TimeTag t={r.time} compact />
+                            {r.type === 'Coverup' && r.makeupForDate && (
+                              <span> · For {prettyDate(r.makeupForDate)}</span>
+                            )}
                           </div>
                         </div>
                         <Badge status={r.template ? 'Scheduled' : stateOf(r)}>
@@ -460,6 +489,30 @@ export function AttendancePage({
                           <MarkButtons row={r} field="teacherMark" />
                         </div>
                       </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {r.type !== 'Demo' && onToggleConducted && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleConducted(r)}
+                              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                                isSessionConducted(r)
+                                  ? 'border-brand/40 bg-mint text-brand'
+                                  : 'border-line bg-white text-muted hover:text-ink'
+                              }`}
+                            >
+                              <Check size={12} /> {isSessionConducted(r) ? 'Conducted' : 'Not Conducted'}
+                            </button>
+                          )}
+                        </div>
+                        {r.type !== 'Demo' &&
+                          r.type !== 'Coverup' &&
+                          (r.studentMark === 'Absent' || r.studentMark === 'Excused') && (
+                            <Button size="sm" variant="soft" onClick={() => openCoverupModal(r)}>
+                              <CalendarPlus size={12} /> Schedule Coverup
+                            </Button>
+                          )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -474,6 +527,7 @@ export function AttendancePage({
                         <SortableTh label="Teacher" sortKey="teacher" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
                         <SortableTh label="Student" sortKey="studentMark" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
                         <SortableTh label="Teacher" sortKey="teacherMark" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <th className="px-4 py-3">Conducted (Payable)</th>
                         <SortableTh label="Confirmed" sortKey="reviewed" defaultDir="desc" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
                         <SortableTh label="Status" sortKey="status" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
                       </tr>
@@ -484,13 +538,44 @@ export function AttendancePage({
                           <td className="px-4 py-3 tabular-nums">
                             <TimeTag t={r.time} />
                           </td>
-                          <td className="px-4 py-3 font-semibold text-ink">{sessionStudentName(r)}</td>
+                          <td className="px-4 py-3 font-semibold text-ink">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{sessionStudentName(r)}</span>
+                              {r.type === 'Coverup' && <Badge status="Coverup Class">Coverup</Badge>}
+                            </div>
+                            {r.type === 'Coverup' && r.makeupForDate && (
+                              <div className="mt-0.5 text-[10px] font-normal text-muted">
+                                Missed: {prettyDate(r.makeupForDate)}
+                              </div>
+                            )}
+                          </td>
                           <td className="px-4 py-3 text-muted">{r.teacher || 'Unassigned'}</td>
                           <td className="px-4 py-3">
                             <MarkButtons row={r} field="studentMark" />
                           </td>
                           <td className="px-4 py-3">
                             <MarkButtons row={r} field="teacherMark" />
+                          </td>
+                          <td className="px-4 py-3">
+                            {r.type === 'Demo' ? (
+                              <Badge status="Demo Class">Unpaid demo</Badge>
+                            ) : onToggleConducted ? (
+                              <button
+                                type="button"
+                                onClick={() => onToggleConducted(r)}
+                                className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                                  isSessionConducted(r)
+                                    ? 'border-brand/40 bg-mint text-brand'
+                                    : 'border-line bg-white text-muted hover:text-ink'
+                                }`}
+                              >
+                                <Check size={12} /> {isSessionConducted(r) ? 'Conducted' : 'Not Conducted'}
+                              </button>
+                            ) : (
+                              <Badge status={isSessionConducted(r) ? 'Conducted' : 'Neutral'}>
+                                {isSessionConducted(r) ? 'Conducted' : 'Not Conducted'}
+                              </Badge>
+                            )}
                           </td>
                           <td className="px-4 py-3">
                             {onToggleReviewed && (
@@ -508,13 +593,20 @@ export function AttendancePage({
                             )}
                           </td>
                           <td className="px-4 py-3">
-                            <div className="flex flex-wrap items-center gap-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <Badge status={r.template ? 'Scheduled' : stateOf(r)}>
                                 {r.template ? 'Scheduled' : stateOf(r)}
                               </Badge>
                               {r.bookingCheck && r.bookingCheck !== 'Booked' && (
                                 <Badge status={r.bookingCheck}>{r.bookingCheck}</Badge>
                               )}
+                              {r.type !== 'Demo' &&
+                                r.type !== 'Coverup' &&
+                                (r.studentMark === 'Absent' || r.studentMark === 'Excused') && (
+                                  <Button size="sm" variant="soft" onClick={() => openCoverupModal(r)}>
+                                    <CalendarPlus size={12} /> Schedule Coverup
+                                  </Button>
+                                )}
                             </div>
                           </td>
                         </tr>
@@ -700,7 +792,9 @@ export function AttendancePage({
                   <SortableTh label="Status" sortKey="status" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
                   <SortableTh label="Students" sortKey="students" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
                   <SortableTh label="Weekly classes" sortKey="slots" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
-                  <SortableTh label="Classes held" sortKey="held" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Conducted (Payable)" sortKey="held" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Demos (Unpaid)" sortKey="demos" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Punctuality" sortKey="punctuality" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
                   <SortableTh label="Pending" sortKey="pending" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
                   <SortableTh label="Today" sortKey="today" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
                 </tr>
@@ -717,7 +811,20 @@ export function AttendancePage({
                     </td>
                     <td className="px-4 py-3 font-semibold text-ink">{summary.students.length}</td>
                     <td className="px-4 py-3 text-muted">{summary.slots.length}</td>
-                    <td className="px-4 py-3 font-semibold text-brand">{summary.heldCount}</td>
+                    <td className="px-4 py-3 font-semibold text-brand">{summary.conductedCount}</td>
+                    <td className="px-4 py-3 text-ink">{summary.demosConducted}</td>
+                    <td className="px-4 py-3">
+                      {summary.punctualityRate != null ? (
+                        <span className="font-semibold text-ink">
+                          {summary.punctualityRate}%{' '}
+                          <small className="font-normal text-muted">
+                            ({summary.teacherPresent}P/{summary.teacherAbsent}A/{summary.teacherExcused}E)
+                          </small>
+                        </span>
+                      ) : (
+                        <span className="text-muted">—</span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-gold">{summary.pendingCount}</td>
                     <td className="px-4 py-3 text-ink">{summary.todaySessions.length}</td>
                   </tr>

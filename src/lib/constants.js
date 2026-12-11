@@ -304,13 +304,15 @@ export const TABLES = {
     icon: ListChecks,
     fields: [
       ['name', 'Student', 'student-select', true],
-      ['type', 'Class Type', 'select', 'Class|Demo'],
+      ['type', 'Class Type', 'select', 'Class|Coverup|Demo'],
       ['date', 'Class Date', 'date', true],
+      ['makeupForDate', 'Missed Class Date', 'date'],
       ['time', 'Start Time (PKT)', 'time'],
       ['end', 'End Time (PKT)', 'time'],
       ['teacher', 'Teacher', 'teacher-select'],
       ['studentMark', 'Student Attendance', 'select', 'Present|Absent|Excused'],
       ['teacherMark', 'Teacher Attendance', 'select', 'Present|Absent|Excused'],
+      ['conducted', 'Class Conducted (Payable)', 'checkbox'],
       ['reviewed', 'Verified', 'checkbox'],
       ['notes', 'Notes', 'textarea'],
     ],
@@ -414,7 +416,8 @@ export function statusBadgeClass(status) {
     s === 'ok' ||
     s === 'available' ||
     s === 'in progress' ||
-    s === 'regular class'
+    s === 'regular class' ||
+    s === 'conducted'
   ) {
     return 'bg-mint text-brand border border-brand/15';
   }
@@ -456,7 +459,7 @@ export function statusBadgeClass(status) {
   ) {
     return 'bg-danger/10 text-danger border border-danger/20';
   }
-  if (s === 'medium' || s === 'teacher meeting' || s === 'orientation') {
+  if (s === 'medium' || s === 'teacher meeting' || s === 'orientation' || s === 'coverup' || s === 'coverup class') {
     return 'bg-[#edf2f2] text-brand-2 border border-brand-2/15';
   }
   return 'bg-pale text-muted border border-line';

@@ -38,6 +38,73 @@ const toMinutes = (t) => {
   return Number(m[1]) * 60 + Number(m[2]);
 };
 
+export const MIN_TEACHER_WINDOW_MINUTES = 60;
+
+const isAbsenceMark = (mark) => mark === 'Absent' || mark === 'Excused';
+
+function getTimeRange(startTime, endTime, duration = 30, minWindow = 0) {
+  const start = toMinutes(startTime);
+  if (start == null) return { start: null, end: null, actualEnd: null };
+  const parsedEnd = endTime ? toMinutes(endTime) : null;
+  const actualEnd = parsedEnd != null && parsedEnd > start ? parsedEnd : start + (Number(duration) || 30);
+  const end = minWindow > 0 ? Math.max(actualEnd, start + minWindow) : actualEnd;
+  return { start, end, actualEnd };
+}
+
+function rangesOverlap(aStart, aEnd, bStart, bEnd) {
+  return aStart != null && aEnd != null && bStart != null && bEnd != null && aStart < bEnd && bStart < aEnd;
+}
+
+function weekdayOfDate(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(`${dateStr}T12:00:00`);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en', { weekday: 'long' });
+}
+
+function datesOverlap(fromA, untilA, fromB, untilB) {
+  const startA = fromA || '0000-00-00';
+  const endA = untilA || '9999-99-99';
+  const startB = fromB || '0000-00-00';
+  const endB = untilB || '9999-99-99';
+  return startA <= endB && startB <= endA;
+}
+
+function isSameStudentEntity(idA, nameA, idB, nameB) {
+  if (idA && idB && idA === idB) return true;
+  const nA = normalize(nameA);
+  const nB = normalize(nameB);
+  return Boolean(nA && nB && nA === nB);
+}
+
+function isStudentStopped(data, studentId, studentName) {
+  const stu = findStudentFor(data?.students || [], studentId || studentName);
+  return Boolean(stu && ['Paused', 'Withdrawn'].includes(stu.status));
+}
+
+function findPersistedSessionForSlotOnDate(data, slot, date) {
+  const slRange = getTimeRange(slot?.time, slot?.end, slot?.duration || 30);
+  return (
+    (data?.sessions || []).find((sess) => {
+      if (sess.date !== date || sess.type === 'Demo') return false;
+      if (slot.id && sess.slotId === slot.id) return true;
+      if (!isSameStudentEntity(slot.studentId, slot.studentName, sess.student, sessionStudentName(sess))) {
+        return false;
+      }
+      if (!sess.time || slRange.start == null) return true;
+      const sRange = getTimeRange(sess.time, sess.end, sess.duration || 30);
+      return rangesOverlap(slRange.start, slRange.end, sRange.start, sRange.end);
+    }) || null
+  );
+}
+
+export function isRegularSlotFreedOnDate(data, slot, date) {
+  const sess = findPersistedSessionForSlotOnDate(data, slot, date);
+  return {
+    freed: Boolean(sess && (sess.cancelled || isAbsenceMark(sess.studentMark))),
+    session: sess,
+  };
+}
+
 export const sessionStudentName = (s) => s?.name || s?.studentName || s?.student || 'Student';
 
 export const deriveSessionStatus = (s) => {
@@ -48,6 +115,27 @@ export const deriveSessionStatus = (s) => {
 
 export const isSessionPending = (s, refDate = todayISO()) =>
   Boolean(s?.date) && !s?.cancelled && s.date <= refDate && !MARK_SET.has(s?.studentMark);
+
+export const isSessionConducted = (s) =>
+  Boolean(
+    s &&
+      !s.cancelled &&
+      s.type !== 'Demo' &&
+      s.studentMark === 'Present' &&
+      s.teacherMark === 'Present' &&
+      s.conducted !== false
+  );
+
+export const isDemoConducted = (d) =>
+  Boolean(d && ['Done', 'Successful', 'Unsuccessful', 'Not joining'].includes(d.status));
+
+function resolveSessionConducted(sess, explicitConducted) {
+  if (!sess || sess.cancelled || sess.type === 'Demo') return false;
+  if (sess.studentMark !== 'Present' || sess.teacherMark !== 'Present') return false;
+  if (explicitConducted === false) return false;
+  if (explicitConducted === true) return true;
+  return sess.conducted !== false;
+}
 
 export function findStudentFor(students, idOrName) {
   if (!idOrName) return null;
@@ -118,6 +206,7 @@ export function hydrateAndRepairData(raw) {
       teacherMark,
       reviewed: Boolean(sess.reviewed),
     };
+    updated.conducted = resolveSessionConducted(updated, sess.conducted);
     updated.status = deriveSessionStatus(updated);
     return updated;
   });
@@ -339,6 +428,151 @@ export function getStudentSummary(student, data) {
   };
 }
 
+export function getTeacherPayoutReport(data, { month = '' } = {}) {
+  const byNorm = new Map();
+  const ensureTeacher = (name, meta = null) => {
+    const cleanName = String(name || '').trim();
+    const tNorm = normalize(cleanName);
+    if (!tNorm) return null;
+    if (!byNorm.has(tNorm)) {
+      byNorm.set(tNorm, {
+        id: meta?.id || tNorm,
+        name: meta?.name || cleanName,
+        status: meta?.status || 'Active',
+        teacherObj: meta || null,
+        sessions: [],
+        demos: [],
+      });
+    } else if (meta && !byNorm.get(tNorm).teacherObj) {
+      const entry = byNorm.get(tNorm);
+      entry.id = meta.id || entry.id;
+      entry.name = meta.name || entry.name;
+      entry.status = meta.status || entry.status;
+      entry.teacherObj = meta;
+    }
+    return byNorm.get(tNorm);
+  };
+
+  for (const t of data?.teachers || []) ensureTeacher(t.name, t);
+
+  for (const s of data?.sessions || []) {
+    if (s.cancelled || s.type === 'Demo' || !s.teacher) continue;
+    if (month && !(s.date || '').startsWith(month)) continue;
+    const entry = ensureTeacher(s.teacher);
+    if (entry) entry.sessions.push(s);
+  }
+
+  for (const d of data?.demos || []) {
+    if (d.status === 'Cancelled' || !d.teacher) continue;
+    if (month && !(d.date || '').startsWith(month)) continue;
+    const entry = ensureTeacher(d.teacher);
+    if (entry) entry.demos.push(d);
+  }
+
+  const byDateDesc = (a, b) =>
+    (b.date || '').localeCompare(a.date || '') || (a.time || '').localeCompare(b.time || '');
+
+  const rows = [];
+  let totalPayable = 0;
+  let totalRegular = 0;
+  let totalCoverup = 0;
+  let totalNotConducted = 0;
+  let totalTeacherPresentNotConducted = 0;
+  let totalDemosConducted = 0;
+  let totalDemosScheduled = 0;
+  let totalTeacherPresent = 0;
+  let totalTeacherAbsent = 0;
+  let totalTeacherExcused = 0;
+
+  for (const entry of byNorm.values()) {
+    const conductedList = entry.sessions.filter((s) => isSessionConducted(s)).sort(byDateDesc);
+    const conductedRegular = conductedList.filter((s) => s.type !== 'Coverup').length;
+    const conductedCoverup = conductedList.filter((s) => s.type === 'Coverup').length;
+    const payableClasses = conductedList.length;
+
+    const notConductedList = entry.sessions
+      .filter(
+        (s) =>
+          !isSessionConducted(s) &&
+          (MARK_SET.has(s.studentMark) || MARK_SET.has(s.teacherMark) || s.conducted === false)
+      )
+      .sort(byDateDesc);
+    const notConductedMarked = notConductedList.length;
+    const teacherPresentButNotConducted = notConductedList.filter(
+      (s) => s.teacherMark === 'Present'
+    ).length;
+
+    const teacherPresent = entry.sessions.filter((s) => s.teacherMark === 'Present').length;
+    const teacherAbsent = entry.sessions.filter((s) => s.teacherMark === 'Absent').length;
+    const teacherExcused = entry.sessions.filter((s) => s.teacherMark === 'Excused').length;
+    const teacherMarkedTotal = teacherPresent + teacherAbsent + teacherExcused;
+    const punctualityRate =
+      teacherMarkedTotal > 0 ? Math.round((teacherPresent / teacherMarkedTotal) * 100) : null;
+
+    const demosList = entry.demos.filter((d) => isDemoConducted(d)).sort(byDateDesc);
+    const demosConducted = demosList.length;
+    const demosScheduled = entry.demos.filter((d) => d.status === 'Scheduled').length;
+
+    totalPayable += payableClasses;
+    totalRegular += conductedRegular;
+    totalCoverup += conductedCoverup;
+    totalNotConducted += notConductedMarked;
+    totalTeacherPresentNotConducted += teacherPresentButNotConducted;
+    totalDemosConducted += demosConducted;
+    totalDemosScheduled += demosScheduled;
+    totalTeacherPresent += teacherPresent;
+    totalTeacherAbsent += teacherAbsent;
+    totalTeacherExcused += teacherExcused;
+
+    rows.push({
+      id: entry.id,
+      name: entry.name,
+      status: entry.status,
+      teacherObj: entry.teacherObj,
+      payableClasses,
+      conductedRegular,
+      conductedCoverup,
+      notConductedMarked,
+      teacherPresentButNotConducted,
+      demosConducted,
+      demosScheduled,
+      teacherPresent,
+      teacherAbsent,
+      teacherExcused,
+      teacherMarkedTotal,
+      punctualityRate,
+      conductedList,
+      notConductedList,
+      demosList,
+    });
+  }
+
+  rows.sort(
+    (a, b) =>
+      b.payableClasses - a.payableClasses ||
+      b.demosConducted - a.demosConducted ||
+      a.name.localeCompare(b.name)
+  );
+
+  const totalMarked = totalTeacherPresent + totalTeacherAbsent + totalTeacherExcused;
+  return {
+    rows,
+    totals: {
+      payableClasses: totalPayable,
+      conductedRegular: totalRegular,
+      conductedCoverup: totalCoverup,
+      notConductedMarked: totalNotConducted,
+      teacherPresentButNotConducted: totalTeacherPresentNotConducted,
+      demosConducted: totalDemosConducted,
+      demosScheduled: totalDemosScheduled,
+      teacherPresent: totalTeacherPresent,
+      teacherAbsent: totalTeacherAbsent,
+      teacherExcused: totalTeacherExcused,
+      avgPunctualityRate: totalMarked > 0 ? Math.round((totalTeacherPresent / totalMarked) * 100) : null,
+    },
+  };
+}
+
 export function getTeacherSummary(teacher, data) {
   if (!teacher) return null;
   const tNorm = normalize(teacher.name);
@@ -358,88 +592,386 @@ export function getTeacherSummary(teacher, data) {
     (z) => (teacher.zoom && z.id === teacher.zoom) || (tNorm && normalize(z.person) === tNorm)
   );
   const sessions = (data?.sessions || []).filter(
-    (s) => tNorm && normalize(s.teacher) === tNorm && !s.cancelled
+    (s) => tNorm && normalize(s.teacher) === tNorm && !s.cancelled && s.type !== 'Demo'
   );
-  const heldCount = sessions.filter((s) => s.teacherMark === 'Present').length;
+  const conductedCount = sessions.filter((s) => isSessionConducted(s)).length;
+  const teacherPresent = sessions.filter((s) => s.teacherMark === 'Present').length;
+  const teacherAbsent = sessions.filter((s) => s.teacherMark === 'Absent').length;
+  const teacherExcused = sessions.filter((s) => s.teacherMark === 'Excused').length;
+  const teacherMarked = teacherPresent + teacherAbsent + teacherExcused;
+  const punctualityRate = teacherMarked > 0 ? Math.round((teacherPresent / teacherMarked) * 100) : null;
+  const demosConducted = (data?.demos || []).filter(
+    (d) => tNorm && normalize(d.teacher) === tNorm && isDemoConducted(d)
+  ).length;
   const pendingCount = sessions.filter((s) => isSessionPending(s)).length;
 
-  return { students, slots, todaySessions, upcomingDemos, zoomAccount, heldCount, pendingCount };
+  return {
+    students,
+    slots,
+    todaySessions,
+    upcomingDemos,
+    zoomAccount,
+    heldCount: conductedCount,
+    conductedCount,
+    demosConducted,
+    teacherPresent,
+    teacherAbsent,
+    teacherExcused,
+    punctualityRate,
+    pendingCount,
+  };
 }
 
-export function checkTeacherAvailability(data, teacherName, date, startTime, endTime, excludeId = '') {
+export function checkTeacherAvailability(
+  data,
+  teacherName,
+  date,
+  startTime,
+  endTime,
+  excludeId = '',
+  options = {}
+) {
+  const {
+    bookingKind = 'demo',
+    excludeTable = '',
+    excludeStudentId = '',
+    excludeStudentName = '',
+    duration = 30,
+    ignoreCompletedSameStudentDemo = false,
+  } = options;
+
+  const emptyResult = {
+    available: true,
+    conflict: null,
+    conflicts: [],
+    freedByAbsence: [],
+    canFreeByAbsence: false,
+    regularTargetsToMark: [],
+    label: 'Unchecked',
+  };
+
   const tNorm = normalize(teacherName);
-  if (!tNorm || !date || !startTime) {
-    return { available: true, conflict: null, label: 'Unchecked' };
-  }
-  const start = toMinutes(startTime);
-  if (start == null) return { available: true, conflict: null, label: 'Unchecked' };
-  const end = endTime ? toMinutes(endTime) : start + 30;
+  const range = getTimeRange(startTime, endTime, duration, MIN_TEACHER_WINDOW_MINUTES);
+  if (!tNorm || !date || range.start == null) return emptyResult;
 
-  const weekday = new Date(`${date}T12:00:00`).toLocaleDateString('en', { weekday: 'long' });
+  const weekday = weekdayOfDate(date);
+  const conflicts = [];
+  const freedByAbsence = [];
 
-  const candidates = [
-    ...(data?.sessions || [])
-      .filter((s) => s.id !== excludeId && !s.cancelled && s.date === date && s.time && normalize(s.teacher) === tNorm)
-      .map((s) => ({
-        kind: 'Session',
+  // 1. Dated classes, coverup classes & demo sessions
+  for (const s of data?.sessions || []) {
+    if (excludeId && (!excludeTable || excludeTable === 'sessions') && s.id === excludeId) continue;
+    if (s.cancelled || s.date !== date || !s.time || normalize(s.teacher) !== tNorm) continue;
+    if (
+      bookingKind === 'class' &&
+      (excludeStudentId || excludeStudentName) &&
+      isSameStudentEntity(excludeStudentId, excludeStudentName, s.student, sessionStudentName(s))
+    ) {
+      continue;
+    }
+    const sRange = getTimeRange(s.time, s.end, s.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+    if (!rangesOverlap(range.start, range.end, sRange.start, sRange.end)) continue;
+
+    if (bookingKind === 'demo' && s.type !== 'Demo' && s.type !== 'Coverup' && isAbsenceMark(s.studentMark)) {
+      freedByAbsence.push({
+        kind: 'Regular Class',
         id: s.id,
-        label: s.name || s.id,
-        start: toMinutes(s.time),
-        end: s.end ? toMinutes(s.end) : toMinutes(s.time) + (Number(s.duration) || 30),
+        table: 'sessions',
+        label: sessionStudentName(s),
         time: s.time,
-      })),
-    ...(data?.demos || [])
-      .filter((d) => d.id !== excludeId && d.status !== 'Cancelled' && d.date === date && d.time && normalize(d.teacher) === tNorm)
-      .map((d) => ({
-        kind: 'Demo',
-        id: d.id,
-        label: d.name || d.id,
-        start: toMinutes(d.time),
-        end: d.end ? toMinutes(d.end) : toMinutes(d.time) + 30,
-        time: d.time,
-      })),
-    ...(data?.slots || [])
-      .filter(
-        (sl) =>
-          sl.id !== excludeId &&
-          sl.status === 'Active' &&
-          sl.weekday === weekday &&
-          sl.time &&
-          normalize(sl.teacher) === tNorm &&
-          (!sl.from || sl.from <= date) &&
-          (!sl.until || sl.until >= date)
-      )
-      .map((sl) => ({
-        kind: 'Timetable',
-        id: sl.id,
-        label: sl.studentName || sl.id,
-        start: toMinutes(sl.time),
-        end: sl.end ? toMinutes(sl.end) : toMinutes(sl.time) + (Number(sl.duration) || 30),
-        time: sl.time,
-      })),
-    ...(data?.events || [])
-      .filter((ev) => ev.id !== excludeId && ev.status !== 'Cancelled' && !ev.allDay && ev.date === date && ev.time && normalize(ev.teacher) === tNorm)
-      .map((ev) => ({
-        kind: 'Event',
-        id: ev.id,
-        label: ev.title,
-        start: toMinutes(ev.time),
-        end: ev.end ? toMinutes(ev.end) : toMinutes(ev.time) + 30,
-        time: ev.time,
-      })),
-  ];
+        end: s.end || '',
+        mark: s.studentMark,
+      });
+      continue;
+    }
 
-  const conflict = candidates.find(
-    (c) => c.start != null && c.end != null && start < c.end && c.start < end
-  );
-  if (conflict) {
-    return {
-      available: false,
-      conflict,
-      label: `UNAVAILABLE · Conflict (${conflict.kind}: ${conflict.label} at ${conflict.time})`,
-    };
+    const canFreeForDemo = bookingKind === 'demo' && s.type !== 'Demo' && s.type !== 'Coverup';
+    const isBufferOverlap = !rangesOverlap(range.start, range.actualEnd, sRange.start, sRange.actualEnd);
+    conflicts.push({
+      kind: s.type === 'Demo' ? 'Demo' : s.type === 'Coverup' ? 'Coverup Class' : 'Regular Class',
+      id: s.id,
+      table: 'sessions',
+      label: sessionStudentName(s),
+      time: s.time,
+      end: s.end || '',
+      isBufferOverlap,
+      canFreeForDemo,
+      absenceTarget: canFreeForDemo ? s : null,
+    });
   }
-  return { available: true, conflict: null, label: 'Available' };
+
+  // 2. Recurring weekly classes matching that weekday & active date window
+  for (const sl of data?.slots || []) {
+    if (excludeId && (!excludeTable || excludeTable === 'slots') && sl.id === excludeId) continue;
+    if (!['Active', 'Review'].includes(sl.status)) continue;
+    if (isStudentStopped(data, sl.studentId, sl.studentName)) continue;
+    if (sl.weekday !== weekday || !sl.time || normalize(sl.teacher) !== tNorm) continue;
+    if (sl.from && sl.from > date) continue;
+    if (sl.until && sl.until < date) continue;
+    if (
+      bookingKind === 'class' &&
+      (excludeStudentId || excludeStudentName) &&
+      isSameStudentEntity(excludeStudentId, excludeStudentName, sl.studentId, sl.studentName)
+    ) {
+      continue;
+    }
+    const slRange = getTimeRange(sl.time, sl.end, sl.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+    if (!rangesOverlap(range.start, range.end, slRange.start, slRange.end)) continue;
+
+    const existingSess = findPersistedSessionForSlotOnDate(data, sl, date);
+    if (existingSess) {
+      if (existingSess.cancelled || (bookingKind === 'demo' && isAbsenceMark(existingSess.studentMark))) {
+        freedByAbsence.push({
+          kind: 'Regular Class',
+          id: existingSess.id,
+          table: 'sessions',
+          label: sl.studentName || sl.id,
+          time: sl.time,
+          end: sl.end || '',
+          mark: existingSess.cancelled ? 'Cancelled' : existingSess.studentMark,
+        });
+        continue;
+      }
+      if (normalize(existingSess.teacher) === tNorm) continue;
+    }
+
+    const stuId = sl.studentId || findStudentFor(data?.students || [], sl.studentName)?.id || '';
+    const templateTarget = {
+      id: `template-${sl.id}`,
+      slotId: sl.id,
+      student: stuId,
+      name: sl.studentName,
+      type: 'Class',
+      date,
+      time: sl.time || '',
+      duration: Number(sl.duration) || 30,
+      teacher: sl.teacher || '',
+      template: true,
+    };
+    const canFreeForDemo = bookingKind === 'demo';
+    const isBufferOverlap = !rangesOverlap(range.start, range.actualEnd, slRange.start, slRange.actualEnd);
+    conflicts.push({
+      kind: 'Regular Class',
+      id: sl.id,
+      table: 'slots',
+      label: sl.studentName || sl.id,
+      time: sl.time,
+      end: sl.end || '',
+      isBufferOverlap,
+      canFreeForDemo,
+      absenceTarget: canFreeForDemo ? templateTarget : null,
+    });
+  }
+
+  // 3. Scheduled & existing demos on that date
+  for (const d of data?.demos || []) {
+    if (excludeId && (!excludeTable || excludeTable === 'demos') && d.id === excludeId) continue;
+    if (d.status === 'Cancelled' || d.date !== date || !d.time || normalize(d.teacher) !== tNorm) continue;
+    if (
+      ignoreCompletedSameStudentDemo &&
+      (excludeStudentId || excludeStudentName) &&
+      isSameStudentEntity('', excludeStudentName, '', d.name) &&
+      (['Done', 'Successful'].includes(d.status) || d.enrollment === 'Enrolled')
+    ) {
+      continue;
+    }
+    const dRange = getTimeRange(d.time, d.end, 30, MIN_TEACHER_WINDOW_MINUTES);
+    if (!rangesOverlap(range.start, range.end, dRange.start, dRange.end)) continue;
+
+    const isBufferOverlap = !rangesOverlap(range.start, range.actualEnd, dRange.start, dRange.actualEnd);
+    conflicts.push({
+      kind: 'Demo',
+      id: d.id,
+      table: 'demos',
+      label: d.name || d.id,
+      time: d.time,
+      end: d.end || '',
+      isBufferOverlap,
+      canFreeForDemo: false,
+      absenceTarget: null,
+    });
+  }
+
+  const available = conflicts.length === 0;
+  const canFreeByAbsence = conflicts.length > 0 && conflicts.every((c) => c.canFreeForDemo);
+  const regularTargetsToMark = conflicts
+    .filter((c) => c.canFreeForDemo && c.absenceTarget)
+    .map((c) => c.absenceTarget);
+
+  let label = 'Available';
+  if (!available) {
+    const first = conflicts[0];
+    label = first.isBufferOverlap
+      ? `Unavailable · Within 1-hr gap (${first.kind}: ${first.label} at ${first.time})`
+      : `Unavailable · Conflict (${first.kind}: ${first.label} at ${first.time})`;
+  } else if (freedByAbsence.length > 0) {
+    label = `Available (freed by ${freedByAbsence[0].label} marked ${freedByAbsence[0].mark})`;
+  }
+
+  return {
+    available,
+    conflict: conflicts[0] || null,
+    conflicts,
+    freedByAbsence,
+    canFreeByAbsence,
+    regularTargetsToMark,
+    label,
+  };
+}
+
+export function checkTeacherWeeklyAvailability(
+  data,
+  teacherName,
+  weekdays,
+  startTime,
+  duration = 30,
+  options = {}
+) {
+  const {
+    excludeSlotId = '',
+    excludeStudentId = '',
+    excludeStudentName = '',
+    effectiveFrom = '',
+    effectiveUntil = '',
+  } = options;
+
+  const uniqueDays = [...new Set((weekdays || []).filter(Boolean))];
+  const tNorm = normalize(teacherName);
+  const range = getTimeRange(startTime, '', duration, MIN_TEACHER_WINDOW_MINUTES);
+  if (!tNorm || !uniqueDays.length || range.start == null) {
+    return { available: true, conflict: null, conflicts: [], label: 'Unchecked' };
+  }
+
+  const today = todayISO();
+  const minDate = effectiveFrom && effectiveFrom > today ? effectiveFrom : today;
+  const conflicts = [];
+
+  for (const wd of uniqueDays) {
+    // 1. Recurring regular classes on that weekday
+    for (const sl of data?.slots || []) {
+      if (excludeSlotId && sl.id === excludeSlotId) continue;
+      if (!['Active', 'Review'].includes(sl.status)) continue;
+      if (isStudentStopped(data, sl.studentId, sl.studentName)) continue;
+      if (sl.weekday !== wd || !sl.time) continue;
+      if (!datesOverlap(effectiveFrom, effectiveUntil, sl.from, sl.until)) continue;
+
+      const sameStudent =
+        (excludeStudentId || excludeStudentName) &&
+        isSameStudentEntity(excludeStudentId, excludeStudentName, sl.studentId, sl.studentName);
+
+      if (sameStudent) {
+        const exactRange = getTimeRange(startTime, '', duration, 0);
+        const slExact = getTimeRange(sl.time, sl.end, sl.duration || 30, 0);
+        if (rangesOverlap(exactRange.start, exactRange.end, slExact.start, slExact.end)) {
+          conflicts.push({
+            kind: 'Student Schedule',
+            weekday: wd,
+            date: '',
+            time: sl.time,
+            label: sl.studentName || sl.id,
+            id: sl.id,
+            table: 'slots',
+            isBufferOverlap: false,
+          });
+        }
+        continue;
+      }
+
+      const slRange = getTimeRange(sl.time, sl.end, sl.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+      if (!rangesOverlap(range.start, range.end, slRange.start, slRange.end)) continue;
+
+      if (normalize(sl.teacher) === tNorm) {
+        const isBufferOverlap = !rangesOverlap(range.start, range.actualEnd, slRange.start, slRange.actualEnd);
+        conflicts.push({
+          kind: 'Regular Class',
+          weekday: wd,
+          date: '',
+          time: sl.time,
+          label: sl.studentName || sl.id,
+          id: sl.id,
+          table: 'slots',
+          isBufferOverlap,
+        });
+      }
+    }
+
+    // 2. Upcoming demos on matching weekday
+    for (const d of data?.demos || []) {
+      if (d.status === 'Cancelled' || !d.date || d.date < minDate) continue;
+      if (effectiveUntil && d.date > effectiveUntil) continue;
+      if (weekdayOfDate(d.date) !== wd || !d.time || normalize(d.teacher) !== tNorm) continue;
+      if (
+        excludeStudentName &&
+        isSameStudentEntity('', excludeStudentName, '', d.name) &&
+        (['Done', 'Successful'].includes(d.status) || d.enrollment === 'Enrolled')
+      ) {
+        continue;
+      }
+      const dRange = getTimeRange(d.time, d.end, 30, MIN_TEACHER_WINDOW_MINUTES);
+      if (!rangesOverlap(range.start, range.end, dRange.start, dRange.end)) continue;
+
+      const isBufferOverlap = !rangesOverlap(range.start, range.actualEnd, dRange.start, dRange.actualEnd);
+      conflicts.push({
+        kind: 'Demo',
+        weekday: wd,
+        date: d.date,
+        time: d.time,
+        label: d.name || d.id,
+        id: d.id,
+        table: 'demos',
+        isBufferOverlap,
+      });
+    }
+
+    // 3. Upcoming dated sessions (regular & coverup) on matching weekday
+    for (const s of data?.sessions || []) {
+      if (s.cancelled || isAbsenceMark(s.studentMark) || !s.date || s.date < minDate) continue;
+      if (effectiveUntil && s.date > effectiveUntil) continue;
+      if (weekdayOfDate(s.date) !== wd || !s.time || normalize(s.teacher) !== tNorm) continue;
+      if (
+        (excludeStudentId || excludeStudentName) &&
+        isSameStudentEntity(excludeStudentId, excludeStudentName, s.student, sessionStudentName(s))
+      ) {
+        continue;
+      }
+      const sRange = getTimeRange(s.time, s.end, s.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+      if (!rangesOverlap(range.start, range.end, sRange.start, sRange.end)) continue;
+
+      const isBufferOverlap = !rangesOverlap(range.start, range.actualEnd, sRange.start, sRange.actualEnd);
+      conflicts.push({
+        kind: s.type === 'Demo' ? 'Demo' : s.type === 'Coverup' ? 'Coverup Class' : 'Regular Class',
+        weekday: wd,
+        date: s.date,
+        time: s.time,
+        label: sessionStudentName(s),
+        id: s.id,
+        table: 'sessions',
+        isBufferOverlap,
+      });
+    }
+  }
+
+  const seen = new Set();
+  const deduped = conflicts.filter((c) => {
+    const k = `${c.kind}|${c.weekday}|${normalize(c.label)}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+
+  const available = deduped.length === 0;
+  const label = available
+    ? 'Available across selected days (1-hr window clear)'
+    : deduped[0].isBufferOverlap
+      ? `Unavailable · Within 1-hr gap on ${deduped[0].weekday}${deduped[0].date ? ` (${deduped[0].date})` : ''} at ${deduped[0].time} (${deduped[0].label})`
+      : `Unavailable · Conflict on ${deduped[0].weekday}${deduped[0].date ? ` (${deduped[0].date})` : ''} at ${deduped[0].time} (${deduped[0].label})`;
+
+  return {
+    available,
+    conflict: deduped[0] || null,
+    conflicts: deduped,
+    label,
+  };
 }
 
 export function getAutoOperationalTasks(data, refDate = todayISO()) {
@@ -624,8 +1156,8 @@ export function getDayActivity(date = todayISO(), data = {}) {
       layer: 'classes',
       sourceTable: 'sessions',
       sourceId: s.id,
-      badgeLabel: 'Regular Class',
-      category: 'Regular Class',
+      badgeLabel: s.type === 'Coverup' ? 'Coverup Class' : s.type === 'Demo' ? 'Demo Class' : 'Regular Class',
+      category: s.type === 'Coverup' ? 'Coverup Class' : s.type === 'Demo' ? 'Demo Class' : 'Regular Class',
       title: sessionStudentName(s),
       subtitle: s.teacher ? `Teacher: ${s.teacher}` : 'Teacher unassigned',
       date,
@@ -783,9 +1315,9 @@ export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
           layer: 'classes',
           sourceTable: 'sessions',
           sourceId: s.id,
-          title: `Class: ${sessionStudentName(s)}`,
+          title: `${s.type === 'Coverup' ? 'Coverup' : 'Class'}: ${sessionStudentName(s)}`,
           subtitle: s.teacher || 'Teacher unassigned',
-          category: 'Regular Class',
+          category: s.type === 'Coverup' ? 'Coverup Class' : 'Regular Class',
           date: cursor,
           time: s.time || '',
           end: s.end || '',
@@ -809,57 +1341,201 @@ export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
   );
 }
 
-function checkBookingConflict(data, table, clean, existingId) {
-  if (['sessions', 'demos'].includes(table) && clean.date && clean.time) {
-    const start = toMinutes(clean.time);
-    if (start == null) return null;
-    const end = clean.end ? toMinutes(clean.end) : start + (Number(clean.duration) || 30);
-    const personNorm = normalize(clean.name || clean.studentName);
-    const teacherNorm = normalize(clean.teacher);
-
-    const pool = [
-      ...(data.sessions || []).filter((x) => !x.cancelled).map((x) => ({ ...x, _table: 'sessions' })),
-      ...(data.demos || []).filter((x) => x.status !== 'Cancelled').map((x) => ({ ...x, _table: 'demos' })),
-    ];
-
-    const clash = pool.find((x) => {
-      if (x.id === existingId && x._table === table) return false;
-      if (x.date !== clean.date || !x.time) return false;
-      const sameTeacher = teacherNorm && normalize(x.teacher) === teacherNorm;
-      const sameStudent = personNorm && normalize(sessionStudentName(x)) === personNorm;
-      if (!sameTeacher && !sameStudent) return false;
-      const otherStart = toMinutes(x.time);
-      if (otherStart == null) return false;
-      const otherEnd = x.end ? toMinutes(x.end) : otherStart + (Number(x.duration) || 30);
-      return start < otherEnd && otherStart < end;
-    });
-
-    if (clash) {
-      return `Booking conflict with ${clash.name || clash.teacher || clash.id} at ${clash.time} on ${clash.date}.`;
+function checkBookingConflict(data, table, clean, existingId, oldRecord = null) {
+  if (table === 'demos') {
+    if (clean.status === 'Cancelled') return null;
+    if (oldRecord && ['Not joining', 'No show', 'Unsuccessful', 'Done', 'Successful'].includes(clean.status)) {
+      const timingChanged =
+        normalize(clean.teacher) !== normalize(oldRecord.teacher) ||
+        (clean.date || '') !== (oldRecord.date || '') ||
+        (clean.time || '') !== (oldRecord.time || '') ||
+        (clean.end || '') !== (oldRecord.end || '');
+      if (!timingChanged) return null;
     }
+
+    if (clean.date && clean.time) {
+      if (clean.teacher) {
+        const avail = checkTeacherAvailability(
+          data,
+          clean.teacher,
+          clean.date,
+          clean.time,
+          clean.end,
+          existingId || '',
+          { bookingKind: 'demo', excludeTable: 'demos' }
+        );
+        if (!avail.available) {
+          const first = avail.conflict;
+          const gapNote = first.isBufferOverlap ? ' (1-hour scheduling gap required between bookings)' : '';
+          const hint = avail.canFreeByAbsence
+            ? ' If the student is not taking class on that date, mark their attendance Absent or Excused first to assign this demo.'
+            : '';
+          return `Teacher ${clean.teacher} already has a ${first.kind.toLowerCase()} (${first.label}) at ${first.time} on ${clean.date}${gapNote}.${hint}`;
+        }
+      }
+
+      const personNorm = normalize(clean.name);
+      const range = getTimeRange(clean.time, clean.end, 30);
+      if (personNorm && range.start != null) {
+        const stuClash = [
+          ...(data.demos || [])
+            .filter((d) => d.id !== existingId && d.status !== 'Cancelled' && d.date === clean.date && d.time)
+            .map((d) => ({ label: d.name, time: d.time, end: d.end, duration: 30 })),
+          ...(data.sessions || [])
+            .filter((s) => !s.cancelled && s.date === clean.date && s.time)
+            .map((s) => ({ label: sessionStudentName(s), time: s.time, end: s.end, duration: s.duration })),
+        ].find((x) => {
+          if (normalize(x.label) !== personNorm) return false;
+          const r = getTimeRange(x.time, x.end, x.duration || 30);
+          return rangesOverlap(range.start, range.end, r.start, r.end);
+        });
+        if (stuClash) {
+          return `Student ${clean.name} already has a class or demo at ${stuClash.time} on ${clean.date}.`;
+        }
+      }
+    }
+    return null;
   }
 
-  if (table === 'slots' && clean.weekday && clean.time && !['Paused', 'Closed'].includes(clean.status)) {
-    const start = toMinutes(clean.time);
-    if (start == null) return null;
-    const end = start + (Number(clean.duration) || 30);
-    const stuNorm = normalize(clean.studentName);
-    const teaNorm = normalize(clean.teacher);
+  if (table === 'sessions') {
+    if (clean.cancelled || isAbsenceMark(clean.studentMark)) return null;
+    if (clean.date && clean.time) {
+      if (clean.teacher) {
+        const kind = clean.type === 'Demo' ? 'demo' : clean.type === 'Coverup' ? 'coverup' : 'class';
+        const avail = checkTeacherAvailability(
+          data,
+          clean.teacher,
+          clean.date,
+          clean.time,
+          clean.end,
+          existingId || '',
+          {
+            bookingKind: kind,
+            excludeTable: 'sessions',
+            excludeStudentId: clean.student || oldRecord?.student || '',
+            excludeStudentName: clean.name || oldRecord?.name || '',
+            duration: Number(clean.duration) || 30,
+            ignoreCompletedSameStudentDemo: kind === 'class',
+          }
+        );
+        if (!avail.available) {
+          const first = avail.conflict;
+          const gapNote = first.isBufferOverlap ? ' (1-hour scheduling gap required between bookings)' : '';
+          return `Teacher ${clean.teacher} already has a ${first.kind.toLowerCase()} (${first.label}) at ${first.time} on ${clean.date}${gapNote}.`;
+        }
+      }
+    }
+    return null;
+  }
 
-    const clash = (data.slots || []).find((x) => {
-      if (x.id === existingId || ['Paused', 'Closed'].includes(x.status)) return false;
-      if (x.weekday !== clean.weekday || !x.time) return false;
-      const sameTeacher = teaNorm && normalize(x.teacher) === teaNorm;
-      const sameStudent = stuNorm && normalize(x.studentName) === stuNorm;
-      if (!sameTeacher && !sameStudent) return false;
-      const otherStart = toMinutes(x.time);
-      if (otherStart == null) return false;
-      const otherEnd = otherStart + (Number(x.duration) || 30);
-      return start < otherEnd && otherStart < end;
-    });
+  if (table === 'slots') {
+    const effStatus = clean.status || oldRecord?.status || 'Active';
+    if (['Paused', 'Closed'].includes(effStatus)) return null;
+    if (clean.teacher && clean.weekday && clean.time) {
+      const wk = checkTeacherWeeklyAvailability(
+        data,
+        clean.teacher,
+        [clean.weekday],
+        clean.time,
+        Number(clean.duration) || 30,
+        {
+          excludeSlotId: existingId || '',
+          excludeStudentId: clean.studentId || oldRecord?.studentId || '',
+          excludeStudentName: clean.studentName || oldRecord?.studentName || '',
+          effectiveFrom: clean.from || '',
+          effectiveUntil: clean.until || '',
+        }
+      );
+      if (!wk.available) {
+        const first = wk.conflict;
+        const gapNote = first.isBufferOverlap ? ' (1-hour scheduling gap required)' : '';
+        return `Schedule conflict: ${first.label} already has a ${first.kind.toLowerCase()} with ${clean.teacher} on ${first.weekday}${
+          first.date ? ` (${first.date})` : ''
+        } at ${first.time}${gapNote}.`;
+      }
+    }
+    return null;
+  }
 
-    if (clash) {
-      return `Schedule conflict: ${clash.studentName || clash.teacher} already has a slot on ${clash.weekday} at ${clash.time}.`;
+  if (table === 'students') {
+    const effStatus = clean.status || oldRecord?.status || 'Enrolled';
+    if (['Paused', 'Withdrawn'].includes(effStatus)) return null;
+    const effTeacher = clean.teacher ?? oldRecord?.teacher ?? '';
+    const effTime = clean.time ?? oldRecord?.time ?? '';
+    let targetDays = parseWeekdays(clean.days ?? oldRecord?.days ?? '');
+    if (targetDays.length === 0) {
+      const stuId = existingId || clean.id || '';
+      const stuName = clean.name || oldRecord?.name || '';
+      targetDays = [
+        ...new Set(
+          (data.slots || [])
+            .filter(
+              (sl) =>
+                ['Active', 'Review'].includes(sl.status) &&
+                isSameStudentEntity(stuId, stuName, sl.studentId, sl.studentName)
+            )
+            .map((sl) => sl.weekday)
+            .filter(Boolean)
+        ),
+      ];
+    }
+    if (effTeacher && effTime && targetDays.length > 0) {
+      const wk = checkTeacherWeeklyAvailability(data, effTeacher, targetDays, effTime, 30, {
+        excludeStudentId: existingId || clean.id || '',
+        excludeStudentName: clean.name || oldRecord?.name || '',
+        effectiveFrom: clean.joined || oldRecord?.joined || '',
+      });
+      if (!wk.available) {
+        const details = wk.conflicts
+          .slice(0, 3)
+          .map(
+            (c) =>
+              `${c.weekday}${c.date ? ` (${c.date})` : ''} at ${c.time} with ${c.label}${
+                c.isBufferOverlap ? ' (within 1-hr gap)' : ''
+              }`
+          )
+          .join('; ');
+        return `Teacher ${effTeacher} has a schedule conflict: ${details}.`;
+      }
+    }
+    return null;
+  }
+
+  if (table === 'intake') {
+    const isEnrolled = clean.rosterStatus === 'Enrolled' || clean.enrollmentRequest === 'Enrolled';
+    if (isEnrolled && clean.teacher) {
+      const existingStu = findStudentFor(data.students || [], clean.id || clean.name);
+      if (existingStu && !['Paused', 'Withdrawn'].includes(existingStu.status)) {
+        const effTime = existingStu.time || '';
+        const targetDays = parseWeekdays(existingStu.days).length
+          ? parseWeekdays(existingStu.days)
+          : [
+              ...new Set(
+                (data.slots || [])
+                  .filter(
+                    (sl) =>
+                      ['Active', 'Review'].includes(sl.status) &&
+                      isSameStudentEntity(existingStu.id, existingStu.name, sl.studentId, sl.studentName)
+                  )
+                  .map((sl) => sl.weekday)
+                  .filter(Boolean)
+              ),
+            ];
+        if (effTime && targetDays.length > 0) {
+          const wk = checkTeacherWeeklyAvailability(data, clean.teacher, targetDays, effTime, 30, {
+            excludeStudentId: existingStu.id,
+            excludeStudentName: existingStu.name,
+            effectiveFrom: clean.joined || existingStu.joined || '',
+          });
+          if (!wk.available) {
+            const details = wk.conflicts
+              .slice(0, 3)
+              .map((c) => `${c.weekday}${c.date ? ` (${c.date})` : ''} at ${c.time} with ${c.label}`)
+              .join('; ');
+            return `Teacher ${clean.teacher} has a schedule conflict: ${details}.`;
+          }
+        }
+      }
     }
   }
 
@@ -914,7 +1590,16 @@ export function upsertRecord(data, table, record) {
   const clean = { ...record };
   delete clean._existing;
 
-  const conflict = checkBookingConflict(next, table, clean, existingId);
+  if (table === 'demos') {
+    for (const n of [1, 2, 3]) {
+      if (clean[`response${n}`] === 'Confirmed' && clean[`backup${n}`] && !clean.teacher) {
+        clean.teacher = clean[`backup${n}`];
+      }
+    }
+  }
+
+  const oldRecord = existingId ? next[table].find((x) => x.id === existingId) : null;
+  const conflict = checkBookingConflict(next, table, clean, existingId, oldRecord);
   if (conflict) {
     return { ok: false, error: conflict };
   }
@@ -928,6 +1613,7 @@ export function upsertRecord(data, table, record) {
       clean.name = stu.name;
     }
     clean.reviewed = Boolean(clean.reviewed);
+    clean.conducted = resolveSessionConducted(clean, clean.conducted);
     clean.status = deriveSessionStatus(clean);
   }
 
@@ -939,14 +1625,6 @@ export function upsertRecord(data, table, record) {
     }
     clean.duration = Number(clean.duration) || 30;
     clean.status = clean.status || 'Active';
-  }
-
-  if (table === 'demos') {
-    for (const n of [1, 2, 3]) {
-      if (clean[`response${n}`] === 'Confirmed' && clean[`backup${n}`] && !clean.teacher) {
-        clean.teacher = clean[`backup${n}`];
-      }
-    }
   }
 
   if (table === 'tasks') {
@@ -964,7 +1642,6 @@ export function upsertRecord(data, table, record) {
     clean.allDay = Boolean(clean.allDay);
   }
 
-  const oldRecord = existingId ? next[table].find((x) => x.id === existingId) : null;
   let saved;
 
   if (existingId && oldRecord) {
@@ -1376,10 +2053,12 @@ export function markSessionFields(data, row, patch) {
       teacher: row.teacher || '',
       studentMark: '',
       teacherMark: '',
+      conducted: false,
       reviewed: false,
       notes: '',
       ...patch,
     };
+    created.conducted = resolveSessionConducted(created, patch.conducted);
     created.status = deriveSessionStatus(created);
     next.sessions = [created, ...next.sessions];
     return { data: next, session: created };
@@ -1394,6 +2073,12 @@ export function markSessionFields(data, row, patch) {
       name: stu?.name || s.name || '',
       ...patch,
     };
+    const explicitCond = Object.prototype.hasOwnProperty.call(patch, 'conducted')
+      ? patch.conducted
+      : patch.studentMark === 'Present' || patch.teacherMark === 'Present'
+        ? true
+        : undefined;
+    merged.conducted = resolveSessionConducted(merged, explicitCond);
     merged.status = deriveSessionStatus(merged);
     updatedSession = merged;
     return merged;
@@ -1404,6 +2089,33 @@ export function markSessionFields(data, row, patch) {
 
 export function markSessionAttendance(data, row, field, value) {
   return markSessionFields(data, row, { [field]: value });
+}
+
+export function toggleSessionConducted(data, row) {
+  if (row?.type === 'Demo') {
+    return {
+      ok: false,
+      data,
+      error: 'Demo classes are tracked separately and are not marked as payable conducted classes.',
+    };
+  }
+  if (isSessionConducted(row)) {
+    const res = markSessionFields(data, row, { conducted: false });
+    return { ok: true, data: res.data, session: res.session, conducted: false };
+  }
+  if (isAbsenceMark(row?.studentMark) || isAbsenceMark(row?.teacherMark)) {
+    return {
+      ok: false,
+      data,
+      error: 'Cannot mark class conducted while student or teacher is Absent or Excused.',
+    };
+  }
+  const res = markSessionFields(data, row, {
+    studentMark: 'Present',
+    teacherMark: 'Present',
+    conducted: true,
+  });
+  return { ok: true, data: res.data, session: res.session, conducted: true };
 }
 
 export function toggleSessionReviewed(data, row) {
@@ -1522,7 +2234,13 @@ export function markAllPresentForDate(data, date, filterTeacher = '') {
 
   next.sessions = next.sessions.map((s) =>
     persistedIds.has(s.id)
-      ? { ...s, studentMark: 'Present', teacherMark: 'Present', status: 'Recorded' }
+      ? {
+          ...s,
+          studentMark: 'Present',
+          teacherMark: 'Present',
+          conducted: s.type !== 'Demo' && !s.cancelled,
+          status: 'Recorded',
+        }
       : s
   );
 
@@ -1542,6 +2260,7 @@ export function markAllPresentForDate(data, date, filterTeacher = '') {
         status: 'Recorded',
         studentMark: 'Present',
         teacherMark: 'Present',
+        conducted: true,
         reviewed: false,
         notes: '',
       };
@@ -1731,4 +2450,303 @@ export function auditAndRepairDatabase(data) {
     autoFixableCount,
     totalIssues: issues.length,
   };
+}
+
+export function getScheduleConflicts(data) {
+  const today = todayISO();
+  const raw = data || {};
+  const slots = (raw.slots || []).filter(
+    (sl) =>
+      ['Active', 'Review'].includes(sl.status) &&
+      sl.teacher &&
+      sl.weekday &&
+      sl.time &&
+      !isStudentStopped(raw, sl.studentId, sl.studentName)
+  );
+  const demos = (raw.demos || []).filter(
+    (d) => d.status !== 'Cancelled' && d.teacher && d.date && d.time
+  );
+  const sessions = (raw.sessions || []).filter(
+    (s) => !s.cancelled && !isAbsenceMark(s.studentMark) && s.teacher && s.date && s.time
+  );
+
+  const conflicts = [];
+  const seenKeys = new Set();
+  const seenDemoRegular = new Set();
+
+  const makeSlotItem = (sl) => ({
+    id: sl.id,
+    table: 'slots',
+    kindLabel: 'Weekly Class',
+    name: sl.studentName || sl.id,
+    teacher: sl.teacher,
+    date: '',
+    weekday: sl.weekday,
+    time: sl.time,
+    end: sl.end || '',
+    status: sl.status || 'Active',
+    record: sl,
+  });
+
+  const makeDemoItem = (d) => ({
+    id: d.id,
+    table: 'demos',
+    kindLabel: 'Demo Class',
+    name: d.name || d.id,
+    teacher: d.teacher,
+    date: d.date,
+    weekday: weekdayOfDate(d.date),
+    time: d.time,
+    end: d.end || '',
+    status: d.status || 'Scheduled',
+    record: d,
+  });
+
+  const makeSessionItem = (s) => ({
+    id: s.id,
+    table: 'sessions',
+    kindLabel: s.type === 'Demo' ? 'Demo Session' : s.type === 'Coverup' ? 'Coverup Class' : 'Regular Class',
+    name: sessionStudentName(s),
+    teacher: s.teacher,
+    date: s.date,
+    weekday: weekdayOfDate(s.date),
+    time: s.time,
+    end: s.end || '',
+    status: s.studentMark || s.status || 'Pending',
+    record: s,
+  });
+
+  const pushConflict = (entry) => {
+    if (seenKeys.has(entry.id)) return;
+    seenKeys.add(entry.id);
+    conflicts.push(entry);
+  };
+
+  // 1. Recurring weekly classes vs recurring weekly classes
+  for (let i = 0; i < slots.length; i++) {
+    const a = slots[i];
+    const aRange = getTimeRange(a.time, a.end, a.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+    for (let j = i + 1; j < slots.length; j++) {
+      const b = slots[j];
+      if (normalize(a.teacher) !== normalize(b.teacher) || a.weekday !== b.weekday) continue;
+      if (!datesOverlap(a.from, a.until, b.from, b.until)) continue;
+      const bRange = getTimeRange(b.time, b.end, b.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+      if (!rangesOverlap(aRange.start, aRange.end, bRange.start, bRange.end)) continue;
+      const isBufferConflict = !rangesOverlap(aRange.start, aRange.actualEnd, bRange.start, bRange.actualEnd);
+      pushConflict({
+        id: `slot-${a.id}-${b.id}`,
+        type: 'regular-regular',
+        typeLabel: 'Regular vs Regular',
+        teacher: a.teacher,
+        date: '',
+        weekday: a.weekday,
+        time: a.time,
+        isUpcoming: true,
+        isBufferConflict,
+        canFreeByAbsence: false,
+        absenceTarget: null,
+        itemA: makeSlotItem(a),
+        itemB: makeSlotItem(b),
+      });
+    }
+  }
+
+  // 2. Demo vs Demo
+  for (let i = 0; i < demos.length; i++) {
+    const a = demos[i];
+    const aRange = getTimeRange(a.time, a.end, 30, MIN_TEACHER_WINDOW_MINUTES);
+    for (let j = i + 1; j < demos.length; j++) {
+      const b = demos[j];
+      if (normalize(a.teacher) !== normalize(b.teacher) || a.date !== b.date) continue;
+      const bRange = getTimeRange(b.time, b.end, 30, MIN_TEACHER_WINDOW_MINUTES);
+      if (!rangesOverlap(aRange.start, aRange.end, bRange.start, bRange.end)) continue;
+      const isBufferConflict = !rangesOverlap(aRange.start, aRange.actualEnd, bRange.start, bRange.actualEnd);
+      pushConflict({
+        id: `demo-${a.id}-${b.id}`,
+        type: 'demo-demo',
+        typeLabel: 'Demo vs Demo',
+        teacher: a.teacher,
+        date: a.date,
+        weekday: weekdayOfDate(a.date),
+        time: a.time,
+        isUpcoming: a.date >= today,
+        isBufferConflict,
+        canFreeByAbsence: false,
+        absenceTarget: null,
+        itemA: makeDemoItem(a),
+        itemB: makeDemoItem(b),
+      });
+    }
+  }
+
+  // 3. Demo vs Dated Session
+  for (const d of demos) {
+    const dRange = getTimeRange(d.time, d.end, 30, MIN_TEACHER_WINDOW_MINUTES);
+    for (const s of sessions) {
+      if (normalize(d.teacher) !== normalize(s.teacher) || d.date !== s.date) continue;
+      const sRange = getTimeRange(s.time, s.end, s.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+      if (!rangesOverlap(dRange.start, dRange.end, sRange.start, sRange.end)) continue;
+      const isDemoSess = s.type === 'Demo';
+      const isCoverupSess = s.type === 'Coverup';
+      if (!isDemoSess && !isCoverupSess) {
+        seenDemoRegular.add(`${d.id}|${normalize(sessionStudentName(s))}|${d.date}`);
+      }
+      const isBufferConflict = !rangesOverlap(dRange.start, dRange.actualEnd, sRange.start, sRange.actualEnd);
+      pushConflict({
+        id: `demo-sess-${d.id}-${s.id}`,
+        type: isDemoSess ? 'demo-demo' : 'demo-regular',
+        typeLabel: isDemoSess ? 'Demo vs Demo' : 'Demo vs Regular',
+        teacher: d.teacher,
+        date: d.date,
+        weekday: weekdayOfDate(d.date),
+        time: d.time,
+        isUpcoming: d.date >= today,
+        isBufferConflict,
+        canFreeByAbsence: !isDemoSess && !isCoverupSess,
+        absenceTarget: !isDemoSess && !isCoverupSess ? s : null,
+        itemA: makeDemoItem(d),
+        itemB: makeSessionItem(s),
+      });
+    }
+  }
+
+  // 4. Demo vs Weekly Class (excluding ones already covered by a persisted session or freed by Absent/Excused)
+  for (const d of demos) {
+    const wd = weekdayOfDate(d.date);
+    if (!wd) continue;
+    const dRange = getTimeRange(d.time, d.end, 30, MIN_TEACHER_WINDOW_MINUTES);
+    for (const sl of slots) {
+      if (normalize(d.teacher) !== normalize(sl.teacher) || sl.weekday !== wd) continue;
+      if (sl.from && sl.from > d.date) continue;
+      if (sl.until && sl.until < d.date) continue;
+      const slRange = getTimeRange(sl.time, sl.end, sl.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+      if (!rangesOverlap(dRange.start, dRange.end, slRange.start, slRange.end)) continue;
+
+      const dedupeKey = `${d.id}|${normalize(sl.studentName)}|${d.date}`;
+      if (seenDemoRegular.has(dedupeKey)) continue;
+      if (isRegularSlotFreedOnDate(raw, sl, d.date).freed) continue;
+
+      const stuId = sl.studentId || findStudentFor(raw.students || [], sl.studentName)?.id || '';
+      const templateTarget = {
+        id: `template-${sl.id}`,
+        slotId: sl.id,
+        student: stuId,
+        name: sl.studentName,
+        type: 'Class',
+        date: d.date,
+        time: sl.time || '',
+        duration: Number(sl.duration) || 30,
+        teacher: sl.teacher || '',
+        template: true,
+      };
+      const isBufferConflict = !rangesOverlap(dRange.start, dRange.actualEnd, slRange.start, slRange.actualEnd);
+
+      pushConflict({
+        id: `demo-slot-${d.id}-${sl.id}`,
+        type: 'demo-regular',
+        typeLabel: 'Demo vs Regular',
+        teacher: d.teacher,
+        date: d.date,
+        weekday: wd,
+        time: d.time,
+        isUpcoming: d.date >= today,
+        isBufferConflict,
+        canFreeByAbsence: true,
+        absenceTarget: templateTarget,
+        itemA: makeDemoItem(d),
+        itemB: makeSlotItem(sl),
+      });
+    }
+  }
+
+  // 5. Dated Session vs Dated Session
+  for (let i = 0; i < sessions.length; i++) {
+    const a = sessions[i];
+    const aRange = getTimeRange(a.time, a.end, a.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+    for (let j = i + 1; j < sessions.length; j++) {
+      const b = sessions[j];
+      if (normalize(a.teacher) !== normalize(b.teacher) || a.date !== b.date) continue;
+      const bRange = getTimeRange(b.time, b.end, b.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+      if (!rangesOverlap(aRange.start, aRange.end, bRange.start, bRange.end)) continue;
+      const bothDemo = a.type === 'Demo' && b.type === 'Demo';
+      const oneDemo = a.type === 'Demo' || b.type === 'Demo';
+      const type = bothDemo ? 'demo-demo' : oneDemo ? 'demo-regular' : 'regular-regular';
+      const typeLabel = bothDemo ? 'Demo vs Demo' : oneDemo ? 'Demo vs Regular' : 'Regular vs Regular';
+      const otherSess = oneDemo && !bothDemo ? (a.type === 'Demo' ? b : a) : null;
+      const regularSess = otherSess && otherSess.type !== 'Coverup' ? otherSess : null;
+      const isBufferConflict = !rangesOverlap(aRange.start, aRange.actualEnd, bRange.start, bRange.actualEnd);
+      pushConflict({
+        id: `sess-${a.id}-${b.id}`,
+        type,
+        typeLabel,
+        teacher: a.teacher,
+        date: a.date,
+        weekday: weekdayOfDate(a.date),
+        time: a.time,
+        isUpcoming: a.date >= today,
+        isBufferConflict,
+        canFreeByAbsence: Boolean(regularSess),
+        absenceTarget: regularSess,
+        itemA: makeSessionItem(a),
+        itemB: makeSessionItem(b),
+      });
+    }
+  }
+
+  // 6. Dated Session vs Weekly Class (different student, no persisted session for that slot on that date)
+  for (const s of sessions) {
+    const wd = weekdayOfDate(s.date);
+    if (!wd) continue;
+    const sRange = getTimeRange(s.time, s.end, s.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+    for (const sl of slots) {
+      if (normalize(s.teacher) !== normalize(sl.teacher) || sl.weekday !== wd) continue;
+      if (isSameStudentEntity(s.student, sessionStudentName(s), sl.studentId, sl.studentName)) continue;
+      if (sl.from && sl.from > s.date) continue;
+      if (sl.until && sl.until < s.date) continue;
+      const slRange = getTimeRange(sl.time, sl.end, sl.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+      if (!rangesOverlap(sRange.start, sRange.end, slRange.start, slRange.end)) continue;
+      if (findPersistedSessionForSlotOnDate(raw, sl, s.date)) continue;
+
+      const isDemoSess = s.type === 'Demo';
+      const stuId = sl.studentId || findStudentFor(raw.students || [], sl.studentName)?.id || '';
+      const templateTarget = isDemoSess
+        ? {
+            id: `template-${sl.id}`,
+            slotId: sl.id,
+            student: stuId,
+            name: sl.studentName,
+            type: 'Class',
+            date: s.date,
+            time: sl.time || '',
+            duration: Number(sl.duration) || 30,
+            teacher: sl.teacher || '',
+            template: true,
+          }
+        : null;
+      const isBufferConflict = !rangesOverlap(sRange.start, sRange.actualEnd, slRange.start, slRange.actualEnd);
+
+      pushConflict({
+        id: `sess-slot-${s.id}-${sl.id}`,
+        type: isDemoSess ? 'demo-regular' : 'regular-regular',
+        typeLabel: isDemoSess ? 'Demo vs Regular' : 'Regular vs Regular',
+        teacher: s.teacher,
+        date: s.date,
+        weekday: wd,
+        time: s.time,
+        isUpcoming: s.date >= today,
+        isBufferConflict,
+        canFreeByAbsence: isDemoSess,
+        absenceTarget: templateTarget,
+        itemA: makeSessionItem(s),
+        itemB: makeSlotItem(sl),
+      });
+    }
+  }
+
+  return conflicts.sort((a, b) => {
+    if (a.isUpcoming !== b.isUpcoming) return a.isUpcoming ? -1 : 1;
+    const dateCmp = (b.date || '9999-99-99').localeCompare(a.date || '9999-99-99');
+    if (dateCmp !== 0) return dateCmp;
+    return (a.time || '').localeCompare(b.time || '');
+  });
 }

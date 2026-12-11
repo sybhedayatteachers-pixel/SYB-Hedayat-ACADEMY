@@ -8,6 +8,8 @@ import {
   getDaySessions,
   getOverdueSessions,
   getPendingAttendance,
+  getScheduleConflicts,
+  getTeacherPayoutReport,
   markAllPresentForDate,
   markSessionFields,
   toggleTaskStatus,
@@ -27,6 +29,9 @@ export function aiDataSnapshot(data, context = {}) {
     .filter((ev) => ev.status !== 'Cancelled' && (!ev.date || ev.date >= today))
     .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
   const autoAlerts = getAutoOperationalTasks(data, today);
+  const conflicts = getScheduleConflicts(data);
+  const payoutMonth = getTeacherPayoutReport(data, { month: today.slice(0, 7) });
+  const payoutAll = getTeacherPayoutReport(data);
 
   return {
     todayPKT: today,
@@ -60,6 +65,7 @@ export function aiDataSnapshot(data, context = {}) {
       overdueTasks: overdueTasks.length,
       upcomingEvents: upcomingEvents.length,
       autoOperationalAlerts: autoAlerts.length,
+      scheduleConflictsCount: conflicts.length,
     },
     students: cap(data.students, 100).map(({ id, name, course, teacher, joined, status, days, time, payment, fee, zoom, roll }) => ({
       id,
@@ -109,7 +115,7 @@ export function aiDataSnapshot(data, context = {}) {
     sessions: cap(
       [...overdue, ...(data.sessions || []).filter((s) => !overdue.some((o) => o.id === s.id))],
       90
-    ).map(({ id, student, name, type, date, time, teacher, status, studentMark, teacherMark, reviewed, bookingCheck }) => ({
+    ).map(({ id, student, name, type, date, time, teacher, status, studentMark, teacherMark, conducted, reviewed, bookingCheck }) => ({
       id,
       student,
       name,
@@ -120,6 +126,7 @@ export function aiDataSnapshot(data, context = {}) {
       status,
       studentMark,
       teacherMark,
+      conducted: Boolean(conducted),
       reviewed: Boolean(reviewed),
       bookingCheck,
     })),
@@ -171,6 +178,36 @@ export function aiDataSnapshot(data, context = {}) {
       location,
     })),
     autoOperationalAlerts: cap(autoAlerts, 30),
+    scheduleConflicts: cap(conflicts, 40).map((c) => ({
+      id: c.id,
+      typeLabel: c.typeLabel,
+      teacher: c.teacher,
+      date: c.date,
+      weekday: c.weekday,
+      time: c.time,
+      isUpcoming: c.isUpcoming,
+      canFreeByAbsence: c.canFreeByAbsence,
+      itemA: `${c.itemA.kindLabel}: ${c.itemA.name} (${c.itemA.status})`,
+      itemB: `${c.itemB.kindLabel}: ${c.itemB.name} (${c.itemB.status})`,
+    })),
+    teacherPayoutsThisMonth: cap(payoutMonth.rows, 40).map((r) => ({
+      teacher: r.name,
+      payableClasses: r.payableClasses,
+      conductedRegular: r.conductedRegular,
+      conductedCoverup: r.conductedCoverup,
+      notConductedMarked: r.notConductedMarked,
+      demosConductedUnpaid: r.demosConducted,
+      teacherPresent: r.teacherPresent,
+      teacherAbsent: r.teacherAbsent,
+      teacherExcused: r.teacherExcused,
+      punctualityRate: r.punctualityRate,
+    })),
+    teacherPayoutsAllTime: cap(payoutAll.rows, 40).map((r) => ({
+      teacher: r.name,
+      payableClasses: r.payableClasses,
+      demosConductedUnpaid: r.demosConducted,
+      punctualityRate: r.punctualityRate,
+    })),
   };
 }
 
@@ -258,7 +295,7 @@ export function buildThinkingSteps(userText, data, context = {}) {
       status: 'done',
     });
   }
-  if (/schedule|class|today|week|time|timetable|conflict|free|available/i.test(q)) {
+  if (/schedule|class|today|week|time|timetable|conflict|free|available|issue/i.test(q)) {
     const activeClasses = slots.filter((s) => s.status === 'Active').length;
     intentSteps.push({
       id: 'schedule',
@@ -321,6 +358,10 @@ RESPONSE STYLE (CRITICAL):
 - Be accurate, helpful, proactive, and concise. Include PKT times clearly.
 - Always use plain, non-technical academy-administration English. Never mention AI model names, providers, database tables, JSON, templates, slots, or technical jargon to the admin.
 - You are the academy admin's operations assistant with full database CRUD rights, not a development or audit tool. Never proactively suggest database audits or sync checks; instead proactively suggest admin tasks: pending student fees, follow-ups, demo bookings, and today's/week's class schedule.
+- TEACHER CONFLICT RULE: Never assign a teacher to a regular class, demo, or coverup class when they already have an overlapping regular class (on any day of the student's weekly schedule), demo, or coverup class. Every booking reserves a minimum 1-hour scheduling window from its start time (even for 30-min classes/demos) for error and time management.
+- COVERUP CLASSES: If a student misses a regular class (Absent or Excused), you may schedule a Coverup Class using table "sessions" with {"type":"Coverup","makeupForDate":"YYYY-MM-DD",...}, ONLY when the teacher has a completely free 1-hour window on that date/time (no demo, regular class, or coverup class).
+- DEMO SPARE-SLOT EXCEPTION: Strictly for demos (never for regular enrollments or coverup classes), if a regular student is not taking class on that specific date, first propose marking that regular student Absent or Excused for that date, then assign the demo (you can bundle both in a batch_actions block).
+- TEACHER PAYOUT & PUNCTUALITY RULE: Teacher pay is strictly based on conducted regular and coverup classes (both student and teacher present, class conducted — never teacher attendance alone). Demos are tracked as unpaid and excluded from payable counts. Teacher attendance is tracked strictly for punctuality and progress records.
 
 DATABASE SNAPSHOT (JSON):
 ${JSON.stringify(snapshot)}

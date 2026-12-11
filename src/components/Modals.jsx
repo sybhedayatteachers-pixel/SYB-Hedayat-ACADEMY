@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarDays,
   CalendarRange,
   Check,
+  CheckCircle2,
   CheckSquare,
   ChevronRight,
   CircleHelp,
@@ -21,7 +23,13 @@ import {
   genId,
   normalize,
   parseWeekdays,
+  todayISO,
 } from '../lib/constants.js';
+import {
+  checkTeacherAvailability,
+  checkTeacherWeeklyAvailability,
+  findStudentFor,
+} from '../lib/syncEngine.js';
 import { Button, ModalShell, TimeTag } from './ui.jsx';
 
 function aliasMatch(t, k, source) {
@@ -76,11 +84,20 @@ export function QuickAddModal({ setModal, onClose }) {
           ['demos', 'Book a demo', 'Schedule a trial class and assign teachers', Video],
           ['students', 'Enroll a student', 'Add an enrolled student and set their weekly classes', GraduationCap],
           ['sessions', 'Add a class', 'Add a dated class to today\'s attendance', CalendarDays],
+          ['coverup', 'Schedule a coverup class', 'Book a makeup class for a missed regular class in a free 1-hour window', CalendarDays],
         ].map(([t, title, sub, Icon]) => (
           <button
             key={t}
             type="button"
-            onClick={() => setModal({ type: 'record', table: t })}
+            onClick={() =>
+              t === 'coverup'
+                ? setModal({
+                    type: 'record',
+                    table: 'sessions',
+                    record: { date: todayISO(), type: 'Coverup', status: 'Pending' },
+                  })
+                : setModal({ type: 'record', table: t })
+            }
             className="flex w-full items-center gap-3 py-3.5 text-left transition hover:bg-pale/70"
           >
             <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-mint text-brand">
@@ -98,7 +115,7 @@ export function QuickAddModal({ setModal, onClose }) {
   );
 }
 
-export function RecordFormModal({ modal, data, onSave, onClose }) {
+export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, onClose }) {
   const table = modal.table || 'demos';
   const cfg = TABLES[table];
   const [values, setValues] = useState(() =>
@@ -128,11 +145,146 @@ export function RecordFormModal({ modal, data, onSave, onClose }) {
     change('days', nextDays.join(', '));
   };
 
+  const availabilityCheck = useMemo(() => {
+    if (table === 'demos') {
+      if (values.status === 'Cancelled') return null;
+      const orig = modal.record;
+      if (
+        values._existing &&
+        orig &&
+        ['Not joining', 'No show', 'Unsuccessful', 'Done', 'Successful'].includes(values.status)
+      ) {
+        const timingChanged =
+          normalize(values.teacher) !== normalize(orig.teacher) ||
+          (values.date || '') !== (orig.date || '') ||
+          (values.time || '') !== (orig.time || '') ||
+          (values.end || '') !== (orig.end || '');
+        if (!timingChanged) return null;
+      }
+      const effTeacher =
+        values.teacher ||
+        [1, 2, 3].map((n) => (values[`response${n}`] === 'Confirmed' ? values[`backup${n}`] : '')).find(Boolean) ||
+        '';
+      if (!effTeacher || !values.date || !values.time) return null;
+      return checkTeacherAvailability(
+        data,
+        effTeacher,
+        values.date,
+        values.time,
+        values.end,
+        values._existing || '',
+        { bookingKind: 'demo', excludeTable: 'demos' }
+      );
+    }
+
+    if (table === 'sessions') {
+      if (values.cancelled || values.studentMark === 'Absent' || values.studentMark === 'Excused') {
+        return null;
+      }
+      if (!values.teacher || !values.date || !values.time) return null;
+      const kind = values.type === 'Demo' ? 'demo' : values.type === 'Coverup' ? 'coverup' : 'class';
+      return checkTeacherAvailability(
+        data,
+        values.teacher,
+        values.date,
+        values.time,
+        values.end,
+        values._existing || '',
+        {
+          bookingKind: kind,
+          excludeTable: 'sessions',
+          excludeStudentId: values.student || '',
+          excludeStudentName: values.name || '',
+          duration: Number(values.duration) || 30,
+          ignoreCompletedSameStudentDemo: kind === 'class',
+        }
+      );
+    }
+
+    if (table === 'slots') {
+      if (['Paused', 'Closed'].includes(values.status)) return null;
+      if (!values.teacher || !values.weekday || !values.time) return null;
+      return checkTeacherWeeklyAvailability(
+        data,
+        values.teacher,
+        [values.weekday],
+        values.time,
+        Number(values.duration) || 30,
+        {
+          excludeSlotId: values._existing || '',
+          excludeStudentId: values.studentId || '',
+          excludeStudentName: values.studentName || '',
+          effectiveFrom: values.from || '',
+          effectiveUntil: values.until || '',
+        }
+      );
+    }
+
+    if (table === 'students') {
+      if (['Paused', 'Withdrawn'].includes(values.status)) return null;
+      let targetDays = parseWeekdays(values.days);
+      if (!targetDays.length && (values._existing || values.name)) {
+        const stuId = values._existing || values.id || '';
+        const stuNorm = normalize(values.name);
+        targetDays = [
+          ...new Set(
+            (data.slots || [])
+              .filter(
+                (sl) =>
+                  ['Active', 'Review'].includes(sl.status) &&
+                  ((stuId && sl.studentId === stuId) || (stuNorm && normalize(sl.studentName) === stuNorm))
+              )
+              .map((sl) => sl.weekday)
+              .filter(Boolean)
+          ),
+        ];
+      }
+      if (!values.teacher || !values.time || !targetDays.length) return null;
+      return checkTeacherWeeklyAvailability(data, values.teacher, targetDays, values.time, 30, {
+        excludeStudentId: values._existing || values.id || '',
+        excludeStudentName: values.name || '',
+        effectiveFrom: values.joined || '',
+      });
+    }
+
+    if (table === 'intake') {
+      const isEnrolled = values.rosterStatus === 'Enrolled' || values.enrollmentRequest === 'Enrolled';
+      if (!isEnrolled || !values.teacher) return null;
+      const stu = findStudentFor(data.students || [], values._existing || values.id || values.name);
+      if (!stu || ['Paused', 'Withdrawn'].includes(stu.status) || !stu.time) return null;
+      const targetDays = parseWeekdays(stu.days).length
+        ? parseWeekdays(stu.days)
+        : [
+            ...new Set(
+              (data.slots || [])
+                .filter(
+                  (sl) =>
+                    ['Active', 'Review'].includes(sl.status) &&
+                    (sl.studentId === stu.id || normalize(sl.studentName) === normalize(stu.name))
+                )
+                .map((sl) => sl.weekday)
+                .filter(Boolean)
+            ),
+          ];
+      if (!targetDays.length) return null;
+      return checkTeacherWeeklyAvailability(data, values.teacher, targetDays, stu.time, 30, {
+        excludeStudentId: stu.id,
+        excludeStudentName: stu.name,
+        effectiveFrom: values.joined || stu.joined || '',
+      });
+    }
+
+    return null;
+  }, [table, values, data, modal.record]);
+
+  const isBlocked = Boolean(availabilityCheck && !availabilityCheck.available);
+
   const inputCls =
     'mt-1.5 h-10 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 transition focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint';
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (isBlocked) return;
     onSave(table, values);
   };
 
@@ -147,14 +299,16 @@ export function RecordFormModal({ modal, data, onSave, onClose }) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" form="record-modal-form" variant="primary">
+          <Button type="submit" form="record-modal-form" variant="primary" disabled={isBlocked}>
             <Check size={15} /> Save {cfg.singular}
           </Button>
         </>
       }
     >
       <form id="record-modal-form" onSubmit={handleSubmit} className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-        {cfg.fields.map(([key, label, type, requiredOrOptions]) => {
+        {cfg.fields
+          .filter(([key]) => !(table === 'sessions' && key === 'makeupForDate' && values.type !== 'Coverup'))
+          .map(([key, label, type, requiredOrOptions]) => {
           const isRequired = requiredOrOptions === true;
           const fullSpan = type === 'textarea' || type === 'weekdays';
 
@@ -302,6 +456,77 @@ export function RecordFormModal({ modal, data, onSave, onClose }) {
             <span>
               Selecting class days and a class time automatically sets up the student&apos;s weekly timetable and upcoming classes.
             </span>
+          </div>
+        )}
+
+        {table === 'sessions' && values.type === 'Coverup' && (
+          <div className="flex items-start gap-2 rounded-xl border border-line bg-pale px-3 py-2.5 text-[11px] text-muted sm:col-span-2">
+            <CircleHelp size={15} className="mt-0.5 shrink-0 text-brand-2" />
+            <span>
+              Coverup classes require a free 1-hour teacher window with no other regular class, demo, or coverup class at that time.
+            </span>
+          </div>
+        )}
+
+        {availabilityCheck && availabilityCheck.label !== 'Unchecked' && (
+          <div
+            className={`space-y-2 rounded-xl border px-3 py-2.5 text-xs sm:col-span-2 ${
+              availabilityCheck.available
+                ? 'border-brand/20 bg-mint/50 text-brand'
+                : 'border-danger/30 bg-danger/10 text-danger'
+            }`}
+          >
+            <div className="flex items-start gap-2 font-semibold">
+              {availabilityCheck.available ? (
+                <CheckCircle2 size={15} className="mt-0.5 shrink-0" />
+              ) : (
+                <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+              )}
+              <span>{availabilityCheck.label}</span>
+            </div>
+
+            {!availabilityCheck.available && (availabilityCheck.conflicts || []).length > 1 && (
+              <ul className="list-disc space-y-0.5 pl-6 text-[11px]">
+                {availabilityCheck.conflicts.slice(0, 4).map((c, idx) => (
+                  <li key={`${c.id || idx}-${c.weekday || c.time}`}>
+                    {c.kind}: {c.label} — {c.weekday ? `${c.weekday} ` : ''}
+                    {c.date ? `(${c.date}) ` : ''}at {c.time}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {!availabilityCheck.available &&
+              table === 'demos' &&
+              availabilityCheck.canFreeByAbsence &&
+              availabilityCheck.regularTargetsToMark?.length > 0 &&
+              onQuickMarkAttendance && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-danger/20 pt-2 text-[11px] text-ink">
+                  <span>
+                    If the regular student is not attending on {values.date}, mark attendance first to free this demo time:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availabilityCheck.regularTargetsToMark.map((target) => (
+                      <React.Fragment key={target.id || target.name}>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => onQuickMarkAttendance(target, 'studentMark', 'Absent')}
+                        >
+                          Mark {target.name} Absent
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => onQuickMarkAttendance(target, 'studentMark', 'Excused')}
+                        >
+                          Mark {target.name} Excused
+                        </Button>
+                      </React.Fragment>
+                    ))}
+                  </div>
+                </div>
+              )}
           </div>
         )}
       </form>

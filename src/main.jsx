@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import * as XLSX from 'xlsx';
 import { createClient } from '@supabase/supabase-js';
 import {
+  AlertTriangle,
   Bell,
   BookOpen,
   CalendarDays,
@@ -25,6 +26,7 @@ import {
   Sparkles,
   Users,
   Video,
+  Wallet,
   X,
 } from 'lucide-react';
 import './style.css';
@@ -48,9 +50,11 @@ import {
   getDayActivity,
   getOverdueSessions,
   getPendingAttendance,
+  getScheduleConflicts,
   hydrateAndRepairData,
   markAllPresentForDate,
   markSessionAttendance,
+  toggleSessionConducted,
   toggleSessionReviewed,
   toggleTaskChecklistItem,
   toggleTaskStatus,
@@ -69,6 +73,8 @@ import { TasksPage } from './components/TasksPage.jsx';
 import { EventsPage } from './components/EventsPage.jsx';
 import { SchedulePage } from './components/SchedulePage.jsx';
 import { AttendancePage } from './components/AttendancePage.jsx';
+import { IssuesPage } from './components/IssuesPage.jsx';
+import { TeacherPayoutsPage } from './components/TeacherPayoutsPage.jsx';
 import { RecordsPage } from './components/RecordsPage.jsx';
 import { ImportModal, InviteModal, QuickAddModal, RecordFormModal } from './components/Modals.jsx';
 import { SettingsPage } from './components/SettingsPage.jsx';
@@ -301,7 +307,7 @@ function App() {
   }, []);
 
   const activeTable = useMemo(() => {
-    if (['Attendance', 'Schedule', 'Tasks', 'Events'].includes(page)) return null;
+    if (['Attendance', 'Schedule', 'Tasks', 'Events', 'Issues', 'Teacher Payouts'].includes(page)) return null;
     return Object.entries(TABLES).find(([, cfg]) => cfg.title === page)?.[0] || null;
   }, [page]);
 
@@ -315,6 +321,7 @@ function App() {
           ['Events', CalendarRange],
           ['Schedule', CalendarDays],
           ['Attendance', ListChecks],
+          ['Issues', AlertTriangle],
         ],
       ],
       [
@@ -330,6 +337,7 @@ function App() {
         'Staff & Settings',
         [
           ['Teachers', BookOpen],
+          ['Teacher Payouts', Wallet],
           ['Zoom Accounts', Video],
           ['Staff Access', Shield],
           ['Settings', Settings],
@@ -364,8 +372,13 @@ function App() {
     () => (data.students || []).filter((x) => x.status === 'Enrolled' && (!x.teacher || !x.time)).length,
     [data.students]
   );
+  const scheduleConflicts = useMemo(() => getScheduleConflicts(data), [data]);
   const notifCount =
-    overdueCount + unassignedDemosCount + incompleteStudentsCount + overdueTasksCount;
+    overdueCount +
+    unassignedDemosCount +
+    incompleteStudentsCount +
+    overdueTasksCount +
+    scheduleConflicts.length;
 
   const dateLabel = useMemo(
     () =>
@@ -398,11 +411,13 @@ function App() {
       'Events',
       'Schedule',
       'Attendance',
+      'Issues',
       'Enrollment Intake',
       'Leads',
       'Demos',
       'Students',
       'Teachers',
+      'Teacher Payouts',
       'Zoom Accounts',
       'Staff Access',
       'Settings',
@@ -472,6 +487,20 @@ function App() {
     const res = toggleSessionReviewed(data, row);
     setData(res.data);
     setToast(`${row.name || 'Student'} · ${res.session?.reviewed ? 'attendance confirmed ✓' : 'confirmation cleared'}`);
+  }
+
+  function handleToggleConducted(row) {
+    const res = toggleSessionConducted(data, row);
+    if (!res.ok) {
+      setToast(res.error);
+      return;
+    }
+    setData(res.data);
+    setToast(
+      `${row.name || 'Student'} · ${
+        res.conducted ? 'marked conducted (payable)' : 'marked not conducted (unpaid)'
+      }`
+    );
   }
 
   function handleApproveSlot(slot) {
@@ -624,6 +653,28 @@ function App() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, TABLES[table].title.slice(0, 31));
     XLSX.writeFile(wb, `SYB-${table}-${todayISO()}.xlsx`);
+  }
+
+  function exportPayoutReport(rowsToExport, periodLabel) {
+    const sheetRows = rowsToExport.map((r) => ({
+      Teacher: r.name,
+      Status: r.status,
+      'Conducted Classes (Payable)': r.payableClasses,
+      'Regular Conducted': r.conductedRegular,
+      'Coverup Conducted': r.conductedCoverup,
+      'Not Conducted (Unpaid)': r.notConductedMarked,
+      'Teacher Present Only (Unpaid)': r.teacherPresentButNotConducted,
+      'Demos Taken (Unpaid)': r.demosConducted,
+      'Upcoming Demos': r.demosScheduled,
+      'Teacher Present': r.teacherPresent,
+      'Teacher Absent': r.teacherAbsent,
+      'Teacher Excused': r.teacherExcused,
+      'Punctuality %': r.punctualityRate != null ? `${r.punctualityRate}%` : '—',
+    }));
+    const ws = XLSX.utils.json_to_sheet(sheetRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Teacher Payouts');
+    XLSX.writeFile(wb, `SYB-teacher-payouts-${periodLabel}.xlsx`);
   }
 
   // --- Invite User ---
@@ -1055,6 +1106,11 @@ function App() {
                           {todayEventsCount}
                         </span>
                       )}
+                      {label === 'Issues' && scheduleConflicts.length > 0 && (
+                        <span className="rounded-full bg-danger/10 px-2 py-0.5 text-[10px] font-bold text-danger">
+                          {scheduleConflicts.length}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -1244,6 +1300,14 @@ function App() {
                       <span>Students missing class time or teacher</span>
                       <b className="text-danger">{incompleteStudentsCount}</b>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => go('Issues')}
+                      className="flex w-full items-center justify-between px-2.5 py-2.5 text-left text-xs hover:bg-pale"
+                    >
+                      <span>Teacher schedule conflicts</span>
+                      <b className="text-danger">{scheduleConflicts.length}</b>
+                    </button>
                   </div>
                 </div>
               )}
@@ -1395,10 +1459,31 @@ function App() {
               initialDate={attendanceDate}
               onMark={handleMarkAttendance}
               onToggleReviewed={handleToggleReviewed}
+              onToggleConducted={handleToggleConducted}
               onMarkAllPresent={handleMarkAllPresent}
               onCreateDay={handleCreateDaySessions}
               setModal={setModal}
               askPrompt={askPrompt}
+            />
+          )}
+
+          {page === 'Teacher Payouts' && (
+            <TeacherPayoutsPage
+              data={data}
+              setModal={setModal}
+              onExportReport={exportPayoutReport}
+              askPrompt={askPrompt}
+            />
+          )}
+
+          {page === 'Issues' && (
+            <IssuesPage
+              data={data}
+              conflicts={scheduleConflicts}
+              setModal={setModal}
+              onMarkAttendance={handleMarkAttendance}
+              askPrompt={askPrompt}
+              go={go}
             />
           )}
 
@@ -1506,6 +1591,7 @@ function App() {
           modal={modal}
           data={data}
           onSave={saveRecord}
+          onQuickMarkAttendance={handleMarkAttendance}
           onClose={() => setModal(null)}
         />
       )}
