@@ -44,6 +44,8 @@ import {
 
 const FILTER_OPTIONS = [
   ['All', 'All'],
+  ['committed', 'Demo Done · Committed'],
+  ['reschedule', 'Reschedule · Time Pending'],
   ['awaiting-payment', 'Awaiting Payment'],
   ['unpaid-roster', 'Unpaid in Students'],
   ['post-demo', 'Post-Demo Pending'],
@@ -555,7 +557,14 @@ export function FollowUpsPage({
     const q = query.trim().toLowerCase();
     return items.filter((item) => {
       if (filter === 'overdue' && !item.isOverdue) return false;
-      if (filter !== 'All' && filter !== 'overdue' && item.category !== filter) return false;
+      if (filter === 'committed' && item.bucket !== 'committed') return false;
+      if (filter === 'reschedule' && item.bucket !== 'reschedule') return false;
+      if (
+        !['All', 'overdue', 'committed', 'reschedule'].includes(filter) &&
+        item.category !== filter
+      ) {
+        return false;
+      }
       if (!q) return true;
       return [item.name, item.course, item.teacher, item.plan, item.contact, item.whatsapp, item.notes]
         .some((v) => String(v || '').toLowerCase().includes(q));
@@ -654,13 +663,17 @@ export function FollowUpsPage({
               const badgeCount =
                 key === 'All'
                   ? counts.total
-                  : key === 'awaiting-payment'
-                    ? counts.awaitingPayment
-                    : key === 'unpaid-roster'
-                      ? counts.unpaidRoster
-                      : key === 'post-demo'
-                        ? counts.postDemo
-                        : counts.overdue;
+                  : key === 'committed'
+                    ? counts.committed
+                    : key === 'reschedule'
+                      ? counts.reschedule
+                      : key === 'awaiting-payment'
+                        ? counts.awaitingPayment
+                        : key === 'unpaid-roster'
+                          ? counts.unpaidRoster
+                          : key === 'post-demo'
+                            ? counts.postDemo
+                            : counts.overdue;
               return (
                 <button
                   key={key}
@@ -713,6 +726,12 @@ export function FollowUpsPage({
                     <div className="flex flex-wrap items-center gap-2">
                       <b className="font-display text-base font-bold text-ink">{item.name}</b>
                       <Badge status={item.categoryLabel}>{item.categoryLabel}</Badge>
+                      {item.bucket === 'committed' && (
+                        <Badge status="Committed">Demo Done · Committed</Badge>
+                      )}
+                      {item.bucket === 'reschedule' && (
+                        <Badge status="Reschedule">Reschedule · Time Pending</Badge>
+                      )}
                       <Badge status={item.payment || 'Pending'}>
                         Payment: {item.payment || 'Pending'}
                       </Badge>

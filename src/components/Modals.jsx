@@ -201,7 +201,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
       if (
         values._existing &&
         orig &&
-        ['Not joining', 'No show', 'Unsuccessful', 'Done', 'Successful'].includes(values.status)
+        ['Not joining', 'No show', 'Reschedule', 'Unsuccessful', 'Done', 'Successful'].includes(values.status)
       ) {
         const timingChanged =
           normalize(values.teacher) !== normalize(orig.teacher) ||

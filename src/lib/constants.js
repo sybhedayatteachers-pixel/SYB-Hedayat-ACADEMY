@@ -332,7 +332,7 @@ export const TABLES = {
       ['response2', 'Response 2', 'select', 'Not called|No answer|Unavailable|Awaiting reply|Confirmed'],
       ['backup3', 'Teacher 3', 'teacher-select'],
       ['response3', 'Response 3', 'select', 'Not called|No answer|Unavailable|Awaiting reply|Confirmed'],
-      ['status', 'Demo status', 'select', 'Scheduled|Done|Successful|Unsuccessful|Not joining|No show|Cancelled'],
+      ['status', 'Demo status', 'select', 'Scheduled|Done|Successful|Unsuccessful|No show|Reschedule|Not joining|Cancelled'],
       ['enrollment', 'Enrollment decision', 'select', 'Pending|Follow-up|Enrolled|Not enrolled'],
       ['payment', 'Payment', 'select', 'Pending|Paid|Due|Free'],
       ['fee', 'Agreed fee (PKR)', 'text'],
@@ -536,6 +536,7 @@ export function statusBadgeClass(status) {
     s === 'high' ||
     s === 'fee milestone' ||
     s === 'follow-up' ||
+    s.includes('reschedule') ||
     s === 'awaiting payment' ||
     s === 'committed' ||
     s === 'post-demo' ||

@@ -91,6 +91,7 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 - Never commit secrets, API keys, service-role tokens, or `.env.local` values into source code or version control.
 - Respect authentication boundaries and Supabase Row-Level Security (RLS) policies; never bypass access or permission checks in client code.
 - **Strict Sign-In Requirement for Changes**: Nobody signed in means nobody is authenticated. An unauthenticated visitor (including Preview mode) can never add, update, or delete tasks - or any other record - and the AI must never do it on their behalf. The SYB Agent stays read-only (answers, summaries, explanations, drafts) until an authorized account signs in.
+- **Signed-Out AI Limit**: The SYB Agent allows at most **10 requests per minute** for a visitor who is not signed in, with a clear wait message when the limit is reached; signed-in team members are not rate-limited. When a signed-out or view-only user asks for a change, the agent must say they lack access instead of silently dropping the request.
 
 _(Add user-defined role, access control, and permission requirements here.)_
 
@@ -138,4 +139,5 @@ _(Add user-defined role, access control, and permission requirements here.)_
 - **2026-12-11**: Added Student Attendance Calendar Modal (disabled off-days, day-click class/teacher details, inline marking) and synced Coverup Class ledger rules in Section 3.3 and `docs/rules/academy-operations.md`, and synced all AI rule files.
 - **2026-12-11**: Required proper names (never IDs or vague "this student/demo") in SYB Agent output and copy/edit of sent prompts without undoing saved changes (Section 3.1), and synced all AI rule files.
 - **2026-12-11**: Added Joining-Date Attendance Start rule in Section 3.3 (tracking starts on the joining date; every missed class auto-opens a Coverup Class task), detailed in `docs/rules/academy-operations.md`, and synced.
+- **2026-12-11**: Added Signed-Out AI Limit in Section 4 (10 SYB Agent requests per minute for visitors who are not signed in, no limit for signed-in members, and an explicit access message when a signed-out or view-only user asks for a change), enforced it in the chat handler, and synced all AI rule files.
 - **2026-12-11**: Added Strict Sign-In Requirement for Changes in Section 4 (nobody signed in = unauthenticated: no task or record add/update/delete, and the AI stays read-only) and enforced it in code (read-only SYB Agent prompt and blocked action blocks when `canEdit` is false), and synced all AI rule files.

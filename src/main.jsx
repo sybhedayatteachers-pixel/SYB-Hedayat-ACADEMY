@@ -155,6 +155,7 @@ function App() {
   const [aiMode, setAiMode] = useState('quick');
   const [replyStyle, setReplyStyle] = useState('detailed');
   const aiAbortRef = useRef(null);
+  const aiRateRef = useRef([]);
   const chatRef = useRef(chat);
 
   // Cloud / Auth State
@@ -382,6 +383,29 @@ function App() {
     setToast('Sign in with an authorized account to make changes.');
     return false;
   };
+
+  // Signed-out visitors get a small AI allowance: 10 requests per minute.
+  const AI_GUEST_RATE_LIMIT = 10;
+  const AI_GUEST_RATE_WINDOW_MS = 60 * 1000;
+
+  function takeAiRateLimitSlot() {
+    if (!hasCloudAuth || !member.isGuest) return true;
+    const now = Date.now();
+    const recent = aiRateRef.current.filter((t) => now - t < AI_GUEST_RATE_WINDOW_MS);
+    if (recent.length >= AI_GUEST_RATE_LIMIT) {
+      aiRateRef.current = recent;
+      const waitSeconds = Math.max(
+        1,
+        Math.ceil((AI_GUEST_RATE_WINDOW_MS - (now - recent[0])) / 1000)
+      );
+      setToast(
+        `SYB Agent allows 10 messages per minute while signed out. Try again in ${waitSeconds}s, or sign in for unlimited use.`
+      );
+      return false;
+    }
+    aiRateRef.current = [...recent, now];
+    return true;
+  }
 
   const chatConversations = useMemo(
     () => visibleConversations(data.agentChats || [], member, canSeeAllHistories),
@@ -1233,13 +1257,27 @@ function App() {
         setPendingAction(acceptedAction);
       }
 
+      const accessNote = canEdit
+        ? ''
+        : member.isGuest
+          ? 'You are not signed in, so I can only read, summarize, and copy academy information. Sign in with an authorized account to make changes.'
+          : 'Your account has view-only access, so I can only read, summarize, and copy academy information. Ask an admin for edit access to make changes.';
+
       let contentText =
         visibleText ||
         (acceptedAction
           ? 'I prepared the requested updates below. Please review and confirm to apply them.'
           : canEdit
             ? res.content
-            : 'I can only read and explain academy records right now. Sign in with an authorized account to make changes.');
+            : accessNote);
+
+      // When a signed-out or view-only user asks for a change, always explain
+      // the access limitation instead of silently dropping the prepared update.
+      if (!canEdit && (action || CHANGE_REQUEST_RE.test(lastUser?.content || ''))) {
+        contentText = contentText.includes(accessNote)
+          ? contentText
+          : `${contentText}\n\n${accessNote}`;
+      }
 
       // Never let a change request end with a "done" claim when nothing was
       // actually prepared. A change only exists once the admin confirms it.
@@ -1346,6 +1384,7 @@ function App() {
   function sendChat(overrideText) {
     const text = String(overrideText ?? chatText).trim();
     if (!text || aiBusy) return;
+    if (!takeAiRateLimitSlot()) return;
     const userMessage = {
       id: `MSG-${genId('M')}`,
       role: 'user',
@@ -1386,6 +1425,7 @@ function App() {
 
   function regenerateLast() {
     if (aiBusy) return;
+    if (!takeAiRateLimitSlot()) return;
     const idx = [...chat].reverse().findIndex((m) => m.role === 'user');
     if (idx < 0) return;
     const realIdx = chat.length - 1 - idx;

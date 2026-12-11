@@ -1822,7 +1822,7 @@ function checkBookingConflict(data, table, clean, existingId, oldRecord = null) 
 
   if (table === 'demos') {
     if (clean.status === 'Cancelled') return null;
-    if (oldRecord && ['Not joining', 'No show', 'Unsuccessful', 'Done', 'Successful'].includes(clean.status)) {
+    if (oldRecord && ['Not joining', 'No show', 'Reschedule', 'Unsuccessful', 'Done', 'Successful'].includes(clean.status)) {
       const timingChanged =
         normalize(clean.teacher) !== normalize(oldRecord.teacher) ||
         (clean.date || '') !== (oldRecord.date || '') ||
@@ -3692,8 +3692,52 @@ export function getFollowUpPipeline(data, refDate = todayISO()) {
       continue;
     }
 
+    const noteText = `${demo?.notes || ''} ${intakeRow?.notes || ''}`;
+    const commitHint = /expected|commit|will pay|ready|join|agreed|confirm|follow/i.test(noteText);
+    const rescheduleHint =
+      /reschedul|re-schedul|another time|other time|new time|time confirm|confirm(ed)? time|postpon|next time|dobara|phir se|baad me|baad mein/i.test(
+        noteText
+      );
+    const demoDone = Boolean(demo && ['Done', 'Successful'].includes(demo.status));
+    const demoMissed = Boolean(
+      demo &&
+        !demoDone &&
+        !['Cancelled', 'Not joining', 'Unsuccessful'].includes(demo.status) &&
+        (demo.status === 'Reschedule' ||
+          demo.status === 'No show' ||
+          (demo.status === 'Scheduled' && demo.date && demo.date < refDate))
+    );
+    const hasUpcomingDemo = demoMissed
+      ? demos.some(
+          (d) =>
+            d !== demo &&
+            d.status === 'Scheduled' &&
+            d.date >= refDate &&
+            normalize(d.name) === normalize(entry.name)
+        )
+      : false;
+    // Demo did not happen, the student wants a new time, and no new time is confirmed yet.
+    const reschedulePending = Boolean(
+      demoMissed &&
+        !hasUpcomingDemo &&
+        (demo.status === 'Reschedule' || demo.status === 'No show' || rescheduleHint)
+    );
+    // Demo happened and the student gave a commitment (fee/joining discussion).
+    const committedAfterDemo = Boolean(
+      demoDone &&
+        (demo.enrollment === 'Follow-up' ||
+          commitHint ||
+          demo.payment === 'Paid' ||
+          ['Paid', 'Free'].includes(demo.payment))
+    );
+
     if (!student && demo) {
-      if (['Cancelled', 'Not joining', 'Unsuccessful', 'No show'].includes(demo.status)) continue;
+      if (
+        ['Cancelled', 'Not joining', 'Unsuccessful', 'No show'].includes(demo.status) &&
+        !reschedulePending
+      ) {
+        continue;
+      }
       if (demo.enrollment === 'Not enrolled' || demo.enrollment === 'Enrolled') continue;
     }
 
@@ -3702,9 +3746,6 @@ export function getFollowUpPipeline(data, refDate = todayISO()) {
     }
 
     let category = '';
-    const commitHint = /expected|commit|will pay|ready|join|agreed|confirm|follow/i.test(
-      `${demo?.notes || ''} ${intakeRow?.notes || ''}`
-    );
 
     if (
       student?.status === 'Follow-up' ||
@@ -3723,11 +3764,15 @@ export function getFollowUpPipeline(data, refDate = todayISO()) {
       !studentHasActiveSlots(data, student)
     ) {
       category = 'unpaid-roster';
+    } else if (reschedulePending) {
+      category = 'reschedule-pending';
     } else if (demo && demo.status === 'Done' && demo.enrollment === 'Pending') {
       category = 'post-demo';
     } else {
       continue;
     }
+
+    const bucket = committedAfterDemo ? 'committed' : reschedulePending ? 'reschedule' : '';
 
     const plan = student?.plan || demo?.plan || intakeRow?.plan || '';
     const explicitFee = student?.fee || demo?.fee || intakeRow?.fee || '';
@@ -3741,12 +3786,15 @@ export function getFollowUpPipeline(data, refDate = todayISO()) {
         ? 'Awaiting Payment'
         : category === 'unpaid-roster'
           ? 'Unpaid in Students'
-          : 'Post-Demo Pending';
+          : category === 'reschedule-pending'
+            ? 'Reschedule · Time Pending'
+            : 'Post-Demo Pending';
 
     items.push({
       uid: student?.id || demo?.id || intakeRow?.id || keyFor(entry.name, Math.random()),
       category,
       categoryLabel,
+      bucket,
       name: student?.name || demo?.name || intakeRow?.name || lead?.name || 'Student',
       course: student?.course || demo?.course || intakeRow?.course || lead?.course || '',
       teacher:
@@ -3782,7 +3830,12 @@ export function getFollowUpPipeline(data, refDate = todayISO()) {
     });
   }
 
-  const catRank = { 'awaiting-payment': 0, 'unpaid-roster': 1, 'post-demo': 2 };
+  const catRank = {
+    'awaiting-payment': 0,
+    'unpaid-roster': 1,
+    'reschedule-pending': 2,
+    'post-demo': 3,
+  };
   items.sort((a, b) => {
     const cDiff = (catRank[a.category] ?? 9) - (catRank[b.category] ?? 9);
     if (cDiff !== 0) return cDiff;
@@ -3799,6 +3852,8 @@ export function getFollowUpPipeline(data, refDate = todayISO()) {
       awaitingPayment: items.filter((x) => x.category === 'awaiting-payment').length,
       unpaidRoster: items.filter((x) => x.category === 'unpaid-roster').length,
       postDemo: items.filter((x) => x.category === 'post-demo').length,
+      committed: items.filter((x) => x.bucket === 'committed').length,
+      reschedule: items.filter((x) => x.bucket === 'reschedule').length,
       overdue: items.filter((x) => x.isOverdue).length,
     },
   };
