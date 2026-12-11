@@ -163,7 +163,7 @@ export function AttendancePage({
         {/* Controls Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg border border-line bg-pale p-0.5">
+            <div className="inline-flex flex-wrap rounded-lg border border-line bg-pale p-0.5">
               {[
                 ['Day', 'Day'],
                 ['Week', 'Week'],
@@ -260,7 +260,7 @@ export function AttendancePage({
 
         {/* 7-day selector strip */}
         {(view === 'Day' || view === 'Week') && (
-          <div className="grid grid-cols-7 gap-2 overflow-x-auto border-b border-line bg-pale/50 px-4 py-3">
+          <div className="grid grid-cols-7 gap-1 border-b border-line bg-pale/50 px-2.5 py-2.5 sm:gap-2 sm:px-4 sm:py-3">
             {weekDates.map((d) => {
               const r = getDaySessions(d, data);
               const t = tally(r);
@@ -274,19 +274,19 @@ export function AttendancePage({
                     setDate(d);
                     setView('Day');
                   }}
-                  className={`flex min-w-[54px] flex-col items-center justify-center rounded-xl border px-2 py-2 text-center transition ${
+                  className={`flex min-w-0 flex-col items-center justify-center rounded-xl border px-1 py-1.5 text-center transition sm:px-2 sm:py-2 ${
                     active
                       ? 'border-brand bg-mint/70 shadow-xs'
                       : 'border-line bg-white hover:border-brand/30'
                   }`}
                 >
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+                  <span className="text-[9px] font-semibold uppercase tracking-wide text-muted sm:text-[10px] sm:tracking-wider">
                     {new Date(`${d}T12:00:00`).toLocaleDateString('en', { weekday: 'short' })}
                   </span>
-                  <b className={`mt-0.5 font-display text-sm font-bold ${isToday ? 'text-gold' : 'text-ink'}`}>
+                  <b className={`mt-0.5 font-display text-xs font-bold sm:text-sm ${isToday ? 'text-gold' : 'text-ink'}`}>
                     {new Date(`${d}T12:00:00`).getDate()}
                   </b>
-                  <span className="mt-0.5 text-[10px] font-medium text-brand-2">
+                  <span className="mt-0.5 text-[9px] font-medium text-brand-2 sm:text-[10px]">
                     {r.length ? `${t.present}/${r.length}` : '—'}
                   </span>
                 </button>

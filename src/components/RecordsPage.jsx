@@ -287,7 +287,7 @@ export function RecordsPage({
         <Card className="min-w-0 overflow-hidden">
           {/* Filter + Search Bar */}
           <div className="flex flex-col gap-3 border-b border-line px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+            <div className="flex flex-wrap items-center gap-1">
               {filters.map((f) => (
                 <button
                   key={f}

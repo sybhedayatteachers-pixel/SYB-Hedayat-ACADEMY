@@ -61,12 +61,6 @@ import { ImportModal, InviteModal, QuickAddModal, RecordFormModal } from './comp
 import { SettingsPage } from './components/SettingsPage.jsx';
 import { Toast } from './components/ui.jsx';
 
-const INITIAL_CHAT_MESSAGE = {
-  role: 'assistant',
-  content:
-    'Welcome to **SYB Hedayat Academy AI**. Ask me for today’s briefing, teacher schedules, attendance summaries, or ask me to update records directly in the database.',
-};
-
 function readStore() {
   try {
     const x = JSON.parse(localStorage.getItem('syb_academy_v1'));
@@ -96,11 +90,15 @@ function App() {
 
   // AI State
   const [chatOpen, setChatOpen] = useState(false);
-  const [chat, setChat] = useState([INITIAL_CHAT_MESSAGE]);
+  const [chat, setChat] = useState([]);
   const [chatText, setChatText] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
   const [lastAppliedUndo, setLastAppliedUndo] = useState(null);
+  const [aiMode, setAiMode] = useState('quick');
+  const [preferredModel, setPreferredModel] = useState('auto');
+  const [focusTables, setFocusTables] = useState([]);
+  const [replyStyle, setReplyStyle] = useState('detailed');
   const aiAbortRef = useRef(null);
 
   // Cloud / Auth State
@@ -610,7 +608,16 @@ function App() {
       const res = await streamAiResponse({
         messages: historyMessages,
         data,
-        context: { page, selected, selectedTable: activeTable },
+        context: {
+          page,
+          selected,
+          selectedTable: activeTable,
+          mode: aiMode,
+          focusTables,
+          replyStyle,
+        },
+        preferredModel,
+        mode: aiMode,
         signal: ctl.signal,
         onMeta: ({ model }) => {
           patchLast({ model });
@@ -693,7 +700,7 @@ function App() {
 
   function askPrompt(prompt) {
     setChatOpen(true);
-    setTimeout(() => sendChat(prompt), 60);
+    sendChat(prompt);
   }
 
   function stopChat() {
@@ -702,9 +709,10 @@ function App() {
 
   function resetChat() {
     if (aiBusy) return;
-    setChat([INITIAL_CHAT_MESSAGE]);
+    setChat([]);
     setPendingAction(null);
     setLastAppliedUndo(null);
+    setFocusTables([]);
   }
 
   function regenerateLast() {
@@ -1208,7 +1216,7 @@ function App() {
         </div>
       </main>
 
-      {/* Floating Ask Academy AI Button */}
+      {/* Floating SYB Agent Button */}
       {!chatOpen && (
         <button
           type="button"
@@ -1216,7 +1224,7 @@ function App() {
           className="fixed bottom-4 right-4 z-30 flex h-11 items-center gap-2 rounded-2xl border border-brand/20 bg-white px-4 text-xs font-bold text-brand shadow-lg transition hover:border-brand/40 hover:bg-mint sm:bottom-5 sm:right-5"
         >
           <Sparkles size={17} />
-          <span>Ask Academy AI</span>
+          <span>SYB Agent</span>
           <kbd className="hidden rounded border border-line bg-pale px-1.5 py-0.5 text-[10px] font-medium text-muted sm:inline">
             ⌘J
           </kbd>
@@ -1243,6 +1251,14 @@ function App() {
           data={data}
           currentPage={page}
           selectedRecord={selected}
+          aiMode={aiMode}
+          setAiMode={setAiMode}
+          preferredModel={preferredModel}
+          setPreferredModel={setPreferredModel}
+          focusTables={focusTables}
+          setFocusTables={setFocusTables}
+          replyStyle={replyStyle}
+          setReplyStyle={setReplyStyle}
         />
       )}
 

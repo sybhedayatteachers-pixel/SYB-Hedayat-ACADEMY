@@ -124,7 +124,7 @@ export function SchedulePage({
       <Card className="overflow-hidden">
         {/* Top Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
-          <div className="inline-flex rounded-lg border border-line bg-pale p-0.5">
+          <div className="inline-flex flex-wrap rounded-lg border border-line bg-pale p-0.5">
             {[
               ['Daily', 'Daily schedule'],
               ['Weekly', 'Weekly timetable'],
@@ -178,7 +178,7 @@ export function SchedulePage({
                   </button>
                 </div>
 
-                <div className="inline-flex rounded-lg border border-line bg-pale p-0.5">
+                <div className="inline-flex flex-wrap rounded-lg border border-line bg-pale p-0.5">
                   {['All', 'Class', 'Demo'].map((k) => (
                     <button
                       key={k}

@@ -99,6 +99,11 @@ export async function onRequestPost({ request, env }) {
 
   const maxTokens = Math.min(Math.max(Number(body?.max_tokens) || 2000, 200), 4096);
   const temperature = typeof body?.temperature === 'number' ? body.temperature : 0.2;
+  const preferredModel = typeof body?.model === 'string' ? body.model.trim() : '';
+  const orderedModels =
+    preferredModel && preferredModel !== 'auto'
+      ? [preferredModel, ...models.filter((m) => m !== preferredModel)]
+      : models;
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
@@ -115,10 +120,10 @@ export async function onRequestPost({ request, env }) {
       let lastError = 'No response from ZenMux.';
       let authFailed = false;
 
-      for (let idx = 0; idx < models.length; idx++) {
+      for (let idx = 0; idx < orderedModels.length; idx++) {
         if (request.signal?.aborted) break;
-        const model = models[idx];
-        send('meta', { model, attempt: idx + 1, total: models.length });
+        const model = orderedModels[idx];
+        send('meta', { model, attempt: idx + 1, total: orderedModels.length });
 
         const ctl = new AbortController();
         const onClientAbort = () => ctl.abort();

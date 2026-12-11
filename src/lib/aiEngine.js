@@ -121,12 +121,21 @@ export function aiDataSnapshot(data, context = {}) {
 
 export function buildSystemPrompt(data, context = {}) {
   const snapshot = aiDataSnapshot(data, context);
+  const mode = context.mode === 'deep' ? 'deep' : 'quick';
+  const focusTables = Array.isArray(context.focusTables) ? context.focusTables.filter(Boolean) : [];
+  const replyStyleNote = context.replyStyle === 'concise'
+    ? 'Keep explanations crisp and focused on key facts and tables.'
+    : 'Provide clear, thorough explanations with structured headings and tables where helpful.';
+
   return `You are SYB Hedayat Academy's senior operations & database AI assistant.
 Today is ${snapshot.todayPKT} (Pakistan Standard Time, PKT / GMT+5).
 The user is currently on the "${snapshot.currentPage}" page.
+Execution mode: ${mode === 'deep' ? 'DEEP OPS (perform thorough multi-step cross-table checks, detect every inconsistency, and propose complete batch_actions when updating linked records)' : 'QUICK (fast, accurate operational answer or single clean action)'}.
+${focusTables.length ? `User attached focused database tabs: ${focusTables.join(', ')}. Prioritize inspecting and cross-checking these tables.` : ''}
 
 RESPONSE STYLE (CRITICAL):
 - Write clean, well-structured answers like Claude: clear concise headings, short paragraphs, bullet lists, and clean tables when comparing multiple students, teachers, or sessions.
+- ${replyStyleNote}
 - The UI automatically parses clean structured formatting into rich HTML and rich copy-paste. Never talk about Markdown syntax or dump raw JSON in normal text.
 - Be accurate, helpful, proactive, and concise. Include PKT times clearly.
 
@@ -239,12 +248,15 @@ export async function streamAiResponse({
   messages,
   data,
   context,
+  preferredModel,
+  mode,
   signal,
   onMeta,
   onReasoning,
   onContent,
 }) {
-  const systemPrompt = buildSystemPrompt(data, context);
+  const activeMode = mode || context?.mode || 'quick';
+  const systemPrompt = buildSystemPrompt(data, { ...context, mode: activeMode });
   const history = messages
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.error && (m.content || '').trim())
     .slice(-10)
@@ -252,8 +264,9 @@ export async function streamAiResponse({
 
   const payload = {
     messages: [{ role: 'system', content: systemPrompt }, ...history],
-    max_tokens: 2000,
+    max_tokens: activeMode === 'deep' ? 2800 : 1800,
     temperature: 0.2,
+    ...(preferredModel && preferredModel !== 'auto' ? { model: preferredModel } : {}),
   };
 
   let res;
@@ -271,7 +284,7 @@ export async function streamAiResponse({
 
   if (res.status === 404 && CONFIG.zenmuxKey && CONFIG.zenmuxModels.length) {
     // Fallback for purely static preview without Pages Functions
-    return streamDirectFallback({ payload, signal, onMeta, onReasoning, onContent });
+    return streamDirectFallback({ payload, preferredModel, signal, onMeta, onReasoning, onContent });
   }
 
   if (!res.ok) {
@@ -327,13 +340,17 @@ export async function streamAiResponse({
   return { content: contentOut.trim(), reasoning: reasoningOut.trim(), model: activeModel };
 }
 
-async function streamDirectFallback({ payload, signal, onMeta, onReasoning, onContent }) {
+async function streamDirectFallback({ payload, preferredModel, signal, onMeta, onReasoning, onContent }) {
   const base = CONFIG.zenmuxBase.replace(/\/$/, '');
   let lastErr = 'No response from ZenMux.';
+  const models =
+    preferredModel && preferredModel !== 'auto'
+      ? [preferredModel, ...CONFIG.zenmuxModels.filter((m) => m !== preferredModel)]
+      : CONFIG.zenmuxModels;
 
-  for (let i = 0; i < CONFIG.zenmuxModels.length; i++) {
-    const model = CONFIG.zenmuxModels[i];
-    onMeta?.({ model, attempt: i + 1, total: CONFIG.zenmuxModels.length });
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    onMeta?.({ model, attempt: i + 1, total: models.length });
     const res = await fetch(`${base}/chat/completions`, {
       method: 'POST',
       headers: {
