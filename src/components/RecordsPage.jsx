@@ -14,6 +14,7 @@ import {
 import { TABLES, fmtFee, normalize, prettyDate } from '../lib/constants.js';
 import { sortItems, toggleSortState } from '../lib/sorting.js';
 import { checkTeacherAvailability, getFollowUpPipeline } from '../lib/syncEngine.js';
+import { usePermissions } from '../lib/permissions.js';
 import { RecordDetail } from './RecordDetail.jsx';
 import {
   Badge,
@@ -238,6 +239,7 @@ export function RecordsPage({
   askPrompt,
 }) {
   const cfg = TABLES[table];
+  const { canEdit, canManageStaff } = usePermissions();
   const Icon = cfg.icon;
   const sortCfg = useMemo(() => getTableSortConfig(table), [table]);
   const [secondaryFilter, setSecondaryFilter] = useState('All');
@@ -547,27 +549,31 @@ export function RecordsPage({
             </Button>
             {table !== 'users' && (
               <>
-                <Button variant="secondary" onClick={() => fileRef.current?.click()}>
-                  <FileUp size={14} /> Import
-                </Button>
                 <Button variant="secondary" onClick={() => exportTable(table)}>
                   <ArrowDownToLine size={14} /> Export
                 </Button>
+                {canEdit && (
+                  <Button variant="secondary" onClick={() => fileRef.current?.click()}>
+                    <FileUp size={14} /> Import
+                  </Button>
+                )}
               </>
             )}
-            <Button
-              variant="primary"
-              onClick={() =>
-                setModal(table === 'users' ? { type: 'invite' } : { type: 'record', table })
-              }
-            >
-              <Plus size={15} />{' '}
-              {table === 'users'
-                ? 'Invite user'
-                : table === 'demos'
-                  ? 'Book Demo'
-                  : `Add ${cfg.singular}`}
-            </Button>
+            {(table === 'users' ? canManageStaff : canEdit) && (
+              <Button
+                variant="primary"
+                onClick={() =>
+                  setModal(table === 'users' ? { type: 'invite' } : { type: 'record', table })
+                }
+              >
+                <Plus size={15} />{' '}
+                {table === 'users'
+                  ? 'Invite user'
+                  : table === 'demos'
+                    ? 'Book Demo'
+                    : `Add ${cfg.singular}`}
+              </Button>
+            )}
           </>
         }
       />
@@ -672,7 +678,7 @@ export function RecordsPage({
                 >
                   <ArrowDownToLine size={13} /> Export selected
                 </Button>
-                {table !== 'users' && (
+                {table !== 'users' && canEdit && (
                   <Button
                     size="sm"
                     variant="danger"
@@ -706,7 +712,7 @@ export function RecordsPage({
                   : 'Add your first item or import a spreadsheet.'
               }
               action={
-                !rows.length ? (
+                !rows.length && (table === 'users' ? canManageStaff : canEdit) ? (
                   <Button
                     variant="primary"
                     onClick={() =>

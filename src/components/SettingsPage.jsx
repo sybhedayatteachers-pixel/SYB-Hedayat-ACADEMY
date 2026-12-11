@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { CONFIG, todayISO } from '../lib/constants.js';
 import { Badge, Button, Card, PageHeader } from './ui.jsx';
+import { usePermissions } from '../lib/permissions.js';
 
 export function SettingsPage({
   data,
@@ -20,6 +21,7 @@ export function SettingsPage({
   onReloadSeed,
   onRestoreBackup,
 }) {
+  const { canEdit, canManageStaff } = usePermissions();
   const [aiHealth, setAiHealth] = useState({ loading: true, configured: false, models: [], error: '' });
   const [testingAi, setTestingAi] = useState(false);
   const [aiTestMsg, setAiTestMsg] = useState('');

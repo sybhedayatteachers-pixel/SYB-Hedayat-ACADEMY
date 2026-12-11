@@ -1296,6 +1296,15 @@ function App() {
     setChat((current) => current.slice(0, index));
     setChatText(message.content || '');
     setPendingAction(null);
+    const conversation = (data.agentChats || []).find((c) => c.id === activeChatId);
+    if (conversation) {
+      const keptMessages = (conversation.messages || []).slice(0, index);
+      saveConversation({
+        ...conversation,
+        messages: keptMessages,
+        title: keptMessages.find((m) => m.role === 'user')?.content?.slice(0, 64) || conversation.title,
+      });
+    }
   }
 
   function confirmPendingAiAction() {

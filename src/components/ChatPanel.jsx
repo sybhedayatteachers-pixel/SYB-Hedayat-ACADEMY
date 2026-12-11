@@ -833,13 +833,13 @@ export function ChatPanel({
               {chat.map((m, idx) =>
                 m.role === 'user' ? (
                   <UserMessage
-                    key={idx}
+                    key={m.id || `user-${idx}`}
                     content={m.content}
                     onEdit={onEditUserMessage ? () => onEditUserMessage(idx) : undefined}
                   />
                 ) : (
                   <AssistantMessage
-                    key={idx}
+                    key={m.id || `assistant-${idx}`}
                     message={m}
                     isLastAssistant={idx === lastAssistantIdx}
                     onRegenerate={onRegenerate}

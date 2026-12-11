@@ -25,6 +25,7 @@ import {
   isPaymentConfirmed,
 } from '../lib/syncEngine.js';
 import { Badge, Button, CopyChip, TimeTag } from './ui.jsx';
+import { usePermissions } from '../lib/permissions.js';
 
 export function RecordDetail({
   table,
@@ -41,6 +42,8 @@ export function RecordDetail({
   askPrompt,
   onClose,
 }) {
+  const { canEdit, canManageStaff } = usePermissions();
+  const canModifyThisRecord = table === 'users' ? canManageStaff : canEdit;
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedPayment, setCopiedPayment] = useState(false);
   const [copiedEmail, setCopiedEmail] = useState(false);
@@ -116,13 +119,15 @@ export function RecordDetail({
           </span>
           <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
             <Badge status={row.status || 'Active'}>{row.status || 'Active'}</Badge>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => setModal({ type: 'record', table, record: row })}
-            >
-              Edit
-            </Button>
+            {canModifyThisRecord && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setModal({ type: 'record', table, record: row })}
+              >
+                Edit
+              </Button>
+            )}
             {askPrompt && (
               <Button
                 size="sm"
@@ -186,7 +191,7 @@ export function RecordDetail({
                 <CalendarDays size={13} /> Attendance Calendar
               </Button>
             )}
-            {table === 'students' && row.status === 'Enrolled' && !isPaymentConfirmed(row.payment) && onMoveToFollowUp && (
+            {table === 'students' && row.status === 'Enrolled' && !isPaymentConfirmed(row.payment) && onMoveToFollowUp && canEdit && (
               <Button
                 size="sm"
                 variant="soft"
@@ -195,7 +200,7 @@ export function RecordDetail({
                 <PhoneCall size={13} /> Move to Follow-ups
               </Button>
             )}
-            {table === 'students' && row.status === 'Follow-up' && onConfirmPaymentAndEnroll && (
+            {table === 'students' && row.status === 'Follow-up' && onConfirmPaymentAndEnroll && canEdit && (
               <Button
                 size="sm"
                 variant="primary"
@@ -603,6 +608,7 @@ export function RecordDetail({
         )}
 
         {/* Delete with Confirmation */}
+        {canModifyThisRecord && (
         <div className="mt-6 border-t border-line pt-4">
           {!confirmDelete ? (
             <button
@@ -640,6 +646,7 @@ export function RecordDetail({
             </div>
           )}
         </div>
+        )}
       </div>
     </div>
   );
