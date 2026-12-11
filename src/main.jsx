@@ -628,12 +628,14 @@ function App() {
   }
 
   function handleToggleReviewed(row) {
+    if (!guardEdit()) return;
     const res = toggleSessionReviewed(data, row);
     setData(res.data);
     setToast(`${row.name || 'Student'} · ${res.session?.reviewed ? 'attendance confirmed ✓' : 'confirmation cleared'}`);
   }
 
   function handleToggleConducted(row) {
+    if (!guardEdit()) return;
     const res = toggleSessionConducted(data, row);
     if (!res.ok) {
       setToast(res.error);
@@ -648,6 +650,7 @@ function App() {
   }
 
   function handleApproveSlot(slot) {
+    if (!guardEdit()) return;
     const res = approveReviewSlot(data, slot);
     if (!res.ok) {
       setToast(res.error);
@@ -659,6 +662,7 @@ function App() {
   }
 
   function handleQuickAddTask(taskInput) {
+    if (!guardEdit()) return;
     const res = upsertRecord(data, 'tasks', taskInput);
     if (!res.ok) {
       setToast(res.error);
@@ -676,20 +680,24 @@ function App() {
   }
 
   function handleToggleTaskChecklist(taskId, itemId) {
+    if (!guardEdit()) return;
     setData((prev) => toggleTaskChecklistItem(prev, taskId, itemId));
   }
 
   function handleAddTaskChecklist(taskId, text) {
+    if (!guardEdit()) return;
     setData((prev) => addTaskChecklistItem(prev, taskId, text));
   }
 
   function handleMarkAllPresent(date, teacherName) {
+    if (!guardEdit()) return;
     const res = markAllPresentForDate(data, date, teacherName);
     setData(res.data);
     setToast(`${res.updatedCount} session${res.updatedCount === 1 ? '' : 's'} marked present`);
   }
 
   function handleCreateDaySessions(date) {
+    if (!guardEdit()) return;
     const res = createSessionsForDate(data, date);
     if (!res.createdCount) {
       setToast('All scheduled classes for this day are already in attendance');
@@ -700,6 +708,7 @@ function App() {
   }
 
   function handleCreateSingleSession(templateRow, date) {
+    if (!guardEdit()) return;
     const res = markSessionAttendance(data, { ...templateRow, date }, 'notes', '');
     setData(res.data);
     setToast(`Added ${templateRow.name} to attendance`);
@@ -748,6 +757,7 @@ function App() {
   }
 
   function handleUpdateFollowUp(target, patch) {
+    if (!guardEdit()) return { ok: false };
     const res = updateFollowUpDetails(data, target, patch);
     if (!res.ok) {
       setToast(res.error);
@@ -759,6 +769,7 @@ function App() {
   }
 
   function handleMarkFollowUpNotJoining(target, reason) {
+    if (!guardEdit()) return { ok: false };
     const res = markFollowUpNotJoining(data, target, reason);
     if (!res.ok) {
       setToast(res.error);
@@ -770,6 +781,7 @@ function App() {
   }
 
   function handleAddFollowUp(form) {
+    if (!guardEdit()) return { ok: false };
     const res = moveToFollowUp(data, {
       ...form,
       payment: 'Pending',
@@ -1125,6 +1137,7 @@ function App() {
           selectedTable: activeTable,
           mode: aiMode,
           replyStyle,
+          canEdit,
         },
         mode: aiMode,
         signal: ctl.signal,
@@ -1207,17 +1220,20 @@ function App() {
 
       const finishedAt = Date.now();
       const { visibleText, action } = stripStreamingActionBlock(res.content);
+      const acceptedAction = canEdit ? action : null;
 
-      if (action) {
-        setPendingAction(action);
+      if (acceptedAction) {
+        setPendingAction(acceptedAction);
       }
 
       const finalPatch = {
         content:
           visibleText ||
-          (action
+          (acceptedAction
             ? 'I prepared the requested updates below. Please review and confirm to apply them.'
-            : res.content),
+            : canEdit
+              ? res.content
+              : 'I can only read and explain academy records right now. Sign in with an authorized account to make changes.'),
         reasoning: res.reasoning,
         phase: 'done',
         pending: false,
@@ -1991,10 +2007,12 @@ function App() {
               fileRef={fileRef}
               go={go}
               onReloadSeed={() => {
+                if (!guardEdit()) return;
                 setData(hydrateAndRepairData(seed));
                 setToast('Default academy data restored');
               }}
               onRestoreBackup={(parsed) => {
+                if (!guardEdit()) return;
                 if (!parsed || !Array.isArray(parsed.students)) {
                   setToast('Invalid backup file');
                   return;
@@ -2092,6 +2110,7 @@ function App() {
           modal={modal}
           data={data}
           onImportDone={(table, nextRows, count) => {
+            if (!guardEdit()) return;
             setData((prev) => hydrateAndRepairData({ ...prev, [table]: nextRows }));
             setModal(null);
             setToast(`${count} ${TABLES[table].title.toLowerCase()} imported`);

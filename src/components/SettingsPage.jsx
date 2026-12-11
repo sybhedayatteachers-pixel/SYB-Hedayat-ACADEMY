@@ -215,7 +215,15 @@ export function SettingsPage({
               size="sm"
               variant="secondary"
               onClick={() => {
-                const blob = new Blob([JSON.stringify(data, null, 2)], {
+                const backupData = canManageStaff
+                  ? data
+                  : {
+                      ...data,
+                      agentChats: (data.agentChats || []).filter(
+                        (c) => (c.ownerId || 'guest') === (member?.id || 'guest')
+                      ),
+                    };
+                const blob = new Blob([JSON.stringify(backupData, null, 2)], {
                   type: 'application/json',
                 });
                 const a = document.createElement('a');
