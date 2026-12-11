@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { normalize, prettyDate, shiftDate, todayISO } from '../lib/constants.js';
+import { sortItems, toggleSortState } from '../lib/sorting.js';
 import {
   getDaySessions,
   getOverdueSessions,
@@ -18,7 +19,54 @@ import {
   getTeacherSummary,
   sessionStudentName,
 } from '../lib/syncEngine.js';
-import { Badge, Button, Card, EmptyState, PageHeader, TimeTag } from './ui.jsx';
+import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, TimeTag } from './ui.jsx';
+
+const stateOf = (r) => r.studentMark || r.teacherMark || 'Pending';
+
+const ATTENDANCE_SORTS = {
+  Day: [
+    { key: 'time', label: 'Time', type: 'time', getValue: (r) => r.time },
+    { key: 'student', label: 'Student', type: 'text', getValue: (r) => sessionStudentName(r) },
+    { key: 'teacher', label: 'Teacher', type: 'text', getValue: (r) => r.teacher },
+    { key: 'studentMark', label: 'Student Attendance', type: 'text', getValue: (r) => r.studentMark || 'Pending' },
+    { key: 'teacherMark', label: 'Teacher Attendance', type: 'text', getValue: (r) => r.teacherMark || 'Pending' },
+    { key: 'reviewed', label: 'Confirmed', type: 'boolean', defaultDir: 'desc', getValue: (r) => Boolean(r.reviewed) },
+    { key: 'status', label: 'Status', type: 'text', getValue: (r) => (r.template ? 'Scheduled' : stateOf(r)) },
+  ],
+  Overdue: [
+    {
+      key: 'date',
+      label: 'Date',
+      type: 'date',
+      defaultDir: 'desc',
+      getValue: (r) => r.date,
+      tieBreakers: [{ type: 'time', getValue: (r) => r.time, dir: 'asc' }],
+    },
+    { key: 'student', label: 'Student', type: 'text', getValue: (r) => sessionStudentName(r) },
+    { key: 'teacher', label: 'Teacher', type: 'text', getValue: (r) => r.teacher },
+    { key: 'studentMark', label: 'Student Attendance', type: 'text', getValue: (r) => r.studentMark || 'Pending' },
+    { key: 'teacherMark', label: 'Teacher Attendance', type: 'text', getValue: (r) => r.teacherMark || 'Pending' },
+  ],
+  Students: [
+    { key: 'name', label: 'Student', type: 'text', getValue: (x) => x.student.name },
+    { key: 'teacher', label: 'Teacher', type: 'text', getValue: (x) => x.student.teacher },
+    { key: 'status', label: 'Status', type: 'text', getValue: (x) => x.student.status },
+    { key: 'present', label: 'Present', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.present },
+    { key: 'absent', label: 'Absent', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.absent },
+    { key: 'excused', label: 'Excused', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.excused },
+    { key: 'pending', label: 'Pending', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.pendingCount },
+    { key: 'rate', label: 'Attendance Rate', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.attendanceRate },
+  ],
+  Teachers: [
+    { key: 'name', label: 'Teacher', type: 'text', getValue: (x) => x.teacher.name },
+    { key: 'status', label: 'Status', type: 'text', getValue: (x) => x.teacher.status },
+    { key: 'students', label: 'Students', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.students.length },
+    { key: 'slots', label: 'Weekly Classes', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.slots.length },
+    { key: 'held', label: 'Classes Held', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.heldCount },
+    { key: 'pending', label: 'Pending', type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.pendingCount },
+    { key: 'today', label: "Today's Classes", type: 'number', defaultDir: 'desc', getValue: (x) => x.summary.todaySessions.length },
+  ],
+};
 
 export function AttendancePage({
   data,
@@ -35,6 +83,22 @@ export function AttendancePage({
   const [view, setView] = useState('Day');
   const [search, setSearch] = useState('');
   const [teacherFilter, setTeacherFilter] = useState('All');
+  const [sortsByView, setSortsByView] = useState({
+    Day: { key: 'time', dir: 'asc' },
+    Overdue: { key: 'date', dir: 'desc' },
+    Students: { key: 'name', dir: 'asc' },
+    Teachers: { key: 'name', dir: 'asc' },
+  });
+
+  const activeSort = sortsByView[view];
+  const activeSortOptions = ATTENDANCE_SORTS[view] || [];
+  const updateActiveSort = (next) =>
+    setSortsByView((prev) => ({ ...prev, [view]: next }));
+  const handleHeaderSort = (key, defaultDir = 'asc') =>
+    setSortsByView((prev) => ({
+      ...prev,
+      [view]: toggleSortState(prev[view], key, defaultDir),
+    }));
 
   React.useEffect(() => {
     if (initialDate) setDate(initialDate);
@@ -56,8 +120,6 @@ export function AttendancePage({
     () => Array.from({ length: 7 }, (_, i) => shiftDate(weekStartOf(date), i)),
     [date]
   );
-
-  const stateOf = (r) => r.studentMark || r.teacherMark || 'Pending';
 
   const tally = (rows) =>
     rows.reduce(
@@ -85,7 +147,10 @@ export function AttendancePage({
       );
 
   const allDayRows = useMemo(() => getDaySessions(date, data), [date, data]);
-  const dayRows = useMemo(() => filterRows(allDayRows), [allDayRows, search, teacherFilter]);
+  const dayRows = useMemo(
+    () => sortItems(filterRows(allDayRows), sortsByView.Day, ATTENDANCE_SORTS.Day),
+    [allDayRows, search, teacherFilter, sortsByView.Day]
+  );
   const stats = useMemo(() => tally(dayRows), [dayRows]);
   const templatesCount = useMemo(
     () => allDayRows.filter((r) => r.template).length,
@@ -93,38 +158,46 @@ export function AttendancePage({
   );
 
   const overdue = useMemo(
-    () => filterRows(getOverdueSessions(data, today)),
-    [data, today, search, teacherFilter]
+    () => sortItems(filterRows(getOverdueSessions(data, today)), sortsByView.Overdue, ATTENDANCE_SORTS.Overdue),
+    [data, today, search, teacherFilter, sortsByView.Overdue]
   );
 
   const studentSummaries = useMemo(
     () =>
-      (data.students || [])
-        .filter((stu) => teacherFilter === 'All' || normalize(stu.teacher) === normalize(teacherFilter))
-        .filter(
-          (stu) =>
-            !search.trim() ||
-            [stu.name, stu.course, stu.teacher].some((v) =>
-              String(v || '').toLowerCase().includes(search.toLowerCase())
-            )
-        )
-        .map((stu) => ({ student: stu, summary: getStudentSummary(stu, data) })),
-    [data, search, teacherFilter]
+      sortItems(
+        (data.students || [])
+          .filter((stu) => teacherFilter === 'All' || normalize(stu.teacher) === normalize(teacherFilter))
+          .filter(
+            (stu) =>
+              !search.trim() ||
+              [stu.name, stu.course, stu.teacher].some((v) =>
+                String(v || '').toLowerCase().includes(search.toLowerCase())
+              )
+          )
+          .map((stu) => ({ student: stu, summary: getStudentSummary(stu, data) })),
+        sortsByView.Students,
+        ATTENDANCE_SORTS.Students
+      ),
+    [data, search, teacherFilter, sortsByView.Students]
   );
 
   const teacherSummaries = useMemo(
     () =>
-      (data.teachers || [])
-        .filter((tea) => teacherFilter === 'All' || normalize(tea.name) === normalize(teacherFilter))
-        .filter(
-          (tea) =>
-            !search.trim() ||
-            [tea.name, tea.subjects, tea.status].some((v) =>
-              String(v || '').toLowerCase().includes(search.toLowerCase())
-            )
-        )
-        .map((tea) => ({ teacher: tea, summary: getTeacherSummary(tea, data) })),
-    [data, search, teacherFilter]
+      sortItems(
+        (data.teachers || [])
+          .filter((tea) => teacherFilter === 'All' || normalize(tea.name) === normalize(teacherFilter))
+          .filter(
+            (tea) =>
+              !search.trim() ||
+              [tea.name, tea.subjects, tea.status].some((v) =>
+                String(v || '').toLowerCase().includes(search.toLowerCase())
+              )
+          )
+          .map((tea) => ({ teacher: tea, summary: getTeacherSummary(tea, data) })),
+        sortsByView.Teachers,
+        ATTENDANCE_SORTS.Teachers
+      ),
+    [data, search, teacherFilter, sortsByView.Teachers]
   );
 
   const MarkButtons = ({ row, field }) => (
@@ -265,6 +338,14 @@ export function AttendancePage({
               ))}
             </select>
 
+            {view !== 'Week' && activeSortOptions.length > 0 && (
+              <SortControl
+                options={activeSortOptions}
+                sort={activeSort}
+                onChange={updateActiveSort}
+              />
+            )}
+
             {view === 'Day' && templatesCount > 0 && (
               <Button size="sm" variant="secondary" onClick={() => onCreateDay(date)}>
                 <Plus size={14} /> Load Scheduled Classes ({templatesCount})
@@ -388,13 +469,13 @@ export function AttendancePage({
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
-                        <th className="px-4 py-3">Time</th>
-                        <th className="px-4 py-3">Student</th>
-                        <th className="px-4 py-3">Teacher</th>
-                        <th className="px-4 py-3">Student</th>
-                        <th className="px-4 py-3">Teacher</th>
-                        <th className="px-4 py-3">Confirmed</th>
-                        <th className="px-4 py-3">Status</th>
+                        <SortableTh label="Time" sortKey="time" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Student" sortKey="student" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Teacher" sortKey="teacher" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Student" sortKey="studentMark" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Teacher" sortKey="teacherMark" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Confirmed" sortKey="reviewed" defaultDir="desc" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Status" sortKey="status" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line">
@@ -541,11 +622,11 @@ export function AttendancePage({
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
-                        <th className="px-4 py-3">Date</th>
-                        <th className="px-4 py-3">Student</th>
-                        <th className="px-4 py-3">Teacher</th>
-                        <th className="px-4 py-3">Student</th>
-                        <th className="px-4 py-3">Teacher</th>
+                        <SortableTh label="Date" sortKey="date" defaultDir="desc" sort={sortsByView.Overdue} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Student" sortKey="student" sort={sortsByView.Overdue} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Teacher" sortKey="teacher" sort={sortsByView.Overdue} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Student" sortKey="studentMark" sort={sortsByView.Overdue} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Teacher" sortKey="teacherMark" sort={sortsByView.Overdue} onSort={handleHeaderSort} className="px-4 py-3" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line">
@@ -578,14 +659,14 @@ export function AttendancePage({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
-                  <th className="px-4 py-3">Student</th>
-                  <th className="px-4 py-3">Teacher</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Present</th>
-                  <th className="px-4 py-3">Absent</th>
-                  <th className="px-4 py-3">Excused</th>
-                  <th className="px-4 py-3">Pending</th>
-                  <th className="px-4 py-3">Rate</th>
+                  <SortableTh label="Student" sortKey="name" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Teacher" sortKey="teacher" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Status" sortKey="status" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Present" sortKey="present" defaultDir="desc" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Absent" sortKey="absent" defaultDir="desc" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Excused" sortKey="excused" defaultDir="desc" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Pending" sortKey="pending" defaultDir="desc" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Rate" sortKey="rate" defaultDir="desc" sort={sortsByView.Students} onSort={handleHeaderSort} className="px-4 py-3" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -615,13 +696,13 @@ export function AttendancePage({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
-                  <th className="px-4 py-3">Teacher</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Students</th>
-                  <th className="px-4 py-3">Weekly classes</th>
-                  <th className="px-4 py-3">Classes held</th>
-                  <th className="px-4 py-3">Pending</th>
-                  <th className="px-4 py-3">Today</th>
+                  <SortableTh label="Teacher" sortKey="name" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Status" sortKey="status" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Students" sortKey="students" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Weekly classes" sortKey="slots" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Classes held" sortKey="held" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Pending" sortKey="pending" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
+                  <SortableTh label="Today" sortKey="today" defaultDir="desc" sort={sortsByView.Teachers} onSort={handleHeaderSort} className="px-4 py-3" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">

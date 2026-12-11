@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -17,6 +17,7 @@ import {
   Video,
 } from 'lucide-react';
 import { getGreetingPKT, pktClock, prettyDate, shiftDate, todayISO } from '../lib/constants.js';
+import { sortItems } from '../lib/sorting.js';
 import {
   getAutoOperationalTasks,
   getDayActivity,
@@ -24,7 +25,45 @@ import {
   getOverdueSessions,
   getPendingAttendance,
 } from '../lib/syncEngine.js';
-import { Badge, Button, Card, CardHeader, EmptyState, StatCard, TimeTag } from './ui.jsx';
+import { Badge, Button, Card, CardHeader, EmptyState, SortControl, StatCard, TimeTag } from './ui.jsx';
+
+const AGENDA_SORTS = [
+  { key: 'time', label: 'Time', type: 'time', getValue: (s) => s.time },
+  { key: 'type', label: 'Type', type: 'text', getValue: (s) => s.agendaType },
+  { key: 'name', label: 'Name', type: 'text', getValue: (s) => s.name || s.student },
+  { key: 'teacher', label: 'Teacher', type: 'text', getValue: (s) => s.teacher || s.location },
+];
+
+const UPCOMING_EVENT_SORTS = [
+  {
+    key: 'date',
+    label: 'Date & Time',
+    type: 'date',
+    getValue: (e) => e.date,
+    tieBreakers: [{ type: 'time', getValue: (e) => e.time }],
+  },
+  { key: 'title', label: 'Title', type: 'text', getValue: (e) => e.title },
+  { key: 'category', label: 'Category', type: 'text', getValue: (e) => e.category },
+];
+
+const DASHBOARD_TASK_SORTS = [
+  {
+    key: 'priority',
+    label: 'Priority',
+    type: 'priority',
+    getValue: (t) => t.priority,
+    tieBreakers: [{ type: 'date', getValue: (t) => t.dueDate, dir: 'asc' }],
+  },
+  {
+    key: 'dueDate',
+    label: 'Due Date',
+    type: 'date',
+    getValue: (t) => t.dueDate,
+    tieBreakers: [{ type: 'priority', getValue: (t) => t.priority, dir: 'asc' }],
+  },
+  { key: 'title', label: 'Title', type: 'text', getValue: (t) => t.title },
+  { key: 'category', label: 'Category', type: 'text', getValue: (t) => t.category },
+];
 
 export function OverviewPage({
   dateLabel,
@@ -39,6 +78,9 @@ export function OverviewPage({
   const today = todayISO();
   const nextWeek = shiftDate(today, 7);
   const greeting = getGreetingPKT();
+  const [agendaSort, setAgendaSort] = useState({ key: 'time', dir: 'asc' });
+  const [eventsSort, setEventsSort] = useState({ key: 'date', dir: 'asc' });
+  const [tasksSort, setTasksSort] = useState({ key: 'priority', dir: 'asc' });
 
   const enrolledStudents = useMemo(
     () => (data.students || []).filter((x) => x.status === 'Enrolled'),
@@ -66,13 +108,12 @@ export function OverviewPage({
 
   const openTasks = useMemo(
     () =>
-      (data.tasks || [])
-        .filter((t) => t.status !== 'Done')
-        .sort((a, b) => {
-          const r = { Urgent: 0, High: 1, Medium: 2, Low: 3 };
-          return (r[a.priority] ?? 9) - (r[b.priority] ?? 9) || (a.dueDate || '9999').localeCompare(b.dueDate || '9999');
-        }),
-    [data.tasks]
+      sortItems(
+        (data.tasks || []).filter((t) => t.status !== 'Done'),
+        tasksSort,
+        DASHBOARD_TASK_SORTS
+      ),
+    [data.tasks, tasksSort]
   );
   const urgentTasksCount = useMemo(
     () => openTasks.filter((t) => t.priority === 'Urgent' || t.priority === 'High').length,
@@ -83,10 +124,12 @@ export function OverviewPage({
   const eventsToday = todayActivity.events;
   const upcomingEvents = useMemo(
     () =>
-      (data.events || [])
-        .filter((e) => e.status !== 'Cancelled' && e.date >= today && e.date <= nextWeek)
-        .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || '')),
-    [data.events, today, nextWeek]
+      sortItems(
+        (data.events || []).filter((e) => e.status !== 'Cancelled' && e.date >= today && e.date <= nextWeek),
+        eventsSort,
+        UPCOMING_EVENT_SORTS
+      ),
+    [data.events, today, nextWeek, eventsSort]
   );
 
   const autoAlerts = useMemo(() => getAutoOperationalTasks(data, today), [data, today]);
@@ -113,12 +156,16 @@ export function OverviewPage({
 
   const agendaToday = useMemo(
     () =>
-      [
-        ...sessionsToday.map((s) => ({ ...s, agendaType: 'Class' })),
-        ...demosToday.map((d) => ({ ...d, agendaType: 'Demo' })),
-        ...eventsToday.map((e) => ({ ...e, name: e.title, agendaType: 'Event' })),
-      ].sort((a, b) => (a.time || '').localeCompare(b.time || '')),
-    [sessionsToday, demosToday, eventsToday]
+      sortItems(
+        [
+          ...sessionsToday.map((s) => ({ ...s, agendaType: 'Class' })),
+          ...demosToday.map((d) => ({ ...d, agendaType: 'Demo' })),
+          ...eventsToday.map((e) => ({ ...e, name: e.title, agendaType: 'Event' })),
+        ],
+        agendaSort,
+        AGENDA_SORTS
+      ),
+    [sessionsToday, demosToday, eventsToday, agendaSort]
   );
 
   const attentionCount =
@@ -239,13 +286,23 @@ export function OverviewPage({
               title="Today's Schedule"
               sub={`${dateLabel} · Classes, demos & academy events (PKT)`}
               action={
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-brand-2 hover:text-brand"
-                  onClick={() => go('Schedule')}
-                >
-                  Full schedule <ArrowRight size={14} />
-                </button>
+                <>
+                  {agendaToday.length > 1 && (
+                    <SortControl
+                      compact
+                      options={AGENDA_SORTS}
+                      sort={agendaSort}
+                      onChange={setAgendaSort}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-brand-2 hover:text-brand"
+                    onClick={() => go('Schedule')}
+                  >
+                    Full schedule <ArrowRight size={14} />
+                  </button>
+                </>
               }
             />
             {agendaToday.length === 0 ? (
@@ -361,13 +418,23 @@ export function OverviewPage({
               title="Upcoming academy events"
               sub="Next 7 days · Meetings, milestones & follow-ups"
               action={
-                <button
-                  type="button"
-                  onClick={() => go('Events')}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-brand-2 hover:text-brand"
-                >
-                  Open calendar <ArrowRight size={14} />
-                </button>
+                <>
+                  {upcomingEvents.length > 1 && (
+                    <SortControl
+                      compact
+                      options={UPCOMING_EVENT_SORTS}
+                      sort={eventsSort}
+                      onChange={setEventsSort}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => go('Events')}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-brand-2 hover:text-brand"
+                  >
+                    Open calendar <ArrowRight size={14} />
+                  </button>
+                </>
               }
             />
             {upcomingEvents.length === 0 ? (
@@ -407,13 +474,23 @@ export function OverviewPage({
               title="Priority tasks"
               sub={`${openTasks.length} open · ${autoAlerts.length} pending follow-ups`}
               action={
-                <button
-                  type="button"
-                  onClick={() => go('Tasks')}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-brand-2 hover:text-brand"
-                >
-                  All tasks <ArrowRight size={14} />
-                </button>
+                <>
+                  {openTasks.length > 1 && (
+                    <SortControl
+                      compact
+                      options={DASHBOARD_TASK_SORTS}
+                      sort={tasksSort}
+                      onChange={setTasksSort}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => go('Tasks')}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-brand-2 hover:text-brand"
+                  >
+                    All tasks <ArrowRight size={14} />
+                  </button>
+                </>
               }
             />
             {openTasks.length === 0 ? (

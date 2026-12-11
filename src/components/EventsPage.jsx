@@ -29,8 +29,31 @@ import {
   shiftDate,
   todayISO,
 } from '../lib/constants.js';
+import { sortItems } from '../lib/sorting.js';
 import { checkTeacherAvailability, getCalendarEvents, getDayActivity } from '../lib/syncEngine.js';
-import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, StatCard, TimeTag } from './ui.jsx';
+import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, SortControl, StatCard, TimeTag } from './ui.jsx';
+
+const TODAY_EVENT_SORTS = [
+  { key: 'time', label: 'Time', type: 'time', getValue: (it) => (it.allDay ? '' : it.time) },
+  { key: 'title', label: 'Title', type: 'text', getValue: (it) => it.title },
+  { key: 'category', label: 'Type', type: 'text', getValue: (it) => it.badgeLabel || it.category },
+  { key: 'teacher', label: 'Teacher', type: 'text', getValue: (it) => it.teacher },
+];
+
+const CALENDAR_SORTS = [
+  {
+    key: 'date',
+    label: 'Date & Time',
+    type: 'date',
+    getValue: (it) => it.date,
+    tieBreakers: [{ type: 'time', getValue: (it) => (it.allDay ? '' : it.time) }],
+  },
+  { key: 'time', label: 'Time', type: 'time', getValue: (it) => (it.allDay ? '' : it.time) },
+  { key: 'title', label: 'Title', type: 'text', getValue: (it) => it.title },
+  { key: 'category', label: 'Category', type: 'text', getValue: (it) => it.category },
+  { key: 'teacher', label: 'Teacher', type: 'text', getValue: (it) => it.teacher },
+  { key: 'status', label: 'Status', type: 'text', getValue: (it) => it.status },
+];
 
 const LAYER_META = [
   { key: 'events', label: 'Events & Meetings', dot: 'bg-brand', pill: 'border-brand/30 bg-mint text-brand' },
@@ -104,6 +127,8 @@ export function EventsPage({
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [teacherFilter, setTeacherFilter] = useState('All');
   const [search, setSearch] = useState('');
+  const [todaySort, setTodaySort] = useState({ key: 'time', dir: 'asc' });
+  const [calendarSort, setCalendarSort] = useState({ key: 'date', dir: 'asc' });
   const [activeItem, setActiveItem] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -170,18 +195,30 @@ export function EventsPage({
       );
   }, [rawItems, categoryFilter, teacherFilter, search]);
 
+  const dayItemSort = useMemo(
+    () => (calendarSort.key === 'date' ? { key: 'time', dir: calendarSort.dir } : calendarSort),
+    [calendarSort]
+  );
+
   const itemsByDate = useMemo(() => {
     const map = new Map();
     for (const it of items) {
       if (!map.has(it.date)) map.set(it.date, []);
       map.get(it.date).push(it);
     }
+    for (const [d, list] of map.entries()) {
+      map.set(d, sortItems(list, dayItemSort, CALENDAR_SORTS));
+    }
     return map;
-  }, [items]);
+  }, [items, dayItemSort]);
 
   const dayItems = useMemo(() => itemsByDate.get(selectedDay) || [], [itemsByDate, selectedDay]);
 
   const todayActivity = useMemo(() => getDayActivity(today, data), [data, today]);
+  const sortedTodayItems = useMemo(
+    () => sortItems(todayActivity.items, todaySort, TODAY_EVENT_SORTS),
+    [todayActivity.items, todaySort]
+  );
 
   const next7Count = useMemo(
     () =>
@@ -273,8 +310,14 @@ export function EventsPage({
       if (!groups.has(it.date)) groups.set(it.date, []);
       groups.get(it.date).push(it);
     }
-    return Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [items]);
+    return Array.from(groups.entries())
+      .sort((a, b) =>
+        calendarSort.key === 'date' && calendarSort.dir === 'desc'
+          ? b[0].localeCompare(a[0])
+          : a[0].localeCompare(b[0])
+      )
+      .map(([dateIso, list]) => [dateIso, sortItems(list, dayItemSort, CALENDAR_SORTS)]);
+  }, [items, calendarSort, dayItemSort]);
 
   const detailContent = liveInspect && (
     <div className="flex h-full flex-col bg-white">
@@ -595,10 +638,20 @@ export function EventsPage({
             </span>
           }
           action={
-            <span className="text-xs font-medium text-brand-2">
-              Today&apos;s Demos ({todayActivity.demos.length}) · Regular Classes ({todayActivity.classes.length})
-              {todayActivity.events.length > 0 ? ` · Academy Events (${todayActivity.events.length})` : ''}
-            </span>
+            <>
+              <span className="text-xs font-medium text-brand-2">
+                Today&apos;s Demos ({todayActivity.demos.length}) · Regular Classes ({todayActivity.classes.length})
+                {todayActivity.events.length > 0 ? ` · Academy Events (${todayActivity.events.length})` : ''}
+              </span>
+              {todayActivity.items.length > 1 && (
+                <SortControl
+                  compact
+                  options={TODAY_EVENT_SORTS}
+                  sort={todaySort}
+                  onChange={setTodaySort}
+                />
+              )}
+            </>
           }
         />
         {todayActivity.items.length === 0 ? (
@@ -624,7 +677,7 @@ export function EventsPage({
           />
         ) : (
           <div className="divide-y divide-line">
-            {todayActivity.items.map((it) => (
+            {sortedTodayItems.map((it) => (
               <div
                 key={it.uid}
                 className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5"
@@ -770,6 +823,11 @@ export function EventsPage({
                   </option>
                 ))}
               </select>
+              <SortControl
+                options={CALENDAR_SORTS}
+                sort={calendarSort}
+                onChange={setCalendarSort}
+              />
             </div>
           </div>
 

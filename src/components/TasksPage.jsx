@@ -27,8 +27,73 @@ import {
   prettyDate,
   todayISO,
 } from '../lib/constants.js';
+import { sortItems } from '../lib/sorting.js';
 import { getAutoOperationalTasks, getDayActivity } from '../lib/syncEngine.js';
-import { Badge, Button, Card, EmptyState, PageHeader, StatCard, TimeTag } from './ui.jsx';
+import { Badge, Button, Card, EmptyState, PageHeader, SortControl, StatCard, TimeTag } from './ui.jsx';
+
+const TASK_SORTS = [
+  {
+    key: 'priority',
+    label: 'Priority',
+    type: 'priority',
+    getValue: (t) => t.priority,
+    tieBreakers: [
+      { type: 'date', getValue: (t) => t.dueDate, dir: 'asc' },
+      { type: 'text', getValue: (t) => t.title, dir: 'asc' },
+    ],
+  },
+  {
+    key: 'dueDate',
+    label: 'Due Date',
+    type: 'date',
+    getValue: (t) => t.dueDate,
+    tieBreakers: [
+      { type: 'time', getValue: (t) => t.dueTime, dir: 'asc' },
+      { type: 'priority', getValue: (t) => t.priority, dir: 'asc' },
+    ],
+  },
+  { key: 'title', label: 'Title', type: 'text', getValue: (t) => t.title },
+  {
+    key: 'category',
+    label: 'Category',
+    type: 'text',
+    getValue: (t) => t.category,
+    tieBreakers: [{ type: 'priority', getValue: (t) => t.priority, dir: 'asc' }],
+  },
+  {
+    key: 'assignee',
+    label: 'Assignee',
+    type: 'text',
+    getValue: (t) => t.assignee,
+    tieBreakers: [{ type: 'priority', getValue: (t) => t.priority, dir: 'asc' }],
+  },
+  {
+    key: 'status',
+    label: 'Status',
+    type: 'taskStatus',
+    getValue: (t) => t.status,
+    tieBreakers: [{ type: 'priority', getValue: (t) => t.priority, dir: 'asc' }],
+  },
+];
+
+const ALERT_SORTS = [
+  {
+    key: 'priority',
+    label: 'Priority',
+    type: 'priority',
+    getValue: (a) => a.priority,
+    tieBreakers: [{ type: 'text', getValue: (a) => a.title, dir: 'asc' }],
+  },
+  { key: 'title', label: 'Title', type: 'text', getValue: (a) => a.title },
+  {
+    key: 'category',
+    label: 'Category',
+    type: 'text',
+    getValue: (a) => a.category,
+    tieBreakers: [{ type: 'priority', getValue: (a) => a.priority, dir: 'asc' }],
+  },
+  { key: 'linkedName', label: 'Related Person', type: 'text', getValue: (a) => a.linkedName },
+];
 
 const PRIORITY_RANK = { Urgent: 0, High: 1, Medium: 2, Low: 3 };
 
@@ -59,6 +124,8 @@ export function TasksPage({
   const [assigneeFilter, setAssigneeFilter] = useState('All');
   const [search, setSearch] = useState('');
   const [showDone, setShowDone] = useState(true);
+  const [taskSort, setTaskSort] = useState({ key: 'priority', dir: 'asc' });
+  const [alertSort, setAlertSort] = useState({ key: 'priority', dir: 'asc' });
 
   // Quick-add inline state
   const [quickTitle, setQuickTitle] = useState('');
@@ -96,7 +163,7 @@ export function TasksPage({
   }, [tasks, autoAlerts, today]);
 
   const filteredTasks = useMemo(() => {
-    return tasks
+    const filtered = tasks
       .filter((t) => showDone || t.status !== 'Done')
       .filter((t) => categoryFilter === 'All' || t.category === categoryFilter)
       .filter((t) => priorityFilter === 'All' || t.priority === priorityFilter)
@@ -107,17 +174,13 @@ export function TasksPage({
           [t.title, t.category, t.assignee, t.linkedName, t.notes].some((v) =>
             String(v || '').toLowerCase().includes(search.toLowerCase())
           )
-      )
-      .sort(
-        (a, b) =>
-          (a.status === 'Done' ? 1 : 0) - (b.status === 'Done' ? 1 : 0) ||
-          (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9) ||
-          (a.dueDate || '9999').localeCompare(b.dueDate || '9999')
       );
-  }, [tasks, showDone, categoryFilter, priorityFilter, assigneeFilter, search]);
+
+    return sortItems(filtered, taskSort, TASK_SORTS);
+  }, [tasks, showDone, categoryFilter, priorityFilter, assigneeFilter, search, taskSort]);
 
   const filteredAlerts = useMemo(() => {
-    return autoAlerts
+    const filtered = autoAlerts
       .filter((a) => categoryFilter === 'All' || a.category === categoryFilter)
       .filter((a) => priorityFilter === 'All' || a.priority === priorityFilter)
       .filter(
@@ -127,7 +190,9 @@ export function TasksPage({
             String(v || '').toLowerCase().includes(search.toLowerCase())
           )
       );
-  }, [autoAlerts, categoryFilter, priorityFilter, search]);
+
+    return sortItems(filtered, alertSort, ALERT_SORTS);
+  }, [autoAlerts, categoryFilter, priorityFilter, search, alertSort]);
 
   const activeTask = useMemo(
     () => (selected?.id ? tasks.find((t) => t.id === selected.id) || null : null),
@@ -642,6 +707,12 @@ export function TasksPage({
                     {showDone ? 'Show completed' : 'Hide completed'}
                   </button>
                 )}
+
+                <SortControl
+                  options={view === 'Alerts' ? ALERT_SORTS : TASK_SORTS}
+                  sort={view === 'Alerts' ? alertSort : taskSort}
+                  onChange={view === 'Alerts' ? setAlertSort : setTaskSort}
+                />
               </div>
             </div>
 

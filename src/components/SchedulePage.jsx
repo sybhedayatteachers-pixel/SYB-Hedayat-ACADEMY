@@ -13,8 +13,38 @@ import {
   Trash2,
 } from 'lucide-react';
 import { WEEKDAYS, prettyDate, shiftDate, todayISO } from '../lib/constants.js';
+import { sortItems, toggleSortState } from '../lib/sorting.js';
 import { getDaySessions } from '../lib/syncEngine.js';
-import { Badge, Button, Card, EmptyState, PageHeader, TimeTag } from './ui.jsx';
+import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, TimeTag } from './ui.jsx';
+
+const SCHEDULE_SORTS = {
+  Daily: [
+    { key: 'time', label: 'Time', type: 'time', getValue: (x) => x.time },
+    { key: 'kind', label: 'Type', type: 'text', getValue: (x) => x.kind },
+    { key: 'name', label: 'Student', type: 'text', getValue: (x) => x.name },
+    { key: 'teacher', label: 'Teacher', type: 'text', getValue: (x) => x.teacher },
+    { key: 'status', label: 'Status', type: 'text', getValue: (x) => x.studentMark || x.status || 'Scheduled' },
+  ],
+  Weekly: [
+    { key: 'time', label: 'Time', type: 'time', getValue: (x) => x.time },
+    { key: 'studentName', label: 'Student', type: 'text', getValue: (x) => x.studentName },
+    { key: 'teacher', label: 'Teacher', type: 'text', getValue: (x) => x.teacher },
+    { key: 'status', label: 'Status', type: 'text', getValue: (x) => x.status },
+  ],
+  Slots: [
+    { key: 'studentName', label: 'Student', type: 'text', getValue: (x) => x.studentName },
+    { key: 'teacher', label: 'Teacher', type: 'text', getValue: (x) => x.teacher },
+    {
+      key: 'weekday',
+      label: 'Weekday',
+      type: 'weekday',
+      getValue: (x) => x.weekday,
+      tieBreakers: [{ type: 'time', getValue: (x) => x.time, dir: 'asc' }],
+    },
+    { key: 'time', label: 'Time', type: 'time', getValue: (x) => x.time },
+    { key: 'status', label: 'Status', type: 'text', getValue: (x) => x.status },
+  ],
+};
 
 export function SchedulePage({
   data,
@@ -37,6 +67,21 @@ export function SchedulePage({
   const [slotStatusFilter, setSlotStatusFilter] = useState('All');
   const [includeReviewInWeekly, setIncludeReviewInWeekly] = useState(true);
   const [slotQuery, setSlotQuery] = useState('');
+  const [sortsByTab, setSortsByTab] = useState({
+    Daily: { key: 'time', dir: 'asc' },
+    Weekly: { key: 'time', dir: 'asc' },
+    Slots: { key: 'weekday', dir: 'asc' },
+  });
+
+  const activeSort = sortsByTab[tab] || { key: 'time', dir: 'asc' };
+  const activeSortOptions = SCHEDULE_SORTS[tab] || SCHEDULE_SORTS.Daily;
+  const updateActiveSort = (next) =>
+    setSortsByTab((prev) => ({ ...prev, [tab]: next }));
+  const handleHeaderSort = (key, defaultDir = 'asc') =>
+    setSortsByTab((prev) => ({
+      ...prev,
+      [tab]: toggleSortState(prev[tab], key, defaultDir),
+    }));
 
   React.useEffect(() => {
     if (initialTab) setTab(initialTab);
@@ -54,11 +99,14 @@ export function SchedulePage({
       .filter((x) => x.date === date && x.status !== 'Cancelled')
       .map((x) => ({ ...x, kind: 'Demo' }));
 
-    return [...classes, ...demos]
-      .filter((item) => kindFilter === 'All' || item.kind === kindFilter)
-      .filter((item) => teacherFilter === 'All' || item.teacher === teacherFilter)
-      .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
-  }, [date, data, kindFilter, teacherFilter]);
+    return sortItems(
+      [...classes, ...demos]
+        .filter((item) => kindFilter === 'All' || item.kind === kindFilter)
+        .filter((item) => teacherFilter === 'All' || item.teacher === teacherFilter),
+      sortsByTab.Daily,
+      SCHEDULE_SORTS.Daily
+    );
+  }, [date, data, kindFilter, teacherFilter, sortsByTab.Daily]);
 
   const weeklySlots = useMemo(
     () =>
@@ -79,17 +127,21 @@ export function SchedulePage({
 
   const allSlots = useMemo(
     () =>
-      (data.slots || [])
-        .filter((x) => slotStatusFilter === 'All' || x.status === slotStatusFilter)
-        .filter((x) => teacherFilter === 'All' || x.teacher === teacherFilter)
-        .filter(
-          (x) =>
-            !slotQuery.trim() ||
-            [x.studentName, x.teacher, x.weekday, x.status, x.time, x.notes].some((v) =>
-              String(v || '').toLowerCase().includes(slotQuery.toLowerCase())
-            )
-        ),
-    [data.slots, slotStatusFilter, teacherFilter, slotQuery]
+      sortItems(
+        (data.slots || [])
+          .filter((x) => slotStatusFilter === 'All' || x.status === slotStatusFilter)
+          .filter((x) => teacherFilter === 'All' || x.teacher === teacherFilter)
+          .filter(
+            (x) =>
+              !slotQuery.trim() ||
+              [x.studentName, x.teacher, x.weekday, x.status, x.time, x.notes].some((v) =>
+                String(v || '').toLowerCase().includes(slotQuery.toLowerCase())
+              )
+          ),
+        sortsByTab.Slots,
+        SCHEDULE_SORTS.Slots
+      ),
+    [data.slots, slotStatusFilter, teacherFilter, slotQuery, sortsByTab.Slots]
   );
 
   return (
@@ -254,6 +306,12 @@ export function SchedulePage({
                 </option>
               ))}
             </select>
+
+            <SortControl
+              options={activeSortOptions}
+              sort={activeSort}
+              onChange={updateActiveSort}
+            />
           </div>
         </div>
 
@@ -318,11 +376,11 @@ export function SchedulePage({
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
-                        <th className="px-4 py-3">Time</th>
-                        <th className="px-4 py-3">Type</th>
-                        <th className="px-4 py-3">Student</th>
-                        <th className="px-4 py-3">Teacher</th>
-                        <th className="px-4 py-3">Status</th>
+                        <SortableTh label="Time" sortKey="time" sort={sortsByTab.Daily} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Type" sortKey="kind" sort={sortsByTab.Daily} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Student" sortKey="name" sort={sortsByTab.Daily} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Teacher" sortKey="teacher" sort={sortsByTab.Daily} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Status" sortKey="status" sort={sortsByTab.Daily} onSort={handleHeaderSort} className="px-4 py-3" />
                         <th className="px-4 py-3 text-right">Actions</th>
                       </tr>
                     </thead>
@@ -401,9 +459,11 @@ export function SchedulePage({
         {tab === 'Weekly' && (
           <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
             {WEEKDAYS.map((day) => {
-              const daySlots = weeklySlots
-                .filter((x) => x.weekday === day)
-                .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+              const daySlots = sortItems(
+                weeklySlots.filter((x) => x.weekday === day),
+                sortsByTab.Weekly,
+                SCHEDULE_SORTS.Weekly
+              );
               return (
                 <div
                   key={day}
@@ -501,11 +561,11 @@ export function SchedulePage({
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
-                        <th className="px-4 py-3">Student</th>
-                        <th className="px-4 py-3">Teacher</th>
-                        <th className="px-4 py-3">Weekday</th>
-                        <th className="px-4 py-3">Time</th>
-                        <th className="px-4 py-3">Status</th>
+                        <SortableTh label="Student" sortKey="studentName" sort={sortsByTab.Slots} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Teacher" sortKey="teacher" sort={sortsByTab.Slots} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Weekday" sortKey="weekday" sort={sortsByTab.Slots} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Time" sortKey="time" sort={sortsByTab.Slots} onSort={handleHeaderSort} className="px-4 py-3" />
+                        <SortableTh label="Status" sortKey="status" sort={sortsByTab.Slots} onSort={handleHeaderSort} className="px-4 py-3" />
                         <th className="px-4 py-3 text-right">Actions</th>
                       </tr>
                     </thead>
