@@ -45,7 +45,9 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 
 - The agent is the admin's operations assistant: it holds all database CRUD rights and applies confirmed changes in real time. Never show database-audit/sync-audit suggestions, prompts, or buttons to the admin.
 - Welcome cards, follow-up pills, and quick actions must suggest admin tasks: pending student fees, follow-ups, adding demos, and today's/week's class schedule.
-- Model routing: `meta/muse-ember-1.1` (Muse) is the default and is tried first; free ZenMux models auto-switch in order when one fails; `Auto` remains the default selection.
+- Model routing: `meta/muse-ember-1.1` (Muse) is the default and is tried first; free ZenMux models auto-switch silently in order when one fails. Never display AI model names, model badges, or a model selector in the UI.
+- Do not display tab/section pickers (`Add tab`, `Focus section`) in the chat composer; the agent reads academy context automatically.
+- Always show transparent live thinking progress (step-by-step activity and streamed reasoning) while the agent works.
 - The chat panel opens in `compact` layout by default (a user-chosen size persists); responsiveness must hold from 320px phones to full screen.
 
 ### 3.2 Events & Calendar
@@ -104,3 +106,4 @@ _(No custom schema, naming, validation, or data-flow rules added yet. Add entrie
 - **2026-12-11**: Added support for OpenCode (`opencode.json`), Trae (`.trae/rules/project_rules.md`), and Devin (`AGENTS.md` 15 KB size cap), switched all AI rule files to full auto-synced copies via `scripts/sync-rules.mjs` (`npm run sync:rules`), and made automatic syncing mandatory on every rule change.
 - **2026-12-11**: Added SYB Agent panel requirements in Section 3.1 (admin-task suggestions instead of DB audits, Muse-first free-model auto routing, compact-by-default responsive panel) and synced all AI rule files.
 - **2026-12-11**: Added Events & Calendar rule in Section 3.2 (Today's Events includes regular classes, demos, and academy events by default) and Plain Admin Language rule in Section 6.2, and synced all AI rule files.
+- **2026-12-11**: Updated SYB Agent rules in Section 3.1 (hide all model names/selectors from UI, remove composer tab/section pickers, and show transparent live thinking steps & streamed reasoning) and synced all AI rule files.

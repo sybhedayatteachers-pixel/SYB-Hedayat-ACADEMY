@@ -174,10 +174,137 @@ export function aiDataSnapshot(data, context = {}) {
   };
 }
 
+export function buildThinkingSteps(userText, data, context = {}) {
+  const today = todayISO();
+  const page = context.page || 'Dashboard';
+  const selected = context.selected || null;
+  const selectedName =
+    selected?.name || selected?.title || selected?.person || selected?.studentName || '';
+
+  const students = data?.students || [];
+  const teachers = data?.teachers || [];
+  const demos = data?.demos || [];
+  const leads = data?.leads || [];
+  const intake = data?.intake || [];
+  const tasks = data?.tasks || [];
+  const events = data?.events || [];
+  const slots = data?.slots || [];
+
+  const enrolledStudents = students.filter((s) => s.status === 'Enrolled').length;
+  const activeTeachers = teachers.filter((t) => t.status === 'Active').length;
+  const todayClasses = getDaySessions(today, data || {}).length;
+  const pendingAttendance = getPendingAttendance(data || {}, today).length;
+  const overdueAttendance = getOverdueSessions(data || {}, today).length;
+  const openTasks = tasks.filter((t) => t.status !== 'Done').length;
+  const upcomingEvents = events.filter((e) => e.status !== 'Cancelled' && (!e.date || e.date >= today)).length;
+  const dueStudents = students.filter(
+    (s) => s.status === 'Enrolled' && /due|pending|unpaid/i.test(String(s.payment || ''))
+  ).length;
+
+  const steps = [
+    {
+      id: 'context',
+      label: selectedName
+        ? `Reviewing ${selectedName} on ${page}`
+        : `Reading your request on ${page}`,
+      status: 'done',
+    },
+    {
+      id: 'snapshot',
+      label: `Loaded academy records (${enrolledStudents} students, ${activeTeachers} teachers, ${todayClasses} classes today)`,
+      status: 'done',
+    },
+  ];
+
+  const q = String(userText || '').trim();
+  const qLower = q.toLowerCase();
+
+  if (qLower) {
+    const matched = [];
+    const seen = new Set();
+    const scanPool = [...students, ...teachers, ...demos, ...leads];
+    for (const item of scanPool) {
+      const candidate = String(item?.name || item?.studentName || item?.person || '').trim();
+      if (candidate.length < 3) continue;
+      const key = candidate.toLowerCase();
+      if (seen.has(key)) continue;
+      if (qLower.includes(key)) {
+        seen.add(key);
+        matched.push(candidate);
+      }
+      if (matched.length >= 3) break;
+    }
+    if (matched.length) {
+      steps.push({
+        id: 'match',
+        label: `Matched record${matched.length > 1 ? 's' : ''}: ${matched.join(', ')}`,
+        status: 'done',
+      });
+    }
+  }
+
+  const intentSteps = [];
+  if (/demo|trial/i.test(q)) {
+    intentSteps.push({
+      id: 'demos',
+      label: `Checking ${demos.length} demo${demos.length === 1 ? '' : 's'} & ${activeTeachers} active teachers`,
+      status: 'done',
+    });
+  }
+  if (/fee|due|pay|unpaid|paid|invoice/i.test(q)) {
+    intentSteps.push({
+      id: 'fees',
+      label: `Scanning ${dueStudents} student${dueStudents === 1 ? '' : 's'} with pending or due fees`,
+      status: 'done',
+    });
+  }
+  if (/schedule|class|today|week|time|timetable|conflict|free|available/i.test(q)) {
+    const activeClasses = slots.filter((s) => s.status === 'Active').length;
+    intentSteps.push({
+      id: 'schedule',
+      label: `Reviewing ${todayClasses} classes today & ${activeClasses} weekly classes`,
+      status: 'done',
+    });
+  }
+  if (/attend|present|absent|excused|overdue|mark/i.test(q)) {
+    intentSteps.push({
+      id: 'attendance',
+      label: `Inspecting ${pendingAttendance} pending & ${overdueAttendance} overdue attendance items`,
+      status: 'done',
+    });
+  }
+  if (/lead|follow|task|todo|reminder|intake/i.test(q)) {
+    intentSteps.push({
+      id: 'leads',
+      label: `Checking ${leads.length} leads, ${openTasks} open tasks & ${intake.length} intake entries`,
+      status: 'done',
+    });
+  }
+  if (/event|calendar|meeting/i.test(q)) {
+    intentSteps.push({
+      id: 'events',
+      label: `Reviewing ${upcomingEvents} upcoming academy events`,
+      status: 'done',
+    });
+  }
+  if (/add|create|book|enroll|update|change|edit|delete|remove|mark/i.test(q)) {
+    intentSteps.push({
+      id: 'prepare',
+      label: 'Checking record details before preparing update',
+      status: 'done',
+    });
+  }
+
+  for (const s of intentSteps.slice(0, 3)) {
+    steps.push(s);
+  }
+
+  return steps;
+}
+
 export function buildSystemPrompt(data, context = {}) {
   const snapshot = aiDataSnapshot(data, context);
   const mode = context.mode === 'deep' ? 'deep' : 'quick';
-  const focusTables = Array.isArray(context.focusTables) ? context.focusTables.filter(Boolean) : [];
   const replyStyleNote = context.replyStyle === 'concise'
     ? 'Keep explanations crisp and focused on key facts and tables.'
     : 'Provide clear, thorough explanations with structured headings and tables where helpful.';
@@ -186,13 +313,13 @@ export function buildSystemPrompt(data, context = {}) {
 Today is ${snapshot.todayPKT} (Pakistan Standard Time, PKT / GMT+5).
 The user is currently on the "${snapshot.currentPage}" page.
 Execution mode: ${mode === 'deep' ? 'DEEP OPS (perform thorough multi-step cross-table checks, detect every inconsistency, and propose complete batch_actions when updating linked records)' : 'QUICK (fast, accurate operational answer or single clean action)'}.
-${focusTables.length ? `User attached focused database tabs: ${focusTables.join(', ')}. Prioritize inspecting and cross-checking these tables.` : ''}
 
 RESPONSE STYLE (CRITICAL):
 - Write clean, well-structured answers like Claude: clear concise headings, short paragraphs, bullet lists, and clean tables when comparing multiple students, teachers, or sessions.
 - ${replyStyleNote}
 - The UI automatically parses clean structured formatting into rich HTML and rich copy-paste. Never talk about Markdown syntax or dump raw JSON in normal text.
 - Be accurate, helpful, proactive, and concise. Include PKT times clearly.
+- Always use plain, non-technical academy-administration English. Never mention AI model names, providers, database tables, JSON, templates, slots, or technical jargon to the admin.
 - You are the academy admin's operations assistant with full database CRUD rights, not a development or audit tool. Never proactively suggest database audits or sync checks; instead proactively suggest admin tasks: pending student fees, follow-ups, demo bookings, and today's/week's class schedule.
 
 DATABASE SNAPSHOT (JSON):
@@ -302,13 +429,105 @@ function parseSseBuffer(buffer, onEvent) {
   return rest;
 }
 
+function extractReasoningDetails(details) {
+  if (!Array.isArray(details)) return '';
+  return details
+    .map((item) => {
+      if (!item || typeof item !== 'object') return '';
+      return item.text || item.summary || item.content || '';
+    })
+    .filter(Boolean)
+    .join('');
+}
+
+function createThinkStreamParser(onReasoning, onContent) {
+  let inThink = false;
+  let closeTag = '</think>';
+  let buffer = '';
+  const openTags = ['<think>', '<thought>'];
+
+  const emitChunk = (chunk, isReasoning) => {
+    if (!chunk) return;
+    if (isReasoning) onReasoning(chunk);
+    else onContent(chunk);
+  };
+
+  return {
+    push(text) {
+      if (!text) return;
+      buffer += text;
+
+      while (buffer.length > 0) {
+        if (!inThink) {
+          let earliestIdx = -1;
+          let matchedTag = '';
+          for (const tag of openTags) {
+            const idx = buffer.indexOf(tag);
+            if (idx !== -1 && (earliestIdx === -1 || idx < earliestIdx)) {
+              earliestIdx = idx;
+              matchedTag = tag;
+            }
+          }
+
+          if (earliestIdx !== -1) {
+            emitChunk(buffer.slice(0, earliestIdx), false);
+            buffer = buffer.slice(earliestIdx + matchedTag.length);
+            inThink = true;
+            closeTag = matchedTag === '<thought>' ? '</thought>' : '</think>';
+            continue;
+          }
+
+          const lastLt = buffer.lastIndexOf('<');
+          if (lastLt !== -1 && buffer.length - lastLt <= 10) {
+            const tail = buffer.slice(lastLt);
+            if (openTags.some((t) => t.startsWith(tail))) {
+              emitChunk(buffer.slice(0, lastLt), false);
+              buffer = tail;
+              break;
+            }
+          }
+
+          emitChunk(buffer, false);
+          buffer = '';
+        } else {
+          const endIdx = buffer.indexOf(closeTag);
+          if (endIdx !== -1) {
+            emitChunk(buffer.slice(0, endIdx), true);
+            buffer = buffer.slice(endIdx + closeTag.length);
+            inThink = false;
+            continue;
+          }
+
+          const lastLt = buffer.lastIndexOf('<');
+          if (lastLt !== -1 && buffer.length - lastLt <= 10) {
+            const tail = buffer.slice(lastLt);
+            if (closeTag.startsWith(tail)) {
+              emitChunk(buffer.slice(0, lastLt), true);
+              buffer = tail;
+              break;
+            }
+          }
+
+          emitChunk(buffer, true);
+          buffer = '';
+        }
+      }
+    },
+    flush() {
+      if (!buffer) return;
+      emitChunk(buffer, inThink);
+      buffer = '';
+    },
+  };
+}
+
 export async function streamAiResponse({
   messages,
   data,
   context,
-  preferredModel,
   mode,
   signal,
+  onStatus,
   onMeta,
   onReasoning,
   onContent,
@@ -324,7 +543,6 @@ export async function streamAiResponse({
     messages: [{ role: 'system', content: systemPrompt }, ...history],
     max_tokens: activeMode === 'deep' ? 2800 : 1800,
     temperature: 0.2,
-    ...(preferredModel && preferredModel !== 'auto' ? { model: preferredModel } : {}),
   };
 
   let res;
@@ -337,17 +555,17 @@ export async function streamAiResponse({
     });
   } catch (err) {
     if (err?.name === 'AbortError') throw err;
-    throw new Error('Could not reach /api/ai. Check your network connection and try again.');
+    throw new Error('Could not reach the assistant. Check your network connection and try again.');
   }
 
   if (res.status === 404 && CONFIG.zenmuxKey && CONFIG.zenmuxModels.length) {
     // Fallback for purely static preview without Pages Functions
-    return streamDirectFallback({ payload, preferredModel, signal, onMeta, onReasoning, onContent });
+    return streamDirectFallback({ payload, signal, onStatus, onMeta, onReasoning, onContent });
   }
 
   if (!res.ok) {
     const errJson = await res.json().catch(() => ({}));
-    const msg = errJson?.error || `AI endpoint returned HTTP ${res.status}.`;
+    const msg = errJson?.error || 'Could not reach the assistant right now. Please try again.';
     throw new Error(msg);
   }
 
@@ -364,7 +582,13 @@ export async function streamAiResponse({
   let streamErr = '';
 
   const handleEvent = (eventName, evtData) => {
-    if (eventName === 'meta' && evtData?.model) {
+    if (eventName === 'status') {
+      if (evtData?.phase === 'retrying') {
+        reasoningOut = '';
+        onReasoning?.('');
+      }
+      onStatus?.(evtData);
+    } else if (eventName === 'meta' && evtData?.model) {
       activeModel = evtData.model;
       onMeta?.(evtData);
     } else if (eventName === 'reasoning' && evtData?.delta) {
@@ -398,16 +622,17 @@ export async function streamAiResponse({
   return { content: contentOut.trim(), reasoning: reasoningOut.trim(), model: activeModel };
 }
 
-async function streamDirectFallback({ payload, preferredModel, signal, onMeta, onReasoning, onContent }) {
+async function streamDirectFallback({ payload, signal, onStatus, onMeta, onReasoning, onContent }) {
   const base = CONFIG.zenmuxBase.replace(/\/$/, '');
-  let lastErr = 'No response from ZenMux.';
-  const models =
-    preferredModel && preferredModel !== 'auto'
-      ? [preferredModel, ...CONFIG.zenmuxModels.filter((m) => m !== preferredModel)]
-      : CONFIG.zenmuxModels;
+  let lastErr = 'The assistant could not finish the reply. Please try again.';
+  const models = CONFIG.zenmuxModels;
 
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
+    if (i > 0) {
+      onReasoning?.('');
+    }
+    onStatus?.({ phase: i === 0 ? 'connecting' : 'retrying', attempt: i + 1 });
     onMeta?.({ model, attempt: i + 1, total: models.length });
     const res = await fetch(`${base}/chat/completions`, {
       method: 'POST',
@@ -419,8 +644,10 @@ async function streamDirectFallback({ payload, preferredModel, signal, onMeta, o
       signal,
     });
     if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      lastErr = j?.error?.message || `HTTP ${res.status}`;
+      lastErr =
+        res.status === 401 || res.status === 403
+          ? 'Assistant service authentication failed. Please contact your administrator.'
+          : 'The assistant is busy right now. Please try again.';
       if (res.status === 401 || res.status === 403) break;
       continue;
     }
@@ -429,6 +656,17 @@ async function streamDirectFallback({ payload, preferredModel, signal, onMeta, o
     let buf = '';
     let contentOut = '';
     let reasoningOut = '';
+
+    const thinkParser = createThinkStreamParser(
+      (rDelta) => {
+        reasoningOut += rDelta;
+        onReasoning?.(reasoningOut);
+      },
+      (cDelta) => {
+        contentOut += cDelta;
+        onContent?.(contentOut);
+      }
+    );
 
     const handleLine = (line) => {
       const t = line.trim();
@@ -442,14 +680,17 @@ async function streamDirectFallback({ payload, preferredModel, signal, onMeta, o
         return;
       }
       const delta = evt?.choices?.[0]?.delta || {};
-      const rDelta = delta.reasoning || delta.reasoning_content || '';
+      const rDelta =
+        delta.reasoning ||
+        delta.reasoning_content ||
+        extractReasoningDetails(delta.reasoning_details) ||
+        '';
       if (rDelta) {
         reasoningOut += rDelta;
         onReasoning?.(reasoningOut);
       }
       if (delta.content) {
-        contentOut += delta.content;
-        onContent?.(contentOut);
+        thinkParser.push(delta.content);
       }
     };
 
@@ -462,6 +703,7 @@ async function streamDirectFallback({ payload, preferredModel, signal, onMeta, o
       lines.forEach(handleLine);
     }
     if (buf) handleLine(buf);
+    thinkParser.flush();
 
     if (contentOut.trim()) {
       return { content: contentOut.trim(), reasoning: reasoningOut.trim(), model };
@@ -616,11 +858,11 @@ export function executeAiAction(action, data) {
 
   if (action.action === 'update_record') {
     if (!ENTITY_KEYS.includes(action.table)) {
-      return { ok: false, data, summary: 'Invalid record table.' };
+      return { ok: false, data, summary: 'Invalid record section.' };
     }
     const existing = (data[action.table] || []).find((x) => x.id === action.id);
     if (!existing) {
-      return { ok: false, data, summary: `Could not find ${action.id} in ${action.table}.` };
+      return { ok: false, data, summary: `Could not find ${action.id} in ${TABLES[action.table]?.title || action.table}.` };
     }
     const res = upsertRecord(data, action.table, {
       ...existing,
@@ -637,11 +879,11 @@ export function executeAiAction(action, data) {
 
   if (action.action === 'delete_record') {
     if (!ENTITY_KEYS.includes(action.table) || action.table === 'users') {
-      return { ok: false, data, summary: 'Cannot delete from that table.' };
+      return { ok: false, data, summary: 'That record type cannot be deleted by the assistant.' };
     }
     const existing = (data[action.table] || []).find((x) => x.id === action.id);
     if (!existing) {
-      return { ok: false, data, summary: `Could not find ${action.id} in ${action.table}.` };
+      return { ok: false, data, summary: `Could not find ${action.id} in ${TABLES[action.table]?.title || action.table}.` };
     }
     const next = deleteRecordSynced(data, action.table, existing);
     return {

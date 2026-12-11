@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, X } from 'lucide-react';
 import { gmtClock, pktClock, statusBadgeClass } from '../lib/constants.js';
 
 export function Button({
@@ -66,7 +66,7 @@ export function CardHeader({ title, sub, action, className = '' }) {
         <h2 className="font-display text-sm font-bold tracking-tight text-ink">{title}</h2>
         {sub && <p className="mt-0.5 text-xs text-muted">{sub}</p>}
       </div>
-      {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
+      {action && <div className="flex flex-wrap items-center gap-2">{action}</div>}
     </div>
   );
 }
@@ -232,6 +232,103 @@ export function CopyChip({ value, label, className = '' }) {
         {copied ? <Check size={11} /> : <Copy size={11} />}
       </button>
     </span>
+  );
+}
+
+export function SortControl({ options = [], sort, onChange, compact = false, className = '' }) {
+  if (!options.length) return null;
+  const activeDir = sort?.dir === 'desc' ? 'desc' : 'asc';
+  const dirLabel =
+    activeDir === 'asc'
+      ? 'Sorted ascending — click to reverse'
+      : 'Sorted descending — click to reverse';
+
+  return (
+    <div
+      className={`inline-flex items-center overflow-hidden rounded-lg border border-line bg-white text-ink ${
+        compact ? 'h-7' : 'h-8'
+      } ${className}`}
+    >
+      <ArrowUpDown
+        size={compact ? 12 : 13}
+        className="ml-2 shrink-0 text-muted"
+        aria-hidden="true"
+      />
+      <select
+        aria-label="Sort by"
+        value={sort?.key || ''}
+        onChange={(e) => {
+          const nextKey = e.target.value;
+          const opt = options.find((o) => o.key === nextKey);
+          onChange?.({ key: nextKey, dir: opt?.defaultDir || 'asc' });
+        }}
+        className={`h-full cursor-pointer border-0 bg-transparent pl-1.5 pr-2 font-medium text-ink outline-0 ${
+          compact ? 'text-[11px]' : 'text-xs'
+        }`}
+      >
+        {options.map((opt) => (
+          <option key={opt.key} value={opt.key}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        title={dirLabel}
+        aria-label={dirLabel}
+        onClick={() =>
+          onChange?.({
+            key: sort?.key || options[0]?.key || '',
+            dir: activeDir === 'asc' ? 'desc' : 'asc',
+          })
+        }
+        className={`grid h-full shrink-0 place-items-center border-l border-line text-brand transition hover:bg-mint/60 ${
+          compact ? 'w-6' : 'w-7'
+        }`}
+      >
+        {activeDir === 'asc' ? (
+          <ArrowUp size={compact ? 12 : 13} />
+        ) : (
+          <ArrowDown size={compact ? 12 : 13} />
+        )}
+      </button>
+    </div>
+  );
+}
+
+export function SortableTh({
+  label,
+  sortKey,
+  sort,
+  onSort,
+  defaultDir = 'asc',
+  align = 'left',
+  className = '',
+}) {
+  const active = sort?.key === sortKey;
+  const ariaSort = active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
+
+  return (
+    <th aria-sort={ariaSort} className={`whitespace-nowrap ${className}`}>
+      <button
+        type="button"
+        onClick={() => onSort?.(sortKey, defaultDir)}
+        className={`group inline-flex items-center gap-1 uppercase tracking-wider transition hover:text-brand ${
+          active ? 'text-brand' : ''
+        } ${align === 'right' ? 'justify-end' : ''}`}
+      >
+        <span>{label}</span>
+        {active ? (
+          sort.dir === 'asc' ? (
+            <ArrowUp size={12} className="shrink-0 text-brand" />
+          ) : (
+            <ArrowDown size={12} className="shrink-0 text-brand" />
+          )
+        ) : (
+          <ArrowUpDown size={11} className="shrink-0 opacity-40 transition group-hover:opacity-80" />
+        )}
+      </button>
+    </th>
   );
 }
 

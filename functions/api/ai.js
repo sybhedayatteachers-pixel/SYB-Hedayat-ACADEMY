@@ -45,18 +45,111 @@ function jsonResponse(data, status = 200) {
 function formatUpstreamError(status, message) {
   const msg = String(message || '');
   if (status === 401 || status === 403 || /unauthor|invalid.*key|api.?key/i.test(msg)) {
-    return 'ZenMux rejected the API key. Check ZENMUX_API_KEY in Cloudflare Pages → Settings → Variables and Secrets and redeploy.';
+    return 'Assistant service authentication failed. Please contact your administrator.';
   }
   if (status === 429 || /rate|quota|busy|访问量过大/i.test(msg)) {
-    return 'All free ZenMux models are currently busy or rate-limited. Please try again in a moment.';
+    return 'The assistant is handling high demand right now. Please try again in a moment.';
   }
   if (status === 404 || /model/i.test(msg)) {
-    return 'The configured ZenMux model was not found. Check ZENMUX_MODELS.';
+    return 'The assistant service is temporarily unavailable. Please try again shortly.';
   }
   if (/timeout|abort/i.test(msg)) {
-    return 'ZenMux took too long to respond with the free models. Please try again.';
+    return 'The assistant took too long to respond. Please try again.';
   }
-  return msg || 'Could not reach ZenMux AI service.';
+  return 'Could not reach the assistant right now. Please try again.';
+}
+
+function extractReasoningDetails(details) {
+  if (!Array.isArray(details)) return '';
+  return details
+    .map((item) => {
+      if (!item || typeof item !== 'object') return '';
+      return item.text || item.summary || item.content || '';
+    })
+    .filter(Boolean)
+    .join('');
+}
+
+function createThinkStreamParser(onReasoning, onContent) {
+  let inThink = false;
+  let closeTag = '</think>';
+  let buffer = '';
+
+  const openTags = ['<think>', '<thought>'];
+
+  const emitChunk = (chunk, isReasoning) => {
+    if (!chunk) return;
+    if (isReasoning) onReasoning(chunk);
+    else onContent(chunk);
+  };
+
+  return {
+    push(text) {
+      if (!text) return;
+      buffer += text;
+
+      while (buffer.length > 0) {
+        if (!inThink) {
+          let earliestIdx = -1;
+          let matchedTag = '';
+          for (const tag of openTags) {
+            const idx = buffer.indexOf(tag);
+            if (idx !== -1 && (earliestIdx === -1 || idx < earliestIdx)) {
+              earliestIdx = idx;
+              matchedTag = tag;
+            }
+          }
+
+          if (earliestIdx !== -1) {
+            emitChunk(buffer.slice(0, earliestIdx), false);
+            buffer = buffer.slice(earliestIdx + matchedTag.length);
+            inThink = true;
+            closeTag = matchedTag === '<thought>' ? '</thought>' : '</think>';
+            continue;
+          }
+
+          const lastLt = buffer.lastIndexOf('<');
+          if (lastLt !== -1 && buffer.length - lastLt <= 10) {
+            const tail = buffer.slice(lastLt);
+            if (openTags.some((t) => t.startsWith(tail))) {
+              emitChunk(buffer.slice(0, lastLt), false);
+              buffer = tail;
+              break;
+            }
+          }
+
+          emitChunk(buffer, false);
+          buffer = '';
+        } else {
+          const endIdx = buffer.indexOf(closeTag);
+          if (endIdx !== -1) {
+            emitChunk(buffer.slice(0, endIdx), true);
+            buffer = buffer.slice(endIdx + closeTag.length);
+            inThink = false;
+            continue;
+          }
+
+          const lastLt = buffer.lastIndexOf('<');
+          if (lastLt !== -1 && buffer.length - lastLt <= 10) {
+            const tail = buffer.slice(lastLt);
+            if (closeTag.startsWith(tail)) {
+              emitChunk(buffer.slice(0, lastLt), true);
+              buffer = tail;
+              break;
+            }
+          }
+
+          emitChunk(buffer, true);
+          buffer = '';
+        }
+      }
+    },
+    flush() {
+      if (!buffer) return;
+      emitChunk(buffer, inThink);
+      buffer = '';
+    },
+  };
 }
 
 export async function onRequestOptions() {
@@ -80,8 +173,7 @@ export async function onRequestPost({ request, env }) {
   if (!key) {
     return jsonResponse(
       {
-        error:
-          'AI service not configured on Cloudflare Pages. Add ZENMUX_API_KEY in Cloudflare Pages → Settings → Variables and Secrets and redeploy.',
+        error: 'Assistant service is not configured yet.',
       },
       503
     );
@@ -119,12 +211,16 @@ export async function onRequestPost({ request, env }) {
       };
 
       let succeeded = false;
-      let lastError = 'No response from ZenMux.';
+      let lastError = 'The assistant could not finish the reply. Please try again.';
       let authFailed = false;
 
       for (let idx = 0; idx < orderedModels.length; idx++) {
         if (request.signal?.aborted) break;
         const model = orderedModels[idx];
+        send('status', {
+          phase: idx === 0 ? 'connecting' : 'retrying',
+          attempt: idx + 1,
+        });
         send('meta', { model, attempt: idx + 1, total: orderedModels.length });
 
         const ctl = new AbortController();
@@ -139,6 +235,17 @@ export async function onRequestPost({ request, env }) {
 
         let contentEmitted = false;
         let reasoningEmitted = false;
+
+        const thinkParser = createThinkStreamParser(
+          (rDelta) => {
+            reasoningEmitted = true;
+            send('reasoning', { delta: rDelta });
+          },
+          (cDelta) => {
+            contentEmitted = true;
+            send('content', { delta: cDelta });
+          }
+        );
 
         try {
           arm(35000);
@@ -170,7 +277,7 @@ export async function onRequestPost({ request, env }) {
           }
 
           if (!upstream.body) {
-            lastError = 'Upstream did not return a stream body.';
+            lastError = 'The assistant did not receive a reply stream. Please try again.';
             continue;
           }
 
@@ -190,14 +297,17 @@ export async function onRequestPost({ request, env }) {
               return;
             }
             const delta = evt?.choices?.[0]?.delta || {};
-            const rDelta = delta.reasoning || delta.reasoning_content || '';
+            const rDelta =
+              delta.reasoning ||
+              delta.reasoning_content ||
+              extractReasoningDetails(delta.reasoning_details) ||
+              '';
             if (rDelta) {
               reasoningEmitted = true;
               send('reasoning', { delta: rDelta });
             }
             if (delta.content) {
-              contentEmitted = true;
-              send('content', { delta: delta.content });
+              thinkParser.push(delta.content);
             }
           };
 
@@ -211,6 +321,7 @@ export async function onRequestPost({ request, env }) {
             for (const line of lines) handleLine(line);
           }
           if (buffer) handleLine(buffer);
+          thinkParser.flush();
 
           if (contentEmitted) {
             succeeded = true;
@@ -219,16 +330,20 @@ export async function onRequestPost({ request, env }) {
           }
 
           lastError = reasoningEmitted
-            ? `Model ${model} returned only reasoning without a final answer.`
-            : `Model ${model} returned an empty response.`;
+            ? 'The assistant could not finish the reply. Please try again.'
+            : 'The assistant returned an empty reply. Please try again.';
         } catch (err) {
           if (request.signal?.aborted) break;
+          thinkParser.flush();
           if (contentEmitted) {
             succeeded = true;
             send('done', { model, partial: true });
             break;
           }
-          lastError = err?.name === 'AbortError' ? formatUpstreamError(408, 'timeout') : String(err?.message || err);
+          lastError =
+            err?.name === 'AbortError'
+              ? formatUpstreamError(408, 'timeout')
+              : 'Could not reach the assistant right now. Please try again.';
         } finally {
           clearTimeout(timer);
           request.signal?.removeEventListener('abort', onClientAbort);

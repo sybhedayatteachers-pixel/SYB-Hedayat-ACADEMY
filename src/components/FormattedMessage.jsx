@@ -92,7 +92,7 @@ export function FormattedMessage({ content, streaming = false }) {
   if (!blocks.length && !streaming) return null;
 
   return (
-    <div className="space-y-2.5 text-[13.5px] leading-relaxed text-ink">
+    <div className="min-w-0 space-y-2.5 break-words text-[13.5px] leading-relaxed text-ink">
       {blocks.map((b, idx) => {
         if (b.type === 'heading') {
           const cls =

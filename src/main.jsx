@@ -57,6 +57,7 @@ import {
   upsertRecord,
 } from './lib/syncEngine.js';
 import {
+  buildThinkingSteps,
   executeAiAction,
   localFallbackAssistant,
   streamAiResponse,
@@ -109,8 +110,6 @@ function App() {
   const [pendingAction, setPendingAction] = useState(null);
   const [lastAppliedUndo, setLastAppliedUndo] = useState(null);
   const [aiMode, setAiMode] = useState('quick');
-  const [preferredModel, setPreferredModel] = useState('auto');
-  const [focusTables, setFocusTables] = useState([]);
   const [replyStyle, setReplyStyle] = useState('detailed');
   const aiAbortRef = useRef(null);
 
@@ -666,11 +665,24 @@ function App() {
   // --- AI Chat Engine ---
   async function runChatTurn(historyMessages) {
     const startedAt = Date.now();
+    const lastUser = [...historyMessages].reverse().find((m) => m.role === 'user');
+    const baseSteps = buildThinkingSteps(lastUser?.content || '', data, { page, selected });
+    const finalizeSteps = (steps = []) =>
+      steps.map((s) => ({
+        ...s,
+        status: 'done',
+        label: s.label.replace(/…$/, ''),
+      }));
+
     const assistantStub = {
       role: 'assistant',
       content: '',
       reasoning: '',
-      model: '',
+      thinkingSteps: [
+        ...baseSteps,
+        { id: 'analyze', label: 'Thinking through your request…', status: 'active' },
+      ],
+      phase: 'thinking',
       pending: true,
       startedAt,
       firstTokenAt: null,
@@ -686,11 +698,12 @@ function App() {
     const ctl = new AbortController();
     aiAbortRef.current = ctl;
 
-    const patchLast = (patch) =>
+    const updateLastAssistant = (updater) =>
       setChat((prev) => {
         const next = [...prev];
         for (let i = next.length - 1; i >= 0; i--) {
           if (next[i].role === 'assistant' && next[i].pending) {
+            const patch = typeof updater === 'function' ? updater(next[i]) : updater;
             next[i] = { ...next[i], ...patch };
             break;
           }
@@ -708,24 +721,83 @@ function App() {
           selected,
           selectedTable: activeTable,
           mode: aiMode,
-          focusTables,
           replyStyle,
         },
-        preferredModel,
         mode: aiMode,
         signal: ctl.signal,
-        onMeta: ({ model }) => {
-          patchLast({ model });
+        onStatus: ({ phase: streamPhase, attempt }) => {
+          if (streamPhase === 'retrying') {
+            updateLastAssistant((cur) => {
+              const prevSteps = (cur.thinkingSteps || []).filter((s) => s.id !== 'analyze');
+              return {
+                reasoning: '',
+                phase: 'thinking',
+                thinkingSteps: [
+                  ...prevSteps,
+                  {
+                    id: `retry-${attempt}`,
+                    label: 'Primary line busy — switched automatically',
+                    status: 'done',
+                  },
+                  { id: 'analyze', label: 'Thinking through your request…', status: 'active' },
+                ],
+              };
+            });
+          }
         },
         onReasoning: (reasoningText) => {
-          patchLast({ reasoning: reasoningText });
+          updateLastAssistant((cur) => ({
+            reasoning: reasoningText,
+            thinkingSteps: (cur.thinkingSteps || []).map((s) =>
+              s.id === 'analyze'
+                ? { ...s, label: 'Thinking through the details…', status: 'active' }
+                : s
+            ),
+          }));
         },
         onContent: (contentText) => {
-          if (!firstTokenAt) firstTokenAt = Date.now();
-          patchLast({
-            content: contentText,
-            firstTokenAt,
-            thinkingMs: firstTokenAt - startedAt,
+          const parsed = stripStreamingActionBlock(contentText);
+          const hasVisible = Boolean(parsed.visibleText);
+          if (!firstTokenAt && (hasVisible || parsed.hasPendingBlock)) {
+            firstTokenAt = Date.now();
+          }
+          updateLastAssistant((cur) => {
+            let steps = (cur.thinkingSteps || []).map((s) =>
+              s.id === 'analyze'
+                ? { ...s, status: 'done', label: s.label.replace(/…$/, '') }
+                : s
+            );
+            if (parsed.hasPendingBlock) {
+              steps = steps.map((s) =>
+                s.id === 'write'
+                  ? { ...s, status: 'done', label: s.label.replace(/…$/, '') }
+                  : s
+              );
+              if (!steps.some((s) => s.id === 'action')) {
+                steps = [
+                  ...steps,
+                  {
+                    id: 'action',
+                    label: 'Preparing academy update for confirmation…',
+                    status: 'active',
+                  },
+                ];
+              }
+            } else if (hasVisible) {
+              if (!steps.some((s) => s.id === 'write')) {
+                steps = [
+                  ...steps,
+                  { id: 'write', label: 'Writing response…', status: 'active' },
+                ];
+              }
+            }
+            return {
+              content: contentText,
+              firstTokenAt: cur.firstTokenAt || firstTokenAt,
+              thinkingMs: firstTokenAt ? firstTokenAt - startedAt : cur.thinkingMs,
+              phase: hasVisible || parsed.hasPendingBlock ? 'writing' : cur.phase,
+              thinkingSteps: steps,
+            };
           });
         },
       });
@@ -737,46 +809,52 @@ function App() {
         setPendingAction(action);
       }
 
-      patchLast({
+      updateLastAssistant((cur) => ({
         content:
           visibleText ||
           (action
             ? 'I prepared the requested updates below. Please review and confirm to apply them.'
             : res.content),
         reasoning: res.reasoning,
-        model: res.model,
+        thinkingSteps: finalizeSteps(cur.thinkingSteps),
+        phase: 'done',
         pending: false,
         error: false,
         elapsedMs: finishedAt - startedAt,
         thinkingMs: (firstTokenAt || finishedAt) - startedAt,
-      });
+      }));
     } catch (err) {
       if (err?.name === 'AbortError') {
         const stoppedAt = Date.now();
-        patchLast({
+        updateLastAssistant((cur) => ({
           pending: false,
+          phase: 'done',
+          thinkingSteps: finalizeSteps(cur.thinkingSteps),
           elapsedMs: stoppedAt - startedAt,
           content: '(Response stopped by user)',
-        });
+        }));
       } else {
         const msg = String(err?.message || '');
         if (/not configured|ZENMUX_API_KEY/i.test(msg)) {
-          const lastUser = [...historyMessages].reverse().find((m) => m.role === 'user');
-          patchLast({
+          updateLastAssistant((cur) => ({
             content: localFallbackAssistant(lastUser?.content || '', data),
             reasoning: '',
+            thinkingSteps: finalizeSteps(cur.thinkingSteps),
+            phase: 'done',
             pending: false,
             error: false,
             elapsedMs: Date.now() - startedAt,
-          });
+          }));
         } else {
-          patchLast({
-            content: msg || 'Could not reach Academy AI. Please try again.',
+          updateLastAssistant((cur) => ({
+            content: msg || 'Could not reach SYB Agent. Please try again.',
             reasoning: '',
+            thinkingSteps: finalizeSteps(cur.thinkingSteps),
+            phase: 'done',
             pending: false,
             error: true,
             elapsedMs: Date.now() - startedAt,
-          });
+          }));
         }
       }
     } finally {
@@ -807,7 +885,6 @@ function App() {
     setChat([]);
     setPendingAction(null);
     setLastAppliedUndo(null);
-    setFocusTables([]);
   }
 
   function regenerateLast() {
@@ -1381,9 +1458,11 @@ function App() {
         <button
           type="button"
           onClick={() => setChatOpen(true)}
-          className="fixed bottom-4 right-4 z-30 flex h-11 items-center gap-2 rounded-2xl border border-brand/20 bg-white px-4 text-xs font-bold text-brand shadow-lg transition hover:border-brand/40 hover:bg-mint sm:bottom-5 sm:right-5"
+          className="fixed bottom-4 right-4 z-30 flex h-11 items-center gap-2 rounded-2xl border border-brand/20 bg-white px-4 text-xs font-bold text-brand shadow-lg transition hover:-translate-y-0.5 hover:border-brand/40 hover:bg-mint sm:bottom-5 sm:right-5"
         >
-          <Sparkles size={17} />
+          <span className="grid size-6 place-items-center rounded-lg bg-brand text-white">
+            <Sparkles size={13} />
+          </span>
           <span>SYB Agent</span>
           <kbd className="hidden rounded border border-line bg-pale px-1.5 py-0.5 text-[10px] font-medium text-muted sm:inline">
             ⌘J
@@ -1391,7 +1470,7 @@ function App() {
         </button>
       )}
 
-      {/* Claude-Style AI Chat Workspace */}
+      {/* AI Chat Workspace */}
       {chatOpen && (
         <ChatPanel
           chat={chat}
@@ -1413,10 +1492,6 @@ function App() {
           selectedRecord={selected}
           aiMode={aiMode}
           setAiMode={setAiMode}
-          preferredModel={preferredModel}
-          setPreferredModel={setPreferredModel}
-          focusTables={focusTables}
-          setFocusTables={setFocusTables}
           replyStyle={replyStyle}
           setReplyStyle={setReplyStyle}
         />

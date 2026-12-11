@@ -11,11 +11,205 @@ import {
   Trash2,
 } from 'lucide-react';
 import { TABLES, fmtFee, normalize, prettyDate } from '../lib/constants.js';
+import { sortItems, toggleSortState } from '../lib/sorting.js';
 import { checkTeacherAvailability } from '../lib/syncEngine.js';
 import { RecordDetail } from './RecordDetail.jsx';
-import { Badge, Button, Card, CopyChip, EmptyState, PageHeader, TimeTag } from './ui.jsx';
+import {
+  Badge,
+  Button,
+  Card,
+  CopyChip,
+  EmptyState,
+  PageHeader,
+  SortControl,
+  SortableTh,
+  TimeTag,
+} from './ui.jsx';
 
 const PAGE_SIZE = 25;
+
+function getTableSortConfig(table) {
+  switch (table) {
+    case 'intake':
+      return {
+        defaultSort: { key: 'joined', dir: 'desc' },
+        primarySortKey: 'name',
+        columns: [
+          { key: 'route', label: 'ROUTE', sortKey: 'route' },
+          { key: 'course', label: 'COURSE', sortKey: 'course' },
+          { key: 'phone', label: 'PHONE / WHATSAPP', sortKey: 'phone' },
+          { key: 'teacher', label: 'TEACHER', sortKey: 'teacher' },
+          { key: 'payment', label: 'PAYMENT', sortKey: 'payment' },
+          { key: 'stage', label: 'STAGE / FOLLOW-UP', sortKey: 'stage' },
+        ],
+        options: [
+          { key: 'name', label: 'Name', type: 'text', getValue: (r) => r.name || r.id },
+          { key: 'joined', label: 'Joining Date', type: 'date', defaultDir: 'desc', getValue: (r) => r.joined || r.leadDate },
+          { key: 'route', label: 'Route', type: 'text', getValue: (r) => r.route || 'Demo' },
+          { key: 'course', label: 'Course', type: 'text', getValue: (r) => r.course },
+          { key: 'phone', label: 'Phone', type: 'text', getValue: (r) => r.whatsapp || r.contact },
+          { key: 'teacher', label: 'Teacher', type: 'text', getValue: (r) => r.teacher },
+          { key: 'payment', label: 'Payment', type: 'payment', getValue: (r) => r.payment || 'Pending' },
+          { key: 'stage', label: 'Stage', type: 'text', getValue: (r) => r.rosterStatus || 'Lead' },
+          { key: 'id', label: 'ID', type: 'text', getValue: (r) => r.id },
+        ],
+      };
+    case 'students':
+      return {
+        defaultSort: { key: 'name', dir: 'asc' },
+        primarySortKey: 'name',
+        columns: [
+          { key: 'course', label: 'COURSE', sortKey: 'course' },
+          { key: 'teacher', label: 'TEACHER', sortKey: 'teacher' },
+          { key: 'phone', label: 'PHONE', sortKey: 'phone' },
+          { key: 'joined', label: 'JOINED', sortKey: 'joined', defaultDir: 'desc' },
+          { key: 'payment', label: 'PAYMENT', sortKey: 'payment' },
+          { key: 'status', label: 'STATUS', sortKey: 'status' },
+        ],
+        options: [
+          { key: 'name', label: 'Student Name', type: 'text', getValue: (r) => r.name || r.id },
+          { key: 'course', label: 'Course', type: 'text', getValue: (r) => r.course },
+          { key: 'teacher', label: 'Teacher', type: 'text', getValue: (r) => r.teacher },
+          { key: 'phone', label: 'Phone', type: 'text', getValue: (r) => r.whatsapp || r.contact },
+          { key: 'joined', label: 'Joined Date', type: 'date', defaultDir: 'desc', getValue: (r) => r.joined },
+          { key: 'payment', label: 'Payment Status', type: 'payment', getValue: (r) => r.payment },
+          { key: 'fee', label: 'Monthly Fee', type: 'number', defaultDir: 'desc', getValue: (r) => r.fee },
+          { key: 'status', label: 'Status', type: 'text', getValue: (r) => r.status },
+          { key: 'id', label: 'ID', type: 'text', getValue: (r) => r.id },
+        ],
+      };
+    case 'demos':
+      return {
+        defaultSort: { key: 'dateTime', dir: 'desc' },
+        primarySortKey: 'name',
+        columns: [
+          { key: 'dateTime', label: 'DATE & TIME', sortKey: 'dateTime', defaultDir: 'desc' },
+          { key: 'phone', label: 'PHONE / WHATSAPP', sortKey: 'phone' },
+          { key: 'preference', label: 'PREFERENCE', sortKey: 'preference' },
+          { key: 'teacher1', label: 'TEACHER 1 / RESPONSE', sortKey: 'teacher1' },
+          { key: 'teacher2', label: 'TEACHER 2', sortKey: 'teacher2' },
+          { key: 'status', label: 'STATUS', sortKey: 'status' },
+        ],
+        options: [
+          {
+            key: 'dateTime',
+            label: 'Date & Time',
+            type: 'date',
+            defaultDir: 'desc',
+            getValue: (r) => r.date,
+            tieBreakers: [{ type: 'time', getValue: (r) => r.time }],
+          },
+          { key: 'name', label: 'Student Name', type: 'text', getValue: (r) => r.name || r.id },
+          { key: 'phone', label: 'Phone', type: 'text', getValue: (r) => r.whatsapp || r.contact },
+          { key: 'preference', label: 'Preference', type: 'text', getValue: (r) => r.teacherPreference },
+          { key: 'teacher1', label: 'Teacher 1', type: 'text', getValue: (r) => r.backup1 || r.teacher },
+          { key: 'teacher2', label: 'Teacher 2', type: 'text', getValue: (r) => r.backup2 },
+          { key: 'status', label: 'Status', type: 'text', getValue: (r) => r.status || 'Scheduled' },
+          { key: 'id', label: 'ID', type: 'text', getValue: (r) => r.id },
+        ],
+      };
+    case 'leads':
+      return {
+        defaultSort: { key: 'created', dir: 'desc' },
+        primarySortKey: 'name',
+        columns: [
+          { key: 'course', label: 'COURSE', sortKey: 'course' },
+          { key: 'phone', label: 'PHONE / WHATSAPP', sortKey: 'phone' },
+          { key: 'source', label: 'SOURCE', sortKey: 'source' },
+          { key: 'status', label: 'STATUS', sortKey: 'status' },
+        ],
+        options: [
+          { key: 'name', label: 'Name', type: 'text', getValue: (r) => r.name || r.id },
+          { key: 'created', label: 'Created Date', type: 'date', defaultDir: 'desc', getValue: (r) => r.created },
+          { key: 'course', label: 'Course', type: 'text', getValue: (r) => r.course },
+          { key: 'phone', label: 'Phone', type: 'text', getValue: (r) => r.whatsapp || r.contact },
+          { key: 'source', label: 'Source', type: 'text', getValue: (r) => r.source },
+          { key: 'status', label: 'Status', type: 'text', getValue: (r) => r.status || 'New' },
+          { key: 'id', label: 'ID', type: 'text', getValue: (r) => r.id },
+        ],
+      };
+    case 'teachers':
+      return {
+        defaultSort: { key: 'name', dir: 'asc' },
+        primarySortKey: 'name',
+        columns: [
+          { key: 'id', label: 'STAFF ID', sortKey: 'id' },
+          { key: 'subjects', label: 'SUBJECTS', sortKey: 'subjects' },
+          { key: 'zoom', label: 'ZOOM ACCOUNT', sortKey: 'zoom' },
+          { key: 'status', label: 'STATUS', sortKey: 'status' },
+        ],
+        options: [
+          { key: 'name', label: 'Teacher Name', type: 'text', getValue: (r) => r.name || r.id },
+          { key: 'id', label: 'Staff ID', type: 'text', getValue: (r) => r.id },
+          { key: 'subjects', label: 'Subjects', type: 'text', getValue: (r) => r.subjects },
+          { key: 'zoom', label: 'Zoom Account', type: 'text', getValue: (r) => r.zoom },
+          { key: 'status', label: 'Status', type: 'text', getValue: (r) => r.status || 'Active' },
+        ],
+      };
+    case 'sessions':
+      return {
+        defaultSort: { key: 'date', dir: 'desc' },
+        primarySortKey: 'name',
+        columns: [
+          { key: 'date', label: 'DATE', sortKey: 'date', defaultDir: 'desc' },
+          { key: 'time', label: 'TIME', sortKey: 'time' },
+          { key: 'teacher', label: 'TEACHER', sortKey: 'teacher' },
+          { key: 'studentMark', label: 'STUDENT', sortKey: 'studentMark' },
+          { key: 'teacherMark', label: 'TEACHER', sortKey: 'teacherMark' },
+        ],
+        options: [
+          {
+            key: 'date',
+            label: 'Date',
+            type: 'date',
+            defaultDir: 'desc',
+            getValue: (r) => r.date,
+            tieBreakers: [{ type: 'time', getValue: (r) => r.time, dir: 'asc' }],
+          },
+          { key: 'time', label: 'Time', type: 'time', getValue: (r) => r.time },
+          { key: 'name', label: 'Student', type: 'text', getValue: (r) => r.name || r.id },
+          { key: 'teacher', label: 'Teacher', type: 'text', getValue: (r) => r.teacher },
+          { key: 'studentMark', label: 'Student Attendance', type: 'text', getValue: (r) => r.studentMark || 'Pending' },
+          { key: 'teacherMark', label: 'Teacher Attendance', type: 'text', getValue: (r) => r.teacherMark || 'Pending' },
+        ],
+      };
+    case 'zoom':
+      return {
+        defaultSort: { key: 'person', dir: 'asc' },
+        primarySortKey: 'person',
+        columns: [
+          { key: 'type', label: 'TYPE', sortKey: 'type' },
+          { key: 'id', label: 'ACCOUNT EMAIL', sortKey: 'id' },
+          { key: 'meeting', label: 'MEETING LINK', sortKey: 'meeting' },
+          { key: 'status', label: 'STATUS', sortKey: 'status' },
+        ],
+        options: [
+          { key: 'person', label: 'Assigned To', type: 'text', getValue: (r) => r.person || r.name || r.id },
+          { key: 'type', label: 'Type', type: 'text', getValue: (r) => r.type },
+          { key: 'id', label: 'Account Email', type: 'text', getValue: (r) => r.id },
+          { key: 'meeting', label: 'Meeting Link', type: 'text', getValue: (r) => r.meeting },
+          { key: 'status', label: 'Status', type: 'text', getValue: (r) => r.status },
+        ],
+      };
+    case 'users':
+    default:
+      return {
+        defaultSort: { key: 'name', dir: 'asc' },
+        primarySortKey: 'name',
+        columns: [
+          { key: 'email', label: 'EMAIL', sortKey: 'email' },
+          { key: 'role', label: 'ROLE', sortKey: 'role' },
+          { key: 'status', label: 'STATUS', sortKey: 'status' },
+        ],
+        options: [
+          { key: 'name', label: 'Name', type: 'text', getValue: (r) => r.name || r.id },
+          { key: 'email', label: 'Email', type: 'text', getValue: (r) => r.email },
+          { key: 'role', label: 'Role', type: 'text', getValue: (r) => r.role },
+          { key: 'status', label: 'Status', type: 'text', getValue: (r) => r.status || 'Active' },
+        ],
+      };
+  }
+}
 
 export function RecordsPage({
   table,
@@ -40,19 +234,22 @@ export function RecordsPage({
 }) {
   const cfg = TABLES[table];
   const Icon = cfg.icon;
+  const sortCfg = useMemo(() => getTableSortConfig(table), [table]);
   const [secondaryFilter, setSecondaryFilter] = useState('All');
+  const [sort, setSort] = useState(() => getTableSortConfig(table).defaultSort);
   const [pageIndex, setPageIndex] = useState(1);
   const [selectedIds, setSelectedIds] = useState([]);
 
   useEffect(() => {
     setSecondaryFilter('All');
+    setSort(getTableSortConfig(table).defaultSort);
     setPageIndex(1);
     setSelectedIds([]);
   }, [table]);
 
   useEffect(() => {
     setPageIndex(1);
-  }, [query, filter, secondaryFilter]);
+  }, [query, filter, secondaryFilter, sort.key, sort.dir]);
 
   const filters = useMemo(
     () => [
@@ -93,7 +290,7 @@ export function RecordsPage({
   }, [table, rows]);
 
   const visible = useMemo(() => {
-    return rows
+    const filtered = rows
       .filter(
         (r) =>
           !query.trim() ||
@@ -130,7 +327,9 @@ export function RecordsPage({
         if (table === 'zoom') return normalize(r.type) === normalize(secondaryFilter);
         return normalize(r.teacher) === normalize(secondaryFilter);
       });
-  }, [rows, query, filter, secondaryFilter, table]);
+
+    return sortItems(filtered, sort, sortCfg.options);
+  }, [rows, query, filter, secondaryFilter, table, sort, sortCfg.options]);
 
   const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
   const safePage = Math.min(pageIndex, totalPages);
@@ -160,22 +359,9 @@ export function RecordsPage({
     );
   };
 
-  const columns =
-    table === 'intake'
-      ? ['ROUTE', 'COURSE', 'PHONE / WHATSAPP', 'TEACHER', 'PAYMENT', 'STAGE / FOLLOW-UP']
-      : table === 'students'
-        ? ['COURSE', 'TEACHER', 'PHONE', 'JOINED', 'PAYMENT', 'STATUS']
-        : table === 'demos'
-          ? ['DATE & TIME', 'PHONE / WHATSAPP', 'PREFERENCE', 'TEACHER 1 / RESPONSE', 'TEACHER 2', 'STATUS']
-          : table === 'leads'
-            ? ['COURSE', 'PHONE / WHATSAPP', 'SOURCE', 'STATUS']
-            : table === 'teachers'
-              ? ['STAFF ID', 'SUBJECTS', 'ZOOM ACCOUNT', 'STATUS']
-              : table === 'sessions'
-                ? ['DATE', 'TIME', 'TEACHER', 'STUDENT', 'TEACHER']
-                : table === 'zoom'
-                  ? ['TYPE', 'ACCOUNT EMAIL', 'MEETING LINK', 'STATUS']
-                  : ['EMAIL', 'ROLE', 'STATUS'];
+  const handleHeaderSort = (key, defaultDir = 'asc') => {
+    setSort((prev) => toggleSortState(prev, key, defaultDir));
+  };
 
   const renderCells = (row) => {
     if (table === 'intake') {
@@ -409,6 +595,8 @@ export function RecordsPage({
                 </select>
               )}
 
+              <SortControl options={sortCfg.options} sort={sort} onChange={setSort} />
+
               <div className="flex h-8 flex-1 items-center gap-1.5 rounded-lg border border-line bg-pale px-2.5 sm:flex-none">
                 <Search size={14} className="text-muted" />
                 <input
@@ -544,15 +732,27 @@ export function RecordsPage({
                           className="size-3.5 accent-brand"
                         />
                       </th>
-                      <th className="px-3 py-3">
-                        {table === 'demos' || table === 'sessions'
-                          ? 'STUDENT'
-                          : cfg.singular.toUpperCase()}
-                      </th>
-                      {columns.map((col) => (
-                        <th key={col} className="whitespace-nowrap px-3 py-3">
-                          {col}
-                        </th>
+                      <SortableTh
+                        label={
+                          table === 'demos' || table === 'sessions'
+                            ? 'STUDENT'
+                            : cfg.singular.toUpperCase()
+                        }
+                        sortKey={sortCfg.primarySortKey}
+                        sort={sort}
+                        onSort={handleHeaderSort}
+                        className="px-3 py-3"
+                      />
+                      {sortCfg.columns.map((col) => (
+                        <SortableTh
+                          key={col.key}
+                          label={col.label}
+                          sortKey={col.sortKey}
+                          defaultDir={col.defaultDir || 'asc'}
+                          sort={sort}
+                          onSort={handleHeaderSort}
+                          className="px-3 py-3"
+                        />
                       ))}
                       <th className="w-10 px-3 py-3" />
                     </tr>

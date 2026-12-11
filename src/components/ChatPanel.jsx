@@ -1,22 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowUp,
   BarChart3,
-  BookOpen,
   Brain,
   CalendarDays,
-  CalendarRange,
   Check,
-  CheckSquare,
   ChevronDown,
-  ClipboardList,
   Columns2,
   Copy,
-  Database,
   GraduationCap,
   ListChecks,
-  Plus,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -32,39 +27,13 @@ import { describeAiAction, stripStreamingActionBlock } from '../lib/aiEngine.js'
 import { copyRichResponse } from '../lib/richCopy.js';
 import { FormattedMessage } from './FormattedMessage.jsx';
 
-const DEFAULT_FALLBACK_MODELS = [
-  'meta/muse-ember-1.1',
-  'inclusionai/lingsante-3.1-air-vl',
-  'z-ai/glm-4.7-flash-free',
-  'z-ai/glm-4.6v-flash-free',
-  'sapiens-ai/agnes-2.5-flash',
-  'dots-studio/dots3-note-prev',
-];
-
-const CONTEXT_TABS = [
-  { key: 'tasks', label: 'Tasks', icon: CheckSquare },
-  { key: 'events', label: 'Events', icon: CalendarRange },
-  { key: 'intake', label: 'Intake', icon: ClipboardList },
-  { key: 'students', label: 'Students', icon: GraduationCap },
-  { key: 'teachers', label: 'Teachers', icon: BookOpen },
-  { key: 'sessions', label: 'Attendance', icon: ListChecks },
-  { key: 'slots', label: 'Schedule', icon: CalendarDays },
-  { key: 'demos', label: 'Demos', icon: Video },
-  { key: 'leads', label: 'Leads', icon: Users },
-  { key: 'zoom', label: 'Zoom', icon: Database },
-];
-
 function formatDuration(ms) {
   const sec = Math.max(0.1, (Number(ms) || 0) / 1000);
   return `${sec.toFixed(1)}s`;
 }
 
-function shortModelName(model) {
-  if (!model || model === 'auto') return 'Auto';
-  return String(model).split('/').pop();
-}
-
 function ThinkingBlock({
+  steps = [],
   reasoning,
   thinkingNow,
   elapsedMs,
@@ -72,7 +41,8 @@ function ThinkingBlock({
   alwaysExpandThinking,
 }) {
   const [manualOpen, setManualOpen] = useState(null);
-  const autoOpen = alwaysExpandThinking || (thinkingNow && !hasStartedAnswer && Boolean(reasoning));
+  const autoOpen =
+    alwaysExpandThinking || (thinkingNow && !hasStartedAnswer && (steps.length > 0 || Boolean(reasoning)));
   const isOpen = manualOpen !== null ? manualOpen : autoOpen;
   const scrollRef = useRef(null);
 
@@ -80,41 +50,80 @@ function ThinkingBlock({
     if (isOpen && thinkingNow && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [reasoning, isOpen, thinkingNow]);
+  }, [reasoning, steps, isOpen, thinkingNow]);
 
+  const hasBody = steps.length > 0 || Boolean(reasoning);
   const label = thinkingNow
-    ? reasoning
-      ? `Thinking · ${formatDuration(elapsedMs)}`
-      : `Analyzing academy data · ${formatDuration(elapsedMs)}`
+    ? 'Thinking…'
     : `Thought for ${formatDuration(elapsedMs)}`;
 
   return (
-    <div className="mb-2.5">
+    <div className="mb-3 rounded-xl border border-line bg-white/90 shadow-2xs">
       <button
         type="button"
-        onClick={() => setManualOpen((v) => (v === null ? !isOpen : !v))}
-        className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
-          thinkingNow
-            ? 'border-brand/25 bg-mint/60 text-brand'
-            : 'border-line bg-pale text-muted hover:border-brand/20 hover:text-ink'
+        onClick={() => hasBody && setManualOpen((v) => (v === null ? !isOpen : !v))}
+        className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium transition ${
+          thinkingNow ? 'bg-mint/50 text-brand' : 'text-muted hover:bg-pale/70 hover:text-ink'
         }`}
       >
-        <Brain size={13} className={thinkingNow ? 'animate-pulse text-brand' : 'text-muted'} />
-        <span className="tabular-nums">{label}</span>
-        {reasoning && (
-          <ChevronDown
-            size={13}
-            className={`transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
-          />
-        )}
+        <span className="flex min-w-0 items-center gap-2">
+          <Brain size={14} className={thinkingNow ? 'shrink-0 animate-pulse text-brand' : 'shrink-0 text-brand-2'} />
+          <span className="truncate font-semibold">{label}</span>
+          {steps.length > 0 && (
+            <span className="hidden shrink-0 text-[11px] text-muted sm:inline">
+              · {steps.length} {steps.length === 1 ? 'step' : 'steps'}
+            </span>
+          )}
+        </span>
+
+        <span className="flex shrink-0 items-center gap-2">
+          <span className="text-[11px] tabular-nums text-muted">
+            {formatDuration(elapsedMs)}
+          </span>
+          {hasBody && (
+            <ChevronDown
+              size={14}
+              className={`text-muted transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
+            />
+          )}
+        </span>
       </button>
 
-      {isOpen && reasoning && (
+      {isOpen && hasBody && (
         <div
           ref={scrollRef}
-          className="mt-2 max-h-48 overflow-y-auto rounded-xl border border-line bg-pale/80 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted"
+          className="max-h-64 space-y-2.5 overflow-y-auto border-t border-line px-3 py-2.5 text-xs"
         >
-          <div className="whitespace-pre-wrap font-sans">{reasoning}</div>
+          {steps.length > 0 && (
+            <ul className="space-y-1.5">
+              {steps.map((step, i) => {
+                const isActive = step.status === 'active';
+                return (
+                  <li key={step.id || i} className="flex items-start gap-2 leading-snug">
+                    {isActive ? (
+                      <span className="mt-1 size-2 shrink-0 animate-pulse rounded-full bg-gold" />
+                    ) : (
+                      <Check size={13} className="mt-0.5 shrink-0 text-brand-2" />
+                    )}
+                    <span className={isActive ? 'font-medium text-ink' : 'text-muted'}>
+                      {step.label}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {reasoning && (
+            <div className={steps.length > 0 ? 'border-t border-line pt-2' : ''}>
+              <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-muted">
+                Reasoning
+              </div>
+              <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-pale px-2.5 py-2 font-sans text-xs leading-relaxed text-ink/80">
+                {reasoning}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -127,6 +136,7 @@ function AssistantMessage({
   onRegenerate,
   aiBusy,
   alwaysExpandThinking,
+  isCompact,
 }) {
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -151,8 +161,10 @@ function AssistantMessage({
       ? Math.max(200, (message.firstTokenAt || now) - startedAt)
       : totalElapsedMs);
 
+  const steps = Array.isArray(message.thinkingSteps) ? message.thinkingSteps : [];
+  const reasoning = (message.reasoning || '').trim();
   const showThinking =
-    isPending || Boolean((message.reasoning || '').trim()) || Boolean(message.thinkingMs);
+    isPending || steps.length > 0 || Boolean(reasoning) || Boolean(message.thinkingMs);
 
   const handleCopy = async () => {
     const ok = await copyRichResponse(visibleText || message.content || '');
@@ -163,17 +175,12 @@ function AssistantMessage({
   };
 
   return (
-    <div className="group flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="group flex min-w-0 flex-col gap-1.5">
+      <div className="flex items-center gap-2">
         <div className="grid size-6 shrink-0 place-items-center rounded-lg bg-mint text-brand">
           <Sparkles size={13} />
         </div>
-        <span className="font-display text-[12px] font-bold text-ink">SYB Agent</span>
-        {message.model && (
-          <span className="rounded-md border border-line bg-pale px-1.5 py-0.5 text-[10px] font-medium text-muted">
-            {shortModelName(message.model)}
-          </span>
-        )}
+        <span className="font-display text-xs font-bold text-ink">SYB Agent</span>
         {!isPending && message.elapsedMs ? (
           <span className="ml-auto text-[11px] tabular-nums text-muted">
             {formatDuration(message.elapsedMs)}
@@ -181,10 +188,11 @@ function AssistantMessage({
         ) : null}
       </div>
 
-      <div className="pl-0 sm:pl-8">
+      <div className={`min-w-0 ${isCompact ? 'pl-0' : 'pl-0 sm:pl-8'}`}>
         {showThinking && (
           <ThinkingBlock
-            reasoning={(message.reasoning || '').trim()}
+            steps={steps}
+            reasoning={reasoning}
             thinkingNow={isPending && !visibleText}
             elapsedMs={thinkingElapsedMs}
             hasStartedAnswer={Boolean(visibleText)}
@@ -197,13 +205,13 @@ function AssistantMessage({
             {message.content}
           </div>
         ) : visibleText ? (
-          <div className="rounded-xl py-0.5">
+          <div className="min-w-0 rounded-xl py-0.5">
             <FormattedMessage content={visibleText} streaming={isPending && !hasPendingBlock} />
           </div>
         ) : null}
 
         {isPending && hasPendingBlock && (
-          <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-gold/25 bg-[#fbf7ec] px-3 py-1.5 text-[11px] font-medium text-gold">
+          <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-gold/25 bg-gold/10 px-3 py-1.5 text-[11px] font-medium text-gold">
             <Sparkles size={13} className="animate-spin" />
             Preparing your update for confirmation…
           </div>
@@ -218,7 +226,7 @@ function AssistantMessage({
               title="Copy formatted response (preserves headings, tables & lists)"
             >
               {copied ? <Check size={12} className="text-brand" /> : <Copy size={12} />}
-              {copied ? 'Copied with formatting' : 'Copy'}
+              {copied ? 'Copied' : 'Copy'}
             </button>
             {isLastAssistant && onRegenerate && !aiBusy && (
               <button
@@ -258,10 +266,6 @@ export function ChatPanel({
   selectedRecord,
   aiMode,
   setAiMode,
-  preferredModel,
-  setPreferredModel,
-  focusTables,
-  setFocusTables,
   replyStyle,
   setReplyStyle,
 }) {
@@ -274,29 +278,47 @@ export function ChatPanel({
     }
     return 'compact';
   });
-  const [availableModels, setAvailableModels] = useState(DEFAULT_FALLBACK_MODELS);
-  const [openMenu, setOpenMenu] = useState(null); // 'model' | 'layout' | 'prefs' | 'tabs' | 'mode' | null
+  const [openMenu, setOpenMenu] = useState(null); // 'layout' | 'prefs' | null
   const [alwaysExpandThinking, setAlwaysExpandThinking] = useState(false);
+  const [isNearBottom, setIsNearBottom] = useState(true);
 
   const feedRef = useRef(null);
   const inputRef = useRef(null);
 
   useEffect(() => {
-    fetch('/api/ai')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((json) => {
-        if (Array.isArray(json?.models) && json.models.length) {
-          setAvailableModels(json.models);
-        }
-      })
-      .catch(() => {});
-  }, []);
+    if (!chatText && inputRef.current) {
+      inputRef.current.style.height = 'auto';
+    }
+  }, [chatText]);
 
   useEffect(() => {
-    if (feedRef.current) {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && openMenu) {
+        setOpenMenu(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openMenu]);
+
+  useEffect(() => {
+    if (isNearBottom && feedRef.current) {
       feedRef.current.scrollTop = feedRef.current.scrollHeight;
     }
-  }, [chat, pendingAction]);
+  }, [chat, pendingAction, isNearBottom]);
+
+  const handleFeedScroll = () => {
+    const el = feedRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setIsNearBottom(distanceFromBottom < 80);
+  };
+
+  const scrollToLatest = () => {
+    if (!feedRef.current) return;
+    feedRef.current.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' });
+    setIsNearBottom(true);
+  };
 
   const suggestionCards = useMemo(() => {
     if (selectedRecord) {
@@ -361,7 +383,7 @@ export function ChatPanel({
         {
           icon: CalendarDays,
           label: 'Students missing teacher or class time',
-          prompt: 'Which enrolled students are missing an assigned teacher, class time, or weekly slot?',
+          prompt: 'Which enrolled students are missing an assigned teacher, class time, or weekly class?',
         },
         {
           icon: BarChart3,
@@ -450,28 +472,20 @@ export function ChatPanel({
     return -1;
   }, [chat]);
 
-  const toggleFocusTable = (key) => {
-    setFocusTables((prev) =>
-      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
-    );
-  };
+  const isCompact = layoutSize === 'compact';
 
   const containerSizeClass =
     layoutSize === 'full'
-      ? 'inset-0 sm:inset-4 sm:rounded-2xl'
+      ? 'inset-0 h-[100dvh] sm:inset-4 sm:h-auto sm:rounded-2xl'
       : layoutSize === 'wide'
-        ? 'inset-0 sm:inset-auto sm:bottom-4 sm:right-4 sm:h-[min(740px,calc(100vh-32px))] sm:w-[min(860px,calc(100vw-32px))] sm:rounded-2xl'
-        : 'inset-0 sm:inset-auto sm:bottom-4 sm:right-4 sm:h-[min(680px,calc(100vh-32px))] sm:w-[min(440px,calc(100vw-32px))] sm:rounded-2xl';
-
-  const activeModelBadge =
-    preferredModel === 'auto'
-      ? `Auto · ${shortModelName(availableModels[0])}`
-      : shortModelName(preferredModel);
+        ? 'inset-0 h-[100dvh] sm:inset-auto sm:bottom-4 sm:right-4 sm:h-[min(740px,calc(100vh-32px))] sm:w-[min(860px,calc(100vw-32px))] sm:rounded-2xl'
+        : 'inset-0 h-[100dvh] sm:inset-auto sm:bottom-4 sm:right-4 sm:h-[min(680px,calc(100vh-32px))] sm:w-[min(440px,calc(100vw-32px))] sm:rounded-2xl';
 
   const lastMsg = chat[chat.length - 1];
+  const isThinkingPhase = aiBusy && lastMsg?.pending && lastMsg?.phase !== 'writing';
   const liveStatus = !aiBusy
     ? 'Ready'
-    : lastMsg?.pending && !lastMsg?.content
+    : isThinkingPhase
       ? 'Thinking…'
       : 'Writing…';
 
@@ -479,103 +493,42 @@ export function ChatPanel({
 
   return (
     <div
-      className={`fixed z-40 flex flex-col overflow-hidden border border-line bg-white shadow-[0_24px_80px_-18px_rgba(23,77,63,0.34)] transition-all duration-200 ${containerSizeClass}`}
+      className={`fixed z-40 flex flex-col overflow-hidden border border-line bg-white shadow-2xl transition-all duration-200 ${containerSizeClass}`}
       onClick={() => openMenu && setOpenMenu(null)}
     >
-      {/* Row 1: Brand Title Bar */}
-      <div className="flex items-center justify-between border-b border-line bg-white px-4 py-2.5 sm:px-5">
-        <div className="flex items-center gap-2.5">
-          <div className="grid size-7 place-items-center rounded-lg bg-mint text-brand">
+      {/* Single-Row Header */}
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-white px-3.5 py-2.5 sm:px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="grid size-8 shrink-0 place-items-center rounded-xl bg-brand text-white shadow-2xs">
             <Sparkles size={15} />
           </div>
-          <span className="font-display text-sm font-bold tracking-tight text-ink">
-            SYB Agent
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="grid size-8 place-items-center rounded-lg border-0 bg-transparent text-muted transition hover:bg-pale hover:text-ink"
-          aria-label="Close SYB Agent"
-        >
-          <X size={18} />
-        </button>
-      </div>
-
-      {/* Row 2: Claude-Style Control Toolbar (Zero horizontal overflow) */}
-      <div className="relative flex flex-wrap items-center justify-between gap-2 border-b border-line bg-pale/70 px-4 py-2 sm:px-5">
-        {/* Model Selector Pill */}
-        <div className="relative min-w-0" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            onClick={() => setOpenMenu((m) => (m === 'model' ? null : 'model'))}
-            className="inline-flex h-8 max-w-[190px] items-center gap-1.5 rounded-full border border-line bg-white px-3 text-xs font-medium text-ink shadow-2xs transition hover:border-brand/30 sm:max-w-[230px]"
-          >
-            <Sparkles size={12} className="shrink-0 text-gold" />
-            <span className="min-w-0 truncate">{activeModelBadge}</span>
-            <ChevronDown size={13} className="shrink-0 text-muted" />
-          </button>
-
-          {openMenu === 'model' && (
-            <div className="absolute left-0 top-10 z-50 w-72 rounded-xl border border-line bg-white p-1.5 shadow-xl">
-              <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-muted">
-                Assistant Model
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setPreferredModel('auto');
-                  setOpenMenu(null);
-                }}
-                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                  preferredModel === 'auto' ? 'bg-mint font-semibold text-brand' : 'hover:bg-pale'
-                }`}
-              >
-                <div>
-                  <div className="font-semibold">Auto (Recommended)</div>
-                  <div className="text-[10px] text-muted">Automatically picks the best available model</div>
-                </div>
-                {preferredModel === 'auto' && <Check size={14} className="text-brand" />}
-              </button>
-              <div className="my-1 border-t border-line" />
-              {availableModels.map((model) => (
-                <button
-                  key={model}
-                  type="button"
-                  onClick={() => {
-                    setPreferredModel(model);
-                    setOpenMenu(null);
-                  }}
-                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                    preferredModel === model ? 'bg-mint font-semibold text-brand' : 'hover:bg-pale'
-                  }`}
-                >
-                  <span className="truncate">{shortModelName(model)}</span>
-                  {preferredModel === model && <Check size={14} className="shrink-0 text-brand" />}
-                </button>
-              ))}
+          <div className="min-w-0">
+            <div className="truncate font-display text-sm font-bold leading-tight tracking-tight text-ink">
+              SYB Agent
             </div>
-          )}
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
+              <span
+                className={`size-1.5 rounded-full ${
+                  !aiBusy
+                    ? 'bg-brand-2'
+                    : isThinkingPhase
+                      ? 'animate-pulse bg-gold'
+                      : 'animate-pulse bg-brand'
+                }`}
+              />
+              <span>{liveStatus}</span>
+            </div>
+          </div>
         </div>
 
-        {/* Right Controls: Status, Layout Width, New Chat, Preferences */}
-        <div className="ml-auto flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-          <span className="mr-1 inline-flex items-center gap-1.5 text-xs font-medium text-muted">
-            <i
-              className={`size-2 rounded-full ${
-                aiBusy ? 'animate-pulse bg-gold' : 'bg-[#3b8063]'
-              }`}
-            />
-            {liveStatus}
-          </span>
-
-          {/* Layout Width Switcher */}
+        <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          {/* Layout Width Switcher (Desktop/Tablet) */}
           <div className="relative hidden sm:block">
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'layout' ? null : 'layout'))}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink transition hover:border-brand/30"
-              title="Panel width"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-pale/60 px-2.5 text-xs font-medium text-ink transition hover:border-brand/30 hover:bg-white"
+              title="Panel size"
             >
               <Columns2 size={13} className="text-muted" />
               <span className="capitalize">{layoutSize}</span>
@@ -583,7 +536,7 @@ export function ChatPanel({
             </button>
 
             {openMenu === 'layout' && (
-              <div className="absolute right-0 top-10 z-50 w-40 rounded-xl border border-line bg-white p-1.5 shadow-xl">
+              <div className="absolute right-0 top-10 z-50 w-40 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-white p-1.5 shadow-xl">
                 {[
                   ['compact', 'Compact'],
                   ['wide', 'Wide'],
@@ -613,13 +566,14 @@ export function ChatPanel({
             )}
           </div>
 
-          {/* New Chat */}
+          {/* New Conversation */}
           <button
             type="button"
             onClick={onNewChat}
             disabled={aiBusy}
             title="New conversation"
-            className="grid size-8 place-items-center rounded-lg border border-transparent text-muted transition hover:border-line hover:bg-white hover:text-ink disabled:opacity-45"
+            aria-label="New conversation"
+            className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-pale hover:text-ink disabled:opacity-45"
           >
             <SquarePen size={15} />
           </button>
@@ -629,16 +583,17 @@ export function ChatPanel({
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'prefs' ? null : 'prefs'))}
-              title="Agent preferences"
-              className="grid size-8 place-items-center rounded-lg border border-transparent text-muted transition hover:border-line hover:bg-white hover:text-ink"
+              title="Preferences"
+              aria-label="Preferences"
+              className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-pale hover:text-ink"
             >
               <SlidersHorizontal size={15} />
             </button>
 
             {openMenu === 'prefs' && (
-              <div className="absolute right-0 top-10 z-50 w-64 space-y-3 rounded-xl border border-line bg-white p-3.5 shadow-xl">
+              <div className="absolute right-0 top-10 z-50 w-64 max-w-[calc(100vw-2rem)] space-y-3 rounded-xl border border-line bg-white p-3.5 shadow-xl">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-muted">
-                  Agent Preferences
+                  Preferences
                 </div>
                 <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-ink">
                   <span>Always expand thinking</span>
@@ -674,141 +629,173 @@ export function ChatPanel({
               </div>
             )}
           </div>
+
+          {/* Close */}
+          <button
+            type="button"
+            onClick={onClose}
+            className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-pale hover:text-ink"
+            aria-label="Close SYB Agent"
+          >
+            <X size={17} />
+          </button>
         </div>
-      </div>
+      </header>
 
-      {/* Main Content Area: Empty Welcome Canvas OR Conversation Feed */}
-      <div ref={feedRef} className="flex-1 overflow-y-auto bg-pale/35 px-4 py-6 sm:px-6">
-        {!hasMessages ? (
-          <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center py-4">
-            <h2
-              className={`text-center font-display font-bold tracking-tight text-ink ${
-                layoutSize === 'compact' ? 'text-xl' : 'text-2xl sm:text-[28px]'
-              }`}
-            >
-              What are we working on today?
-            </h2>
-
-            {/* 2x2 Responsive Grid (ZERO horizontal scrollbars, sends immediately on click!) */}
-            <div className="mt-6 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {suggestionCards.map((card) => {
-                const Icon = card.icon;
-                return (
-                  <button
-                    key={card.label}
-                    type="button"
-                    disabled={aiBusy}
-                    onClick={() => sendChat(card.prompt)}
-                    className="group flex items-center gap-3 rounded-xl border border-line bg-white px-4 py-3.5 text-left shadow-2xs transition hover:border-brand/35 hover:bg-mint/35 disabled:opacity-50"
-                  >
-                    <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-pale text-brand-2 transition group-hover:bg-white">
-                      <Icon size={16} />
-                    </div>
-                    <span className="text-xs font-medium leading-snug text-ink sm:text-[13px]">
-                      {card.label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <p className="mt-5 text-center text-xs text-muted">
-              Ask about <b className="font-semibold text-ink">pending fees</b>,{' '}
-              <b className="font-semibold text-ink">follow-ups</b>,{' '}
-              <b className="font-semibold text-ink">demos</b>, or{' '}
-              <b className="font-semibold text-ink">today's & week's schedule</b> — the agent does the rest.
-            </p>
-          </div>
-        ) : (
-          <div className="mx-auto w-full max-w-3xl space-y-6">
-            {chat.map((m, idx) =>
-              m.role === 'user' ? (
-                <div key={idx} className="flex justify-end">
-                  <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-brand px-4 py-2.5 text-[13px] leading-relaxed text-white shadow-xs">
-                    {m.content}
-                  </div>
-                </div>
-              ) : (
-                <AssistantMessage
-                  key={idx}
-                  message={m}
-                  isLastAssistant={idx === lastAssistantIdx}
-                  onRegenerate={onRegenerate}
-                  aiBusy={aiBusy}
-                  alwaysExpandThinking={alwaysExpandThinking}
-                />
-              )
-            )}
-
-            {pendingAction && (
-              <div
-                className={`rounded-2xl border p-4 ${
-                  isDestructive
-                    ? 'border-danger/30 bg-danger/5'
-                    : 'border-gold/30 bg-[#fbf7ec]'
+      {/* Main Content Area: Welcome Canvas or Conversation Feed */}
+      <div className="relative flex-1 overflow-hidden bg-pale/40">
+        <div
+          ref={feedRef}
+          onScroll={handleFeedScroll}
+          className="h-full overflow-y-auto overscroll-contain px-3.5 py-5 sm:px-5 sm:py-6"
+        >
+          {!hasMessages ? (
+            <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center py-2">
+              <div className="mb-3 grid size-11 place-items-center rounded-2xl bg-mint text-brand">
+                <Sparkles size={20} />
+              </div>
+              <h2
+                className={`text-center font-display font-bold tracking-tight text-ink ${
+                  isCompact ? 'text-lg' : 'text-xl sm:text-2xl'
                 }`}
               >
-                <div className="flex items-center gap-2">
-                  {isDestructive ? (
-                    <AlertTriangle size={15} className="text-danger" />
-                  ) : (
-                    <Sparkles size={15} className="text-gold" />
-                  )}
-                  <b
-                    className={`font-display text-xs font-bold uppercase tracking-wide ${
-                      isDestructive ? 'text-danger' : 'text-[#755d34]'
-                    }`}
-                  >
-                    Confirm Update
-                  </b>
-                </div>
-                <ul className="mt-2.5 list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink">
-                  {actionSummaries.map((line, i) => (
-                    <li key={i}>{line}</li>
-                  ))}
-                </ul>
-                <div className="mt-3 flex flex-wrap justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPendingAction(null)}
-                    className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-pale"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onConfirmAction}
-                    className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white transition ${
-                      isDestructive
-                        ? 'bg-danger hover:bg-danger/90'
-                        : 'bg-brand hover:bg-brand-2'
-                    }`}
-                  >
-                    Confirm & Apply
-                  </button>
-                </div>
-              </div>
-            )}
+                What are we working on today?
+              </h2>
+              <p className="mt-1.5 max-w-md text-center text-xs leading-relaxed text-muted">
+                Ask about <b className="font-semibold text-ink">pending fees</b>,{' '}
+                <b className="font-semibold text-ink">follow-ups</b>,{' '}
+                <b className="font-semibold text-ink">demos</b>, or{' '}
+                <b className="font-semibold text-ink">today&apos;s &amp; week&apos;s schedule</b>.
+              </p>
 
-            {lastAppliedUndo && !pendingAction && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-brand/20 bg-mint/60 px-3.5 py-2.5 text-xs text-brand">
-                <span className="font-medium">Changes saved.</span>
-                <button
-                  type="button"
-                  onClick={onUndoLastAction}
-                  className="inline-flex items-center gap-1 rounded-lg border border-brand/25 bg-white px-2.5 py-1 text-[11px] font-semibold text-brand transition hover:bg-pale"
-                >
-                  <Undo2 size={12} /> Undo
-                </button>
+              <div
+                className={`mt-5 grid w-full gap-2.5 ${
+                  isCompact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+                }`}
+              >
+                {suggestionCards.map((card) => {
+                  const Icon = card.icon;
+                  return (
+                    <button
+                      key={card.label}
+                      type="button"
+                      disabled={aiBusy}
+                      onClick={() => sendChat(card.prompt)}
+                      className="group flex items-center gap-3 rounded-xl border border-line bg-white px-3.5 py-3 text-left shadow-2xs transition hover:border-brand/35 hover:bg-mint/35 disabled:opacity-50"
+                    >
+                      <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-pale text-brand-2 transition group-hover:bg-white">
+                        <Icon size={16} />
+                      </div>
+                      <span className="text-xs font-medium leading-snug text-ink sm:text-[13px]">
+                        {card.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="mx-auto w-full max-w-3xl space-y-5">
+              {chat.map((m, idx) =>
+                m.role === 'user' ? (
+                  <div key={idx} className="flex justify-end">
+                    <div className="max-w-[88%] break-words whitespace-pre-wrap rounded-2xl rounded-br-sm bg-brand px-3.5 py-2.5 text-[13px] leading-relaxed text-white shadow-xs">
+                      {m.content}
+                    </div>
+                  </div>
+                ) : (
+                  <AssistantMessage
+                    key={idx}
+                    message={m}
+                    isLastAssistant={idx === lastAssistantIdx}
+                    onRegenerate={onRegenerate}
+                    aiBusy={aiBusy}
+                    alwaysExpandThinking={alwaysExpandThinking}
+                    isCompact={isCompact}
+                  />
+                )
+              )}
+
+              {pendingAction && (
+                <div
+                  className={`rounded-2xl border p-4 ${
+                    isDestructive
+                      ? 'border-danger/30 bg-danger/5'
+                      : 'border-gold/30 bg-gold/10'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    {isDestructive ? (
+                      <AlertTriangle size={15} className="text-danger" />
+                    ) : (
+                      <Sparkles size={15} className="text-gold" />
+                    )}
+                    <b
+                      className={`font-display text-xs font-bold uppercase tracking-wide ${
+                        isDestructive ? 'text-danger' : 'text-gold'
+                      }`}
+                    >
+                      Confirm Update
+                    </b>
+                  </div>
+                  <ul className="mt-2.5 list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink">
+                    {actionSummaries.map((line, i) => (
+                      <li key={i}>{line}</li>
+                    ))}
+                  </ul>
+                  <div className="mt-3 flex flex-wrap justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPendingAction(null)}
+                      className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-pale"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onConfirmAction}
+                      className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white transition ${
+                        isDestructive
+                          ? 'bg-danger hover:bg-danger/90'
+                          : 'bg-brand hover:bg-brand-2'
+                      }`}
+                    >
+                      Confirm &amp; Apply
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {lastAppliedUndo && !pendingAction && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-brand/20 bg-mint/60 px-3.5 py-2.5 text-xs text-brand">
+                  <span className="font-medium">Changes saved.</span>
+                  <button
+                    type="button"
+                    onClick={onUndoLastAction}
+                    className="inline-flex items-center gap-1 rounded-lg border border-brand/25 bg-white px-2.5 py-1 text-[11px] font-semibold text-brand transition hover:bg-pale"
+                  >
+                    <Undo2 size={12} /> Undo
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {hasMessages && !isNearBottom && (
+          <button
+            type="button"
+            onClick={scrollToLatest}
+            className="absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-white px-3 py-1 text-[11px] font-semibold text-ink shadow-md transition hover:border-brand/30 hover:bg-mint/40"
+          >
+            <ArrowDown size={12} className="text-brand" />
+            <span>Jump to latest</span>
+          </button>
         )}
       </div>
 
-      {/* Bottom Composer Card */}
-      <div className="border-t border-line bg-pale/45 px-4 pb-3 pt-2.5 sm:px-6 sm:pb-4">
-        {/* Wrapping Quick Follow-Up Pills when in active chat (Zero horizontal scrollbar!) */}
+      {/* Bottom Composer */}
+      <div className="shrink-0 border-t border-line bg-white px-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5 sm:px-5 sm:pb-4">
         {hasMessages && !aiBusy && (
           <div className="mx-auto mb-2 flex max-w-3xl flex-wrap gap-1.5">
             {followUpPrompts.map((label) => (
@@ -816,7 +803,7 @@ export function ChatPanel({
                 key={label}
                 type="button"
                 onClick={() => sendChat(label)}
-                className="rounded-full border border-line bg-white px-3 py-1 text-[11px] font-medium text-muted transition hover:border-brand/30 hover:bg-mint hover:text-brand"
+                className="rounded-full border border-line bg-pale/70 px-2.5 py-1 text-[11px] font-medium text-muted transition hover:border-brand/30 hover:bg-mint hover:text-brand"
               >
                 {label}
               </button>
@@ -825,45 +812,19 @@ export function ChatPanel({
         )}
 
         <div
-          className="mx-auto w-full max-w-3xl rounded-2xl border border-line bg-white p-3 shadow-sm transition focus-within:border-brand-2/50 focus-within:ring-2 focus-within:ring-mint"
+          className="mx-auto w-full max-w-3xl rounded-2xl border border-line bg-pale/50 p-2.5 transition focus-within:border-brand-2/50 focus-within:bg-white focus-within:ring-2 focus-within:ring-mint"
           onClick={(e) => e.stopPropagation()}
         >
-          {/* Attached Focus Tabs */}
-          {focusTables.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-1.5">
-              {focusTables.map((key) => {
-                const meta = CONTEXT_TABS.find((t) => t.key === key);
-                if (!meta) return null;
-                return (
-                  <span
-                    key={key}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-brand/20 bg-mint/70 px-2.5 py-0.5 text-[11px] font-semibold text-brand"
-                  >
-                    <span>{meta.label}</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleFocusTable(key)}
-                      className="text-brand/70 hover:text-brand"
-                      aria-label={`Remove ${meta.label}`}
-                    >
-                      <X size={11} />
-                    </button>
-                  </span>
-                );
-              })}
-            </div>
-          )}
-
           <textarea
             ref={inputRef}
-            rows={2}
-            className="max-h-36 min-h-[44px] w-full resize-none border-0 bg-transparent px-1 py-0.5 text-[13px] leading-relaxed text-ink outline-0 placeholder:text-muted"
+            rows={1}
+            className="max-h-32 min-h-[38px] w-full resize-none border-0 bg-transparent px-1.5 py-1 text-[13px] leading-relaxed text-ink outline-0 placeholder:text-muted"
             placeholder="Ask about fees, follow-ups, demos, schedule, or type a task…"
             value={chatText}
             onChange={(e) => {
               setChatText(e.target.value);
               e.target.style.height = 'auto';
-              e.target.style.height = `${Math.min(e.target.scrollHeight, 144)}px`;
+              e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
@@ -873,97 +834,43 @@ export function ChatPanel({
             }}
           />
 
-          {/* Composer Bottom Action Bar (Wraps cleanly on narrow phones) */}
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {/* + Focus section */}
-              <div className="relative">
+          <div className="mt-1.5 flex items-center justify-between gap-2 pt-1">
+            {/* Quick / Detailed Segmented Toggle */}
+            <div
+              className="inline-flex items-center rounded-full border border-line bg-white p-0.5"
+              role="group"
+              aria-label="Response depth"
+            >
+              {[
+                ['quick', 'Quick'],
+                ['deep', 'Detailed'],
+              ].map(([val, label]) => (
                 <button
+                  key={val}
                   type="button"
-                  onClick={() => setOpenMenu((m) => (m === 'tabs' ? null : 'tabs'))}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-pale px-3 text-xs font-medium text-ink transition hover:border-brand/30 hover:bg-mint/50"
+                  onClick={() => setAiMode(val)}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                    aiMode === val
+                      ? 'bg-mint text-brand shadow-2xs'
+                      : 'text-muted hover:text-ink'
+                  }`}
                 >
-                  <Plus size={13} />
-                  <span>Focus section</span>
+                  {label}
                 </button>
-
-                {openMenu === 'tabs' && (
-                  <div className="absolute bottom-10 left-0 z-50 w-56 rounded-xl border border-line bg-white p-2 shadow-xl">
-                    <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-muted">
-                      Focus on section
-                    </div>
-                    <div className="mt-1 space-y-0.5">
-                      {CONTEXT_TABS.map((t) => {
-                        const Icon = t.icon;
-                        const active = focusTables.includes(t.key);
-                        return (
-                          <button
-                            key={t.key}
-                            type="button"
-                            onClick={() => toggleFocusTable(t.key)}
-                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition ${
-                              active ? 'bg-mint font-semibold text-brand' : 'hover:bg-pale'
-                            }`}
-                          >
-                            <span className="inline-flex items-center gap-2">
-                              <Icon size={13} />
-                              {t.label}
-                            </span>
-                            {active && <Check size={13} />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Mode Selector */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setOpenMenu((m) => (m === 'mode' ? null : 'mode'))}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-white px-3 text-xs font-medium text-ink transition hover:border-brand/30"
-                >
-                  <span>{aiMode === 'deep' ? 'Detailed Mode' : 'Quick'}</span>
-                  <ChevronDown size={12} className="text-muted" />
-                </button>
-
-                {openMenu === 'mode' && (
-                  <div className="absolute bottom-10 left-0 z-50 w-56 rounded-xl border border-line bg-white p-1.5 shadow-xl">
-                    {[
-                      ['quick', 'Quick', 'Fast answers & single updates'],
-                      ['deep', 'Detailed Mode', 'Thorough checks & multi-step updates'],
-                    ].map(([val, title, desc]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() => {
-                          setAiMode(val);
-                          setOpenMenu(null);
-                        }}
-                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                          aiMode === val ? 'bg-mint font-semibold text-brand' : 'hover:bg-pale'
-                        }`}
-                      >
-                        <div>
-                          <div className="font-semibold">{title}</div>
-                          <div className="text-[10px] text-muted">{desc}</div>
-                        </div>
-                        {aiMode === val && <Check size={13} className="shrink-0 text-brand" />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+              ))}
             </div>
 
             <div className="flex items-center gap-2">
+              {!isCompact && (
+                <span className="hidden text-[11px] text-muted sm:inline">
+                  Enter to send
+                </span>
+              )}
               {aiBusy ? (
                 <button
                   type="button"
                   onClick={onStop}
-                  className="grid size-8 shrink-0 place-items-center rounded-full border-0 bg-danger text-white transition hover:bg-danger/90"
+                  className="grid size-9 shrink-0 place-items-center rounded-full bg-danger text-white shadow-xs transition hover:bg-danger/90"
                   title="Stop generating"
                   aria-label="Stop generating"
                 >
@@ -975,7 +882,7 @@ export function ChatPanel({
                   type="button"
                   onClick={() => sendChat()}
                   disabled={!chatText.trim()}
-                  className="grid size-8 shrink-0 place-items-center rounded-full border-0 bg-brand text-white transition hover:bg-brand-2 disabled:opacity-35"
+                  className="grid size-9 shrink-0 place-items-center rounded-full bg-brand text-white shadow-xs transition hover:bg-brand-2 disabled:opacity-35"
                   aria-label="Send message"
                 >
                   <ArrowUp size={16} />
