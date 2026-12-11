@@ -280,10 +280,7 @@ export function markdownToPlainText(md) {
     .join('\n\n');
 }
 
-export async function copyRichResponse(md) {
-  const html = markdownToHtml(md);
-  const plain = markdownToPlainText(md);
-
+export async function copyFormattedContent({ html, plain }) {
   if (typeof navigator !== 'undefined' && navigator.clipboard && typeof window !== 'undefined' && window.ClipboardItem) {
     try {
       await navigator.clipboard.write([
@@ -325,4 +322,11 @@ export async function copyRichResponse(md) {
     return true;
   }
   return false;
+}
+
+export async function copyRichResponse(md) {
+  return copyFormattedContent({
+    html: markdownToHtml(md),
+    plain: markdownToPlainText(md),
+  });
 }

@@ -501,7 +501,7 @@ export function RecordsPage({
     if (table === 'zoom') {
       return [
         row.type || '—',
-        row.id || '—',
+        <CopyChip key="email" value={row.id} />,
         row.meeting || '—',
         <Badge key="st" status={row.status}>
           {row.status || '—'}

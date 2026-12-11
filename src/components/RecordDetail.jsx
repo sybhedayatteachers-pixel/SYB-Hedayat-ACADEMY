@@ -17,6 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { TABLES, buildPaymentShareText, fmtFee, normalize, prettyDate, todayISO } from '../lib/constants.js';
+import { buildDemoShareContent } from '../lib/demoShare.js';
+import { copyFormattedContent } from '../lib/richCopy.js';
 import {
   checkTeacherAvailability,
   getStudentMissingEnrollmentFields,
@@ -48,6 +50,7 @@ export function RecordDetail({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedPayment, setCopiedPayment] = useState(false);
   const [copiedEmail, setCopiedEmail] = useState(false);
+  const [copiedDemoInfo, setCopiedDemoInfo] = useState(false);
 
   const studentSummary = useMemo(
     () => (table === 'students' ? getStudentSummary(row, data) : null),
@@ -181,6 +184,23 @@ export function RecordDetail({
               >
                 {copiedPayment ? <Check size={13} /> : <Copy size={13} />}
                 {copiedPayment ? 'Copied Payment Info' : 'Copy Payment Info'}
+              </Button>
+            )}
+            {table === 'demos' && (
+              <Button
+                size="sm"
+                variant="secondary"
+                title="Copy complete demo details formatted for WhatsApp or any app"
+                onClick={async () => {
+                  const ok = await copyFormattedContent(buildDemoShareContent(row));
+                  if (ok) {
+                    setCopiedDemoInfo(true);
+                    setTimeout(() => setCopiedDemoInfo(false), 1800);
+                  }
+                }}
+              >
+                {copiedDemoInfo ? <Check size={13} /> : <Copy size={13} />}
+                {copiedDemoInfo ? 'Copied Demo Info' : 'Copy Demo Info'}
               </Button>
             )}
             {table === 'students' && onOpenStudentCalendar && (
@@ -503,7 +523,8 @@ export function RecordDetail({
                     <TimeTag t={row[key]} />
                   ) : key === 'fee' ? (
                     fmtFee(row[key])
-                  ) : ['contact', 'whatsapp', 'email', 'zoom', 'webAccount'].includes(key) ? (
+                  ) : ['contact', 'whatsapp', 'email', 'zoom', 'webAccount'].includes(key) ||
+                    (table === 'zoom' && ['id', 'meeting'].includes(key)) ? (
                     <CopyChip value={row[key]} />
                   ) : key === 'paymentProof' && /^https?:\/\//i.test(String(row[key])) ? (
                     <a

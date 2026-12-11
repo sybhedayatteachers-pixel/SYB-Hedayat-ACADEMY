@@ -9,6 +9,7 @@ import {
   CheckSquare,
   ChevronRight,
   Clock3,
+  Copy,
   ExternalLink,
   Kanban,
   LayoutList,
@@ -29,8 +30,9 @@ import {
 } from '../lib/constants.js';
 import { sortItems } from '../lib/sorting.js';
 import { getAutoOperationalTasks, getDayActivity } from '../lib/syncEngine.js';
+import { buildDailyTaskReport } from '../lib/dailyReport.js';
 import { usePermissions } from '../lib/permissions.js';
-import { Badge, Button, Card, EmptyState, PageHeader, SortControl, StatCard, TimeTag } from './ui.jsx';
+import { Badge, Button, Card, EmptyState, ModalShell, PageHeader, SortControl, StatCard, TimeTag } from './ui.jsx';
 
 const TASK_SORTS = [
   {
@@ -139,6 +141,12 @@ export function TasksPage({
   const [newStep, setNewStep] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  // Shareable daily report
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportDate, setReportDate] = useState(today);
+  const [reportPlatform, setReportPlatform] = useState('discord');
+  const [reportCopied, setReportCopied] = useState(false);
+
   const tasks = data.tasks || [];
   const autoAlerts = useMemo(() => getAutoOperationalTasks(data, today), [data, today]);
   const todayEventsCount = useMemo(() => getDayActivity(today, data).total, [data, today]);
@@ -200,6 +208,21 @@ export function TasksPage({
     () => (selected?.id ? tasks.find((t) => t.id === selected.id) || null : null),
     [selected, tasks]
   );
+
+  const reportText = useMemo(
+    () => buildDailyTaskReport(tasks, { date: reportDate, platform: reportPlatform }),
+    [tasks, reportDate, reportPlatform]
+  );
+
+  const copyReport = async () => {
+    try {
+      await navigator.clipboard.writeText(reportText);
+      setReportCopied(true);
+      setTimeout(() => setReportCopied(false), 1600);
+    } catch {
+      // Clipboard may be blocked by the browser; the text stays selectable below.
+    }
+  };
 
   React.useEffect(() => {
     setConfirmDelete(false);
@@ -504,6 +527,9 @@ export function TasksPage({
                 <CalendarPlus size={13} /> Events ({todayEventsCount})
               </button>
             </div>
+            <Button variant="soft" onClick={() => setReportOpen(true)}>
+              <Copy size={14} /> Daily Report
+            </Button>
             <Button
               variant="soft"
               onClick={() =>
@@ -1032,6 +1058,68 @@ export function TasksPage({
             {detailBody}
           </div>
         </div>
+      )}
+
+      {/* Shareable Daily Report */}
+      {reportOpen && (
+        <ModalShell
+          eyebrow="DAILY WORK · SHAREABLE SUMMARY"
+          title="Daily Task Report"
+          sub="A ready-to-paste summary of the tasks completed on the selected day."
+          onClose={() => setReportOpen(false)}
+          maxWidth="max-w-[620px]"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setReportOpen(false)}>
+                Close
+              </Button>
+              <Button variant="primary" onClick={copyReport}>
+                {reportCopied ? <Check size={14} /> : <Copy size={14} />}
+                {reportCopied ? 'Copied' : 'Copy Report'}
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex h-9 items-center gap-2 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-muted">
+                Day
+                <input
+                  type="date"
+                  value={reportDate}
+                  onChange={(e) => setReportDate(e.target.value || today)}
+                  className="border-0 bg-transparent text-xs font-semibold text-ink outline-0"
+                />
+              </label>
+              <div className="inline-flex rounded-lg border border-line bg-pale p-0.5">
+                {[
+                  ['discord', 'Discord'],
+                  ['whatsapp', 'WhatsApp'],
+                ].map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setReportPlatform(key)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                      reportPlatform === key ? 'bg-white text-brand shadow-xs' : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <pre className="max-h-[46vh] overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-line bg-pale/50 p-3.5 font-sans text-xs leading-relaxed text-ink">
+              {reportText}
+            </pre>
+
+            <p className="text-[11px] text-muted">
+              Tip: pick Discord or WhatsApp to match the bold style of that app, then paste the copied report
+              directly into the chat.
+            </p>
+          </div>
+        </ModalShell>
       )}
     </div>
   );
