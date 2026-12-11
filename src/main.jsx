@@ -1043,9 +1043,7 @@ function App() {
         }`}
       >
         <div className="mb-5 flex items-center gap-3 px-2">
-          <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-brand font-display text-lg font-extrabold text-white">
-            S
-          </div>
+          <img src="/Hedayat-favicon.png" alt="SYB Hedayat" className="size-9 shrink-0 rounded-xl object-contain" />
           <div className="min-w-0">
             <strong className="block truncate font-display text-sm font-bold text-ink">
               SYB Hedayat

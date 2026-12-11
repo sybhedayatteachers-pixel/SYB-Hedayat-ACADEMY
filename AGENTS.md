@@ -54,26 +54,27 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 
 ### 3.3 Teacher Schedule & Conflict Prevention
 
-- **Strict No-Overlap Booking**: If a teacher has any regular class (weekly or dated) or demo booked at an overlapping time, block assigning any new demo or regular class to that teacher at that time.
-- **Multi-Day Enrollment Check**: When enrolling, editing, or reassigning a student (across Students, Weekly Schedule, Enrollment Intake, or SYB Agent), if the teacher's regular classes or upcoming demos conflict on **any** of the student's class days and times, block the assignment and show the exact conflicting day, time, and student or demo.
-- **Single Demo-Only Spare-Slot Exception**: The only exception — strictly for **demos** (never for regular classes or recurring enrollments) — is when the conflicting regular student is not taking class on that specific date (did not attend or informed absence). Only **after** that student's attendance for that date is marked **`Absent`** or **`Excused`** (or that single dated class is cancelled) may a demo be assigned to that teacher at that time for that date.
-- **1-Hour Teacher Buffer Window**: Although classes and demos are typically 30 minutes, every teacher booking (regular class, demo, or coverup class) reserves a **minimum 1-hour (60-minute) scheduling window** from start time (`max(actualDuration, 60)` minutes) for error and time management. No overlapping booking may be scheduled within that 1-hour window.
-- **Coverup / Makeup Classes**: When a student misses a regular class (`Absent` or `Excused`), a **Coverup Class** may be scheduled for that student on another date and time **only if** the teacher has no conflicting demo, regular class (weekly or dated), or coverup class within the 1-hour scheduling window on that date and time. Coverup classes cannot use the Demo-only spare-slot override, and once scheduled they also block new demos or classes for that teacher within their 1-hour window.
-- **Related Students & Shared-Class Exception**: Students and demos may record a family relationship (`relatedTo`, `relationType`). If related students study **separately**, keep the relation recorded and assign different teachers or separate non-overlapping 1-hour windows. Multiple related students may share the same teacher at the **exact same start time** (demo or regular class) **only** when `relatedTo`, `relationType`, `studyTogether`, `relationNotes` (or `notes`), and explicit admin confirmation (`sharedConfirmed`) are all provided; unrelated overlaps remain blocked.
-- **Issues Tab**: Maintain a dedicated **`Issues`** navigation tab listing all existing/historical teacher timing conflicts across regular classes and demos (excluding demo-vs-regular overlaps properly freed via `Absent`/`Excused` attendance), with direct edit and attendance-marking resolution actions.
+> **Detailed Spec**: Read [academy-operations.md](docs/rules/academy-operations.md) before editing scheduling, payouts, payment, or sync logic.
+
+- **Strict No-Overlap + 1-Hour Buffer**: Every booking (regular class, demo, coverup) reserves `max(actualDuration, 60)` minutes from start time. Block any overlapping booking for the same teacher across all days of a student's weekly schedule.
+- **Single Demo-Only Spare-Slot Exception**: Strictly for demos (never regular enrollments or coverup classes), if a regular student is absent on that date, mark them `Absent` or `Excused` first before assigning the demo.
+- **Coverup Classes**: Missed regular classes (`Absent`/`Excused`) may be covered on another date/time only in a completely free 1-hour teacher window.
+- **Related Students & Shared-Class Exception**: Record `relatedTo`/`relationType`. Separate-study siblings require different teachers or 1-hour apart slots; sharing the same teacher at the exact same start time requires `studyTogether`, `relationNotes` (or `notes`), and explicit admin confirmation (`sharedConfirmed`).
+- **Issues Tab**: Dedicated **`Issues`** tab lists existing overlaps (excluding `Absent`/`Excused`-freed demo slots) with direct Edit and attendance actions.
 
 ### 3.4 Teacher Payouts, Conducted Classes & Punctuality
 
-- **Payable Classes = Conducted Regular & Coverup Classes Only**: Teacher pay is calculated strictly from regular classes (including coverup classes) that were **actually conducted** (`!cancelled`, `type !== 'Demo'`, `studentMark === 'Present'`, `teacherMark === 'Present'`, and `conducted !== false`). Teacher attendance alone (e.g., teacher `Present` while student is `Absent`/`Excused`) is **not** payable.
-- **Demos Tracked as Unpaid**: Demos taken by a teacher (`Done`, `Successful`, `Unsuccessful`, `Not joining`) are tracked and shown alongside classes for visibility, but demos are **unpaid** and excluded from payable class totals.
-- **Teacher Attendance = Punctuality & Progress Record**: Track teacher attendance (`Present`, `Absent`, `Excused`) on classes strictly for punctuality rate and progress records, never as the sole basis for payment.
-- **Dedicated Teacher Payouts Page**: Maintain a **`Teacher Payouts`** navigation page showing each teacher's conducted payable classes (regular & coverup), non-conducted classes, unpaid demos taken, punctuality rate, per-class breakdown, month/all-time filtering, and spreadsheet export.
+- **Conducted Regular & Coverup Classes Only**: Pay counts only conducted non-demo classes (`!cancelled`, `studentMark === 'Present'`, `teacherMark === 'Present'`, `conducted !== false`). Teacher attendance alone is not payable; demos are tracked as unpaid; teacher attendance tracks punctuality & progress only.
+- **Dedicated `Teacher Payouts` Page**: Shows payable conducted classes, non-conducted classes, unpaid demos, punctuality %, breakdown, month/all-time filter, and `.xlsx` export.
 
 ### 3.5 Demo Status, Enrollment Data & Pending Tasks
 
-- **Demo Status Maintenance**: Maintain every demo's status (`Scheduled` -> `Done`, `Successful`, `Unsuccessful`, `Not joining`, `No show`, or `Cancelled`). Past demos still `Scheduled` automatically create a pending follow-up task.
-- **Optional Pre-Capture on Demos**: Fee (`fee`), amount paid (`paymentAmount`), classes per week (`plan`), and preferred days (`days`) may be captured on a demo early and carry over on enrollment.
-- **Mandatory Enrollment Data & Auto-Tasks**: Every enrolled student must have confirmed payment (`Paid`/`Free`), monthly fee (`fee`), amount paid (`paymentAmount`), classes per week (`plan`), and specific class days (`days`). Unconfirmed/partial payment or missing enrollment details automatically create open tasks in **Tasks** and auto-complete once filled.
+- Maintain every demo's status (past `Scheduled` demos auto-create follow-up tasks). Fee, `paymentAmount`, `plan`, and `days` are optional on demos and mandatory (with `Paid`/`Free` confirmation) on enrolled students — missing/unconfirmed items auto-create and auto-complete tasks in **Tasks**.
+
+### 3.6 Payment Details, Fee Plans & Quick Share
+
+- **Standard Fee Plans**: `2 days a week = 3,000 PKR/month`, `3 days a week = 4,000 PKR/month`, `4 days a week = 5,000 PKR/month`, `5 days a week = 6,000 PKR/month` (auto-suggested on plan/day selection).
+- **Dedicated `Payment Details` Page**: Displays HBL QR code (`/hbl-qr.png`), Bank (`HBL`), Account Title (`Shaheryaar`), Account Number (`53117000249203`), IBAN (`PK53HABB0053117000249203`), Branch (`IBB LAKE CITY BR, LHR`), and a **Quick Share** plain-text copy-paste generator (no links) for sending fee plans and/or bank details to students.
 
 ---
 
@@ -88,7 +89,7 @@ _(Add user-defined role, access control, and permission requirements here.)_
 
 ## 5. Database & Data Integrity Rules
 
-_(No custom schema, naming, validation, or data-flow rules added yet. Add entries here as the user defines them.)_
+- **Pure & Transparent Cross-System Synchronization**: Any create, update, attendance mark, or delete in one section (`Students`, `Demos`, `Enrollment Intake`, `Schedule`, `Attendance`, `Teachers`, `Leads`, `Zoom Accounts`, `Tasks`, `Events`) must synchronously propagate to all linked sections, derived views, and auto-tasks in one atomic update so the entire desk stays 100% consistent.
 
 ---
 
@@ -133,3 +134,4 @@ _(No custom schema, naming, validation, or data-flow rules added yet. Add entrie
 - **2026-12-11**: Added Teacher Payouts, Conducted Classes & Punctuality rules in Section 3.4 (conducted regular/coverup classes only for pay, unpaid demos, teacher attendance for punctuality tracking, and `Teacher Payouts` page) and synced all AI rule files.
 - **2026-12-11**: Added Related Students & Shared-Class Exception rules in Section 3.3 (siblings/relatives studying together with explicit confirmation & notes vs separate teachers/times when studying separately) and synced all AI rule files.
 - **2026-12-11**: Added Demo Status, Enrollment Data & Pending Tasks rules in Section 3.5 and synced all AI rule files.
+- **2026-12-11**: Split detailed operations rules into `docs/rules/academy-operations.md` (keeping `AGENTS.md` under 15 KB), added Cross-System Sync rule (Section 5) and Payment Details, Fee Plans & Quick Share rule (Section 3.6), and synced all AI rule files.
