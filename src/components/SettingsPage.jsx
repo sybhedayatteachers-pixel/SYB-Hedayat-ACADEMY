@@ -130,7 +130,7 @@ export function SettingsPage({
       />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* Academy AI Cloudflare Pages Card */}
+        {/* Academy AI Cloudflare Edge Card */}
         <Card className="p-5">
           <div className="flex items-start gap-3">
             <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-mint text-brand">
@@ -139,7 +139,7 @@ export function SettingsPage({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-bold text-ink">
-                  Academy AI · Cloudflare Pages Proxy
+                  Academy AI · Cloudflare Edge Proxy
                 </h2>
                 <Badge status={aiHealth.configured ? 'Active' : 'Pending'}>
                   {aiHealth.loading
@@ -150,13 +150,13 @@ export function SettingsPage({
                 </Badge>
               </div>
               <p className="mt-1 text-xs text-muted">
-                Requests route through `/api/ai` (`functions/api/ai.js`) so your ZenMux key stays secret on Cloudflare Pages and streams without browser CORS errors.
+                Requests route through `/api/ai` (`worker/index.js` + `functions/api/ai.js`) so your ZenMux key stays secret on Cloudflare Workers and streams without browser CORS errors.
               </p>
             </div>
           </div>
 
           <div className="mt-4 rounded-xl border border-line bg-pale p-3.5 text-xs">
-            <b className="block font-semibold text-ink">Cloudflare Pages → Settings → Variables and Secrets:</b>
+            <b className="block font-semibold text-ink">Cloudflare Workers → Settings → Variables and Secrets:</b>
             <ul className="mt-2 space-y-1 text-[11px] text-ink/85">
               <li>
                 <code className="rounded bg-white px-1.5 py-0.5 font-mono text-brand">ZENMUX_API_KEY</code>{' '}

@@ -1,0 +1,26 @@
+{
+  "name": "syb-hedayat-academy",
+  "main": "./worker/index.js",
+  "compatibility_date": "2026-12-11",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "vars": {
+    "ZENMUX_BASE_URL": "https://zenmux.ai/api/v1",
+    "ZENMUX_MODELS": "inclusionai/lingsante-3.1-air-vl,z-ai/glm-4.7-flash-free,z-ai/glm-4.6v-flash-free,sapiens-ai/agnes-2.5-flash"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+}
