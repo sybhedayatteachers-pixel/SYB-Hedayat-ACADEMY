@@ -6,6 +6,8 @@ import {
   Bell,
   BookOpen,
   CalendarDays,
+  CalendarRange,
+  CheckSquare,
   ChevronRight,
   GraduationCap,
   LayoutDashboard,
@@ -34,6 +36,8 @@ import {
   todayISO,
 } from './lib/constants.js';
 import {
+  addTaskChecklistItem,
+  approveReviewSlot,
   auditAndRepairDatabase,
   convertLeadToDemo,
   createSessionsForDate,
@@ -44,6 +48,9 @@ import {
   hydrateAndRepairData,
   markAllPresentForDate,
   markSessionAttendance,
+  toggleSessionReviewed,
+  toggleTaskChecklistItem,
+  toggleTaskStatus,
   upsertRecord,
 } from './lib/syncEngine.js';
 import {
@@ -54,6 +61,8 @@ import {
 } from './lib/aiEngine.js';
 import { ChatPanel } from './components/ChatPanel.jsx';
 import { OverviewPage } from './components/OverviewPage.jsx';
+import { TasksPage } from './components/TasksPage.jsx';
+import { EventsPage } from './components/EventsPage.jsx';
 import { SchedulePage } from './components/SchedulePage.jsx';
 import { AttendancePage } from './components/AttendancePage.jsx';
 import { RecordsPage } from './components/RecordsPage.jsx';
@@ -64,7 +73,7 @@ import { Toast } from './components/ui.jsx';
 function readStore() {
   try {
     const x = JSON.parse(localStorage.getItem('syb_academy_v1'));
-    if (x?.data && (x.data.version || 1) >= DATA_VERSION) {
+    if (x?.data && (x.data.version || 1) >= 3) {
       return { data: hydrateAndRepairData(x.data), mode: x.mode || 'local' };
     }
   } catch {
@@ -152,13 +161,27 @@ function App() {
         .maybeSingle();
 
       const payload = !error ? record?.payload : null;
-      if (payload && (payload.version || 1) >= DATA_VERSION) {
+      if (payload && (payload.version || 1) >= 3) {
+        const needsMigration = (payload.version || 1) < DATA_VERSION;
         const hydrated = hydrateAndRepairData(payload);
         skipNextUploadRef.current = true;
+        if (needsMigration) lastSavedAtRef.current = Date.now();
         setData(hydrated);
         localStorage.setItem('syb_academy_v1', JSON.stringify({ data: hydrated, mode: 'cloud' }));
-        setSync('Cloud synced');
-        setToast('Loaded shared cloud workspace');
+        if (needsMigration) {
+          const { error: migrateError } = await client
+            .from('academy_state')
+            .upsert({ id: 'main', payload: hydrated, updated_at: new Date().toISOString() });
+          setSync(migrateError ? 'Sync issue' : 'Cloud synced');
+          setToast(
+            migrateError
+              ? `Loaded cloud workspace, but migration save failed: ${migrateError.message}`
+              : 'Loaded & updated shared cloud workspace'
+          );
+        } else {
+          setSync('Cloud synced');
+          setToast('Loaded shared cloud workspace');
+        }
       } else {
         let initial = hydrateAndRepairData(seed);
         try {
@@ -237,7 +260,7 @@ function App() {
         (payload) => {
           if (Date.now() - lastSavedAtRef.current < 2000) return;
           const remote = payload?.new?.payload;
-          if (remote && (remote.version || 1) >= DATA_VERSION) {
+          if (remote && (remote.version || 1) >= 3) {
             skipNextUploadRef.current = true;
             setData(hydrateAndRepairData(remote));
             setSync('Cloud synced');
@@ -275,7 +298,7 @@ function App() {
   }, []);
 
   const activeTable = useMemo(() => {
-    if (page === 'Attendance' || page === 'Schedule') return null;
+    if (['Attendance', 'Schedule', 'Tasks', 'Events'].includes(page)) return null;
     return Object.entries(TABLES).find(([, cfg]) => cfg.title === page)?.[0] || null;
   }, [page]);
 
@@ -285,6 +308,8 @@ function App() {
         'Workspace',
         [
           ['Overview', LayoutDashboard],
+          ['Tasks', CheckSquare],
+          ['Events', CalendarRange],
           ['Schedule', CalendarDays],
           ['Attendance', ListChecks],
         ],
@@ -310,8 +335,21 @@ function App() {
     []
   );
 
+  const today = todayISO();
   const pendingCount = useMemo(() => getPendingAttendance(data).length, [data]);
   const overdueCount = useMemo(() => getOverdueSessions(data).length, [data]);
+  const openTasksCount = useMemo(
+    () => (data.tasks || []).filter((t) => t.status !== 'Done').length,
+    [data.tasks]
+  );
+  const overdueTasksCount = useMemo(
+    () => (data.tasks || []).filter((t) => t.status !== 'Done' && t.dueDate && t.dueDate < today).length,
+    [data.tasks, today]
+  );
+  const todayEventsCount = useMemo(
+    () => (data.events || []).filter((e) => e.date === today && e.status !== 'Cancelled').length,
+    [data.events, today]
+  );
   const unassignedDemosCount = useMemo(
     () => (data.demos || []).filter((x) => x.status === 'Scheduled' && !x.teacher).length,
     [data.demos]
@@ -320,7 +358,8 @@ function App() {
     () => (data.students || []).filter((x) => x.status === 'Enrolled' && (!x.teacher || !x.time)).length,
     [data.students]
   );
-  const notifCount = overdueCount + unassignedDemosCount + incompleteStudentsCount;
+  const notifCount =
+    overdueCount + unassignedDemosCount + incompleteStudentsCount + overdueTasksCount;
 
   const dateLabel = useMemo(
     () =>
@@ -348,6 +387,8 @@ function App() {
   useEffect(() => {
     const known = [
       'Overview',
+      'Tasks',
+      'Events',
       'Schedule',
       'Attendance',
       'Leads',
@@ -415,6 +456,47 @@ function App() {
     const res = markSessionAttendance(data, row, field, value);
     setData(res.data);
     setToast(`${row.name || 'Student'} · ${field === 'studentMark' ? 'student' : 'teacher'} marked ${value}`);
+  }
+
+  function handleToggleReviewed(row) {
+    const res = toggleSessionReviewed(data, row);
+    setData(res.data);
+    setToast(`${row.name || 'Student'} · ${res.session?.reviewed ? 'marked Reviewed ✓' : 'review cleared'}`);
+  }
+
+  function handleApproveSlot(slot) {
+    const res = approveReviewSlot(data, slot);
+    if (!res.ok) {
+      setToast(res.error);
+      setModal({ type: 'record', table: 'slots', record: slot });
+      return;
+    }
+    setData(res.data);
+    setToast(`Activated ${slot.weekday} slot for ${slot.studentName}`);
+  }
+
+  function handleQuickAddTask(taskInput) {
+    const res = upsertRecord(data, 'tasks', taskInput);
+    if (!res.ok) {
+      setToast(res.error);
+      return;
+    }
+    setData(res.data);
+    setSelected(res.record);
+    setToast('Task added');
+  }
+
+  function handleToggleTaskStatus(taskId, nextStatus) {
+    setData((prev) => toggleTaskStatus(prev, taskId, nextStatus));
+    setToast(nextStatus ? `Task moved to ${nextStatus}` : 'Task status updated');
+  }
+
+  function handleToggleTaskChecklist(taskId, itemId) {
+    setData((prev) => toggleTaskChecklistItem(prev, taskId, itemId));
+  }
+
+  function handleAddTaskChecklist(taskId, text) {
+    setData((prev) => addTaskChecklistItem(prev, taskId, text));
   }
 
   function handleMarkAllPresent(date, teacherName) {
@@ -501,6 +583,8 @@ function App() {
           'teachermark',
           'zoomaccount',
           'zoomemail',
+          'fee',
+          'payment',
         ]);
         wb.SheetNames.forEach((n) => {
           const raw = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '' });
@@ -564,7 +648,7 @@ function App() {
       }));
       setToast(`Invitation sent to ${result.email}`);
     } catch {
-      setToast('Invite endpoint unavailable. Check Cloudflare Pages secrets.');
+      setToast('Unable to send invitation right now. Please try again later.');
     }
   }
 
@@ -752,14 +836,14 @@ function App() {
     const q = globalQuery.trim().toLowerCase();
     if (!q) return [];
     const out = [];
-    for (const t of ['students', 'demos', 'leads', 'teachers', 'slots']) {
+    for (const t of ['tasks', 'events', 'students', 'demos', 'leads', 'teachers', 'slots']) {
       for (const r of data[t] || []) {
         if (Object.values(r).some((v) => String(v || '').toLowerCase().includes(q))) {
           out.push({ table: t, row: r });
         }
       }
     }
-    return out.slice(0, 10);
+    return out.slice(0, 12);
   }, [globalQuery, data]);
 
   // Auth loading / login screens
@@ -866,6 +950,16 @@ function App() {
                       {label === 'Attendance' && pendingCount > 0 && (
                         <span className="rounded-full bg-[#f8f1e5] px-2 py-0.5 text-[10px] font-bold text-gold">
                           {pendingCount}
+                        </span>
+                      )}
+                      {label === 'Tasks' && openTasksCount > 0 && (
+                        <span className="rounded-full bg-mint px-2 py-0.5 text-[10px] font-bold text-brand">
+                          {openTasksCount}
+                        </span>
+                      )}
+                      {label === 'Events' && todayEventsCount > 0 && (
+                        <span className="rounded-full bg-[#edf2f2] px-2 py-0.5 text-[10px] font-bold text-brand-2">
+                          {todayEventsCount}
                         </span>
                       )}
                     </button>
@@ -1002,6 +1096,14 @@ function App() {
                   <div className="divide-y divide-line">
                     <button
                       type="button"
+                      onClick={() => go('Tasks')}
+                      className="flex w-full items-center justify-between px-2.5 py-2.5 text-left text-xs hover:bg-pale"
+                    >
+                      <span>Overdue tasks</span>
+                      <b className="text-danger">{overdueTasksCount}</b>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => go('Attendance')}
                       className="flex w-full items-center justify-between px-2.5 py-2.5 text-left text-xs hover:bg-pale"
                     >
@@ -1048,7 +1150,7 @@ function App() {
                   value={globalQuery}
                   onChange={(e) => setGlobalQuery(e.target.value)}
                   onKeyDown={(e) => e.key === 'Escape' && setSearchOpen(false)}
-                  placeholder="Search students, demos, leads, teachers, slots…"
+                  placeholder="Search tasks, events, students, demos, leads, teachers…"
                   className="flex-1 border-0 bg-transparent text-sm text-ink outline-0 placeholder:text-muted"
                 />
                 <button
@@ -1082,10 +1184,10 @@ function App() {
                       {TABLES[table].title}
                     </span>
                     <b className="flex-1 truncate text-xs font-semibold text-ink">
-                      {row.name || row.studentName || row.person}
+                      {row.name || row.title || row.studentName || row.person}
                     </b>
                     <small className="text-[11px] text-muted">
-                      {row.id} · {row.course || row.weekday || row.status || ''}
+                      {row.id} · {row.course || row.category || row.weekday || row.status || ''}
                     </small>
                   </button>
                 ))}
@@ -1120,6 +1222,36 @@ function App() {
               setModal={setModal}
               askPrompt={askPrompt}
               onQuickMark={handleMarkAttendance}
+              onToggleTaskStatus={handleToggleTaskStatus}
+            />
+          )}
+
+          {page === 'Tasks' && (
+            <TasksPage
+              data={data}
+              selected={selected}
+              setSelected={setSelected}
+              setModal={setModal}
+              go={go}
+              onQuickAddTask={handleQuickAddTask}
+              onToggleTaskStatus={handleToggleTaskStatus}
+              onToggleChecklist={handleToggleTaskChecklist}
+              onAddChecklist={handleAddTaskChecklist}
+              onDeleteTask={(row) => handleDeleteRecord('tasks', row)}
+              askPrompt={askPrompt}
+            />
+          )}
+
+          {page === 'Events' && (
+            <EventsPage
+              data={data}
+              selected={selected}
+              setSelected={setSelected}
+              setModal={setModal}
+              go={go}
+              onSaveEvent={(ev) => saveRecord('events', ev)}
+              onDeleteEvent={(row) => handleDeleteRecord('events', row)}
+              askPrompt={askPrompt}
             />
           )}
 
@@ -1131,6 +1263,7 @@ function App() {
               setModal={setModal}
               onQuickMark={handleMarkAttendance}
               onCreateSessionFromTemplate={handleCreateSingleSession}
+              onApproveSlot={handleApproveSlot}
               onDeleteSlot={(slot) => handleDeleteRecord('slots', slot)}
               exportTable={(t) => exportRows(t, data[t])}
               fileRef={fileRef}
@@ -1142,6 +1275,7 @@ function App() {
             <AttendancePage
               data={data}
               onMark={handleMarkAttendance}
+              onToggleReviewed={handleToggleReviewed}
               onMarkAllPresent={handleMarkAllPresent}
               onCreateDay={handleCreateDaySessions}
               setModal={setModal}
@@ -1185,6 +1319,10 @@ function App() {
                 const audit = auditAndRepairDatabase(data);
                 setData(audit.repairedData);
                 setToast(`Synced database & repaired ${audit.autoFixableCount} issue(s)`);
+              }}
+              onReloadSeed={() => {
+                setData(hydrateAndRepairData(seed));
+                setToast('Reloaded latest v4 Google Sheet snapshot');
               }}
               onForceCloudSync={async () => {
                 if (!backend || !authState.user) return;

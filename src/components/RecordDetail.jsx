@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  CalendarDays,
+  CalendarPlus,
   Check,
+  CheckSquare,
+  ExternalLink,
   GraduationCap,
   Plus,
   Sparkles,
@@ -10,8 +12,8 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { TABLES, prettyDate, todayISO } from '../lib/constants.js';
-import { getStudentSummary, getTeacherSummary } from '../lib/syncEngine.js';
+import { TABLES, fmtFee, normalize, prettyDate, todayISO } from '../lib/constants.js';
+import { checkTeacherAvailability, getStudentSummary, getTeacherSummary } from '../lib/syncEngine.js';
 import { Badge, Button, TimeTag } from './ui.jsx';
 
 export function RecordDetail({
@@ -36,6 +38,21 @@ export function RecordDetail({
     () => (table === 'teachers' ? getTeacherSummary(row, data) : null),
     [table, row, data]
   );
+  const demoAvail = useMemo(
+    () =>
+      table === 'demos' && row?.teacher && row?.date && row?.time
+        ? checkTeacherAvailability(data, row.teacher, row.date, row.time, row.end, row.id)
+        : null,
+    [table, row, data]
+  );
+  const linkedTasks = useMemo(() => {
+    const rNorm = normalize(row?.name || row?.person || row?.id);
+    return (data?.tasks || []).filter(
+      (t) =>
+        t.status !== 'Done' &&
+        ((row?.id && t.linkedId === row.id) || (rNorm && normalize(t.linkedName).includes(rNorm)))
+    );
+  }, [data?.tasks, row]);
 
   React.useEffect(() => {
     setConfirmDelete(false);
@@ -87,14 +104,86 @@ export function RecordDetail({
                 size="sm"
                 variant="soft"
                 onClick={() =>
-                  askPrompt(`Review ${cfg.singular} "${displayName}" (${row.id}) and check for any schedule, attendance, or sync issues.`)
+                  askPrompt(`Review ${cfg.singular} "${displayName}" (${row.id}) for fee status, attendance, schedule, and pending follow-ups.`)
                 }
               >
                 <Sparkles size={13} /> Ask AI
               </Button>
             )}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                setModal({
+                  type: 'record',
+                  table: 'tasks',
+                  record: {
+                    title: `Follow up: ${displayName}`,
+                    category:
+                      table === 'demos'
+                        ? 'Demo Follow-up'
+                        : table === 'students'
+                          ? 'Enrollment'
+                          : 'Operations',
+                    priority: 'High',
+                    status: 'To Do',
+                    dueDate: todayISO(),
+                    assignee: row.teacher || 'Admin',
+                    linkedTable: table,
+                    linkedId: row.id,
+                    linkedName: displayName,
+                  },
+                })
+              }
+            >
+              <CheckSquare size={13} /> + Task
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                setModal({
+                  type: 'record',
+                  table: 'events',
+                  record: {
+                    title: `${cfg.singular}: ${displayName}`,
+                    category: 'Follow-up',
+                    date: row.date || row.followup || todayISO(),
+                    time: row.time || '17:00',
+                    status: 'Scheduled',
+                    teacher: table === 'teachers' ? row.name : row.teacher || '',
+                    student: table === 'students' || table === 'demos' ? row.name : '',
+                  },
+                })
+              }
+            >
+              <CalendarPlus size={13} /> + Event
+            </Button>
           </div>
         </div>
+
+        {demoAvail && (
+          <div
+            className={`mt-4 rounded-xl border px-3 py-2 text-xs font-medium ${
+              demoAvail.available
+                ? 'border-brand/20 bg-mint/50 text-brand'
+                : 'border-danger/30 bg-danger/10 text-danger'
+            }`}
+          >
+            Teacher availability: {demoAvail.label}
+          </div>
+        )}
+
+        {table === 'students' && row.status === 'Enrolled' && (row.payment === 'Due' || !row.teacher || !row.time) && (
+          <div className="mt-4 rounded-xl border border-gold/30 bg-[#fbf7ec] p-3 text-xs text-gold">
+            <b className="block font-bold">Needs attention</b>
+            <ul className="mt-1 list-disc pl-4 text-[11px]">
+              {row.payment === 'Due' && <li>Verify Month-1 payment status</li>}
+              {!row.teacher && <li>Assign class teacher</li>}
+              {!row.time && <li>Set weekly timetable PKT time</li>}
+            </ul>
+          </div>
+        )}
 
         {/* Relational Student View */}
         {table === 'students' && studentSummary && (
@@ -244,14 +333,27 @@ export function RecordDetail({
         {/* Field List */}
         <div className="mt-5 divide-y divide-line">
           {cfg.fields.map(([key, label]) =>
-            row[key] ? (
+            row[key] !== undefined && row[key] !== '' ? (
               <div key={key} className="py-2.5">
                 <span className="block text-[11px] font-medium text-muted">{label}</span>
                 <b className="mt-0.5 block break-words text-xs font-semibold text-ink">
-                  {key === 'joined' || key === 'date' || key === 'created' || key === 'followup' ? (
+                  {key === 'joined' || key === 'date' || key === 'created' || key === 'followup' || key === 'paymentDate' ? (
                     prettyDate(row[key])
                   ) : key === 'time' || key === 'end' ? (
                     <TimeTag t={row[key]} />
+                  ) : key === 'fee' ? (
+                    fmtFee(row[key])
+                  ) : key === 'paymentProof' && /^https?:\/\//i.test(String(row[key])) ? (
+                    <a
+                      href={row[key]}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-brand underline underline-offset-2"
+                    >
+                      {row.paymentProofLabel || 'Open payment proof'} <ExternalLink size={12} />
+                    </a>
+                  ) : typeof row[key] === 'boolean' ? (
+                    row[key] ? 'Yes' : 'No'
                   ) : (
                     row[key]
                   )}
@@ -260,6 +362,20 @@ export function RecordDetail({
             ) : null
           )}
         </div>
+
+        {linkedTasks.length > 0 && (
+          <div className="mt-5 rounded-xl border border-line bg-pale/50 p-3">
+            <b className="block text-xs font-bold text-ink">Open linked tasks ({linkedTasks.length})</b>
+            <div className="mt-2 space-y-1.5">
+              {linkedTasks.map((tk) => (
+                <div key={tk.id} className="flex items-center justify-between gap-2 rounded-lg border border-line bg-white px-2.5 py-1.5 text-[11px]">
+                  <span className="truncate font-medium text-ink">{tk.title}</span>
+                  <Badge status={tk.priority} className="px-1.5 py-0 text-[10px]">{tk.priority}</Badge>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Demo Backup Sequence + Enroll Action */}
         {table === 'demos' && (

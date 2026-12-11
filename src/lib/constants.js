@@ -1,6 +1,8 @@
 import {
   BookOpen,
   CalendarDays,
+  CalendarRange,
+  CheckSquare,
   GraduationCap,
   ListChecks,
   Shield,
@@ -27,9 +29,43 @@ export const CONFIG = {
   ],
 };
 
-export const DATA_VERSION = seed.version || 3;
-export const ENTITY_KEYS = ['students', 'demos', 'leads', 'teachers', 'sessions', 'slots', 'zoom', 'users'];
+export const DATA_VERSION = seed.version || 4;
+export const ENTITY_KEYS = [
+  'students',
+  'demos',
+  'leads',
+  'teachers',
+  'sessions',
+  'slots',
+  'zoom',
+  'tasks',
+  'events',
+  'users',
+];
 export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+export const TASK_CATEGORIES = [
+  'Enrollment',
+  'Demo Follow-up',
+  'Payment',
+  'Timetable',
+  'Attendance',
+  'Zoom & Setup',
+  'Operations',
+];
+export const TASK_PRIORITIES = ['Urgent', 'High', 'Medium', 'Low'];
+export const TASK_STATUSES = ['To Do', 'In Progress', 'Waiting', 'Done'];
+
+export const EVENT_CATEGORIES = [
+  'Academy Event',
+  'Teacher Meeting',
+  'Parent Meeting',
+  'Fee Milestone',
+  'Orientation',
+  'Follow-up',
+  'Holiday',
+];
+export const EVENT_STATUSES = ['Scheduled', 'Confirmed', 'Completed', 'Cancelled'];
 
 export const todayISO = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' });
 
@@ -71,6 +107,12 @@ export const gmtClock = (t) => {
     label: clock12(Math.floor(total / 60), total % 60),
     prevDay: mins < 300,
   };
+};
+
+export const fmtFee = (v) => {
+  const s = String(v ?? '').trim();
+  if (!s) return '—';
+  return /pkr/i.test(s) ? s : `PKR ${s}`;
 };
 
 export const fmtTime = (t) => {
@@ -135,12 +177,22 @@ export const TABLES = {
       ['joined', 'Joining date', 'date'],
       ['status', 'Status', 'select', 'Enrolled|Paused|Withdrawn'],
       ['contact', 'Contact number', 'text'],
+      ['whatsapp', 'WhatsApp number', 'text'],
       ['email', 'Email', 'email'],
+      ['parent', 'Parent / guardian', 'text'],
+      ['country', 'Country', 'text'],
+      ['plan', 'Course plan', 'text'],
+      ['fee', 'Monthly fee (PKR)', 'text'],
       ['days', 'Class days', 'weekdays'],
       ['time', 'Class time · PKT', 'time'],
+      ['payment', 'Payment status', 'select', 'Paid|Due|Free'],
+      ['paymentDate', 'Payment date', 'date'],
+      ['paymentProof', 'Payment proof link / file', 'text'],
+      ['roll', 'Roll number', 'text'],
       ['zoom', 'Zoom account', 'zoom-select'],
       ['link', 'Meeting link', 'url'],
-      ['payment', 'Payment status', 'select', 'Paid|Due|Free'],
+      ['webAccount', 'Web account email', 'text'],
+      ['notes', 'Notes', 'textarea'],
     ],
   },
   demos: {
@@ -153,7 +205,11 @@ export const TABLES = {
       ['time', 'Start time · PKT', 'time'],
       ['end', 'End time · PKT', 'time'],
       ['contact', 'Contact number', 'text'],
+      ['whatsapp', 'WhatsApp number', 'text'],
+      ['age', 'Age', 'text'],
+      ['parent', 'Parent / guardian', 'text'],
       ['course', 'Course', 'text'],
+      ['teacherPreference', 'Teacher preference', 'text'],
       ['teacher', 'Confirmed teacher', 'teacher-select'],
       ['backup1', 'Teacher 1', 'teacher-select'],
       ['response1', 'Response 1', 'select', 'Not called|No answer|Unavailable|Awaiting reply|Confirmed'],
@@ -165,6 +221,7 @@ export const TABLES = {
       ['enrollment', 'Enrollment decision', 'select', 'Pending|Enrolled|Not enrolled'],
       ['payment', 'Payment', 'select', 'Pending|Paid|Due'],
       ['followup', 'Follow-up date', 'date'],
+      ['source', 'Source', 'text'],
       ['notes', 'Manager notes', 'textarea'],
     ],
   },
@@ -174,10 +231,14 @@ export const TABLES = {
     icon: Users,
     fields: [
       ['name', 'Name', 'text', true],
+      ['gender', 'Gender', 'select', 'Male|Female|Kids'],
+      ['age', 'Age', 'text'],
       ['course', 'Interested course', 'text'],
       ['contact', 'Contact number', 'text'],
+      ['whatsapp', 'WhatsApp number', 'text'],
       ['email', 'Email', 'email'],
       ['source', 'Source', 'text'],
+      ['demoId', 'Linked Demo ID', 'text'],
       ['status', 'Lead status', 'select', 'New|Contacted|Demo Booked|Converted|Not Interested'],
       ['teacher', 'Assigned teacher', 'teacher-select'],
       ['created', 'Created date', 'date'],
@@ -194,8 +255,11 @@ export const TABLES = {
       ['status', 'Status', 'select', 'Active|Inactive'],
       ['contact', 'Contact number', 'text'],
       ['subjects', 'Subjects', 'text'],
+      ['languages', 'Languages', 'text'],
+      ['preferences', 'Teaching preferences', 'text'],
       ['zoom', 'Zoom account email', 'zoom-select'],
       ['link', 'Personal meeting link', 'url'],
+      ['webAccount', 'Web account email', 'text'],
       ['availability', 'Availability / notes', 'textarea'],
     ],
   },
@@ -208,9 +272,11 @@ export const TABLES = {
       ['type', 'Session type', 'select', 'Class|Demo'],
       ['date', 'Session date', 'date', true],
       ['time', 'Start time · PKT', 'time'],
+      ['end', 'End time · PKT', 'time'],
       ['teacher', 'Teacher', 'teacher-select'],
       ['studentMark', 'Student mark', 'select', 'Present|Absent|Excused'],
       ['teacherMark', 'Teacher mark', 'select', 'Present|Absent|Excused'],
+      ['reviewed', 'Reviewed & verified', 'checkbox'],
       ['notes', 'Notes', 'textarea'],
     ],
   },
@@ -224,9 +290,10 @@ export const TABLES = {
       ['weekday', 'Weekday', 'select', 'Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday'],
       ['time', 'Start time · PKT', 'time', true],
       ['duration', 'Duration (minutes)', 'number'],
-      ['status', 'Status', 'select', 'Active|Paused'],
+      ['status', 'Status', 'select', 'Active|Review|Paused|Closed'],
       ['from', 'Effective from', 'date'],
       ['until', 'Effective until', 'date'],
+      ['notes', 'Slot notes', 'textarea'],
     ],
   },
   zoom: {
@@ -235,10 +302,49 @@ export const TABLES = {
     icon: Video,
     fields: [
       ['person', 'Assigned to', 'text', true],
-      ['type', 'Account type', 'select', 'Student|Teacher'],
+      ['type', 'Account type', 'select', 'Admin|Teacher|Student|Test'],
       ['id', 'Account email', 'email'],
       ['meeting', 'Meeting link', 'url'],
-      ['status', 'Status', 'select', 'Available|Assigned|Inactive'],
+      ['status', 'Status', 'select', 'Assigned|Available|Active|Inactive'],
+      ['source', 'Source', 'text'],
+      ['notes', 'Notes', 'textarea'],
+    ],
+  },
+  tasks: {
+    title: 'Tasks',
+    singular: 'task',
+    icon: CheckSquare,
+    fields: [
+      ['title', 'Task title', 'text', true],
+      ['category', 'Category', 'select', TASK_CATEGORIES.join('|')],
+      ['priority', 'Priority', 'select', TASK_PRIORITIES.join('|')],
+      ['status', 'Status', 'select', TASK_STATUSES.join('|')],
+      ['dueDate', 'Due date', 'date'],
+      ['dueTime', 'Due time · PKT', 'time'],
+      ['assignee', 'Assignee', 'teacher-select'],
+      ['linkedTable', 'Linked module', 'select', 'students|demos|leads|teachers|sessions|slots|zoom|events'],
+      ['linkedName', 'Linked person / item', 'text'],
+      ['notes', 'Action notes', 'textarea'],
+    ],
+  },
+  events: {
+    title: 'Events',
+    singular: 'event',
+    icon: CalendarRange,
+    fields: [
+      ['title', 'Event title', 'text', true],
+      ['category', 'Category', 'select', EVENT_CATEGORIES.join('|')],
+      ['date', 'Date', 'date', true],
+      ['time', 'Start time · PKT', 'time'],
+      ['end', 'End time · PKT', 'time'],
+      ['allDay', 'All-day event', 'checkbox'],
+      ['status', 'Status', 'select', EVENT_STATUSES.join('|')],
+      ['teacher', 'Teacher / host', 'teacher-select'],
+      ['student', 'Related student', 'student-select'],
+      ['location', 'Location / platform', 'text'],
+      ['link', 'Meeting link', 'url'],
+      ['attendees', 'Attendees', 'text'],
+      ['notes', 'Agenda & notes', 'textarea'],
     ],
   },
   users: {
@@ -266,36 +372,54 @@ export function statusBadgeClass(status) {
     s === 'done' ||
     s === 'assigned' ||
     s === 'converted' ||
-    s === 'confirmed'
+    s === 'confirmed' ||
+    s === 'completed' ||
+    s === 'ready' ||
+    s === 'booked' ||
+    s === 'ok' ||
+    s === 'available' ||
+    s === 'in progress'
   ) {
     return 'bg-mint text-brand border border-brand/15';
   }
   if (
     s.includes('pending') ||
+    s.includes('review') ||
+    s.includes('resolve') ||
     s === 'scheduled' ||
     s === 'demo booked' ||
     s === 'awaiting reply' ||
     s === 'contacted' ||
-    s === 'available' ||
     s === 'new' ||
     s === 'invited' ||
-    s === 'not created'
+    s === 'not created' ||
+    s === 'waiting' ||
+    s === 'high' ||
+    s === 'fee milestone' ||
+    s === 'follow-up'
   ) {
     return 'bg-[#f7f1e5] text-gold border border-gold/20';
   }
   if (
     s.includes('not joining') ||
+    s.includes('blocked') ||
+    s.includes('conflict') ||
     s === 'absent' ||
     s === 'disabled' ||
     s === 'withdrawn' ||
     s === 'inactive' ||
+    s === 'closed' ||
     s === 'cancelled' ||
     s === 'due' ||
     s === 'no show' ||
     s === 'unsuccessful' ||
-    s === 'unavailable'
+    s === 'unavailable' ||
+    s === 'urgent'
   ) {
     return 'bg-danger/10 text-danger border border-danger/20';
+  }
+  if (s === 'medium' || s === 'teacher meeting' || s === 'orientation') {
+    return 'bg-[#edf2f2] text-brand-2 border border-brand-2/15';
   }
   return 'bg-pale text-muted border border-line';
 }

@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   CalendarDays,
+  CalendarRange,
   Check,
+  CheckSquare,
   ChevronRight,
   CircleHelp,
   FileUp,
@@ -31,6 +33,7 @@ function aliasMatch(t, k, source) {
       contact: ['Number', 'Contact Number', 'Contact'],
       days: ['Course days'],
       time: ['Class Time'],
+      fee: ['Fee', 'Monthly fee', 'Monthly fee (PKR)', 'Payment amount'],
     },
     demos: {
       name: ['Student name', 'Student name '],
@@ -67,6 +70,8 @@ export function QuickAddModal({ setModal, onClose }) {
     >
       <div className="divide-y divide-line">
         {[
+          ['tasks', 'Add a task', 'Track an action item, payment follow-up, or timetable fix', CheckSquare],
+          ['events', 'Schedule an event', 'Add a meeting, fee milestone, or academy calendar event', CalendarRange],
           ['leads', 'Add a lead', 'Capture a potential student inquiry', Users],
           ['demos', 'Book a demo', 'Schedule a trial and assign teachers', Video],
           ['students', 'Enroll a student', 'Add a learner & auto-create weekly slots', GraduationCap],
@@ -253,6 +258,16 @@ export function RecordFormModal({ modal, data, onSave, onClose }) {
                     className={inputCls}
                   />
                 </div>
+              ) : type === 'checkbox' ? (
+                <label className="mt-2 flex items-center gap-2 rounded-lg border border-line bg-pale/50 px-3 py-2.5 text-xs font-medium text-ink">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(values[key])}
+                    onChange={(e) => change(key, e.target.checked)}
+                    className="size-4 accent-brand"
+                  />
+                  <span>{values[key] ? 'Yes' : 'No'}</span>
+                </label>
               ) : type === 'textarea' ? (
                 <textarea
                   rows={3}
@@ -267,7 +282,7 @@ export function RecordFormModal({ modal, data, onSave, onClose }) {
                   required={isRequired}
                   value={values[key] || ''}
                   onChange={(e) => change(key, e.target.value)}
-                  placeholder={type === 'time' ? 'HH:MM' : ''}
+                  placeholder={type === 'time' ? 'HH:MM' : key === 'fee' ? 'e.g. 2000' : ''}
                   className={inputCls}
                 />
               )}
@@ -466,7 +481,7 @@ export function InviteModal({ onInvite, onClose }) {
     <ModalShell
       eyebrow="TEAM ACCESS"
       title="Invite a team member"
-      sub="They will receive a Supabase invitation email to set their password."
+      sub="They will receive an invitation email to set their password."
       maxWidth="max-w-[480px]"
       onClose={onClose}
       footer={
@@ -507,7 +522,7 @@ export function InviteModal({ onInvite, onClose }) {
         <div className="flex items-start gap-2 rounded-xl border border-line bg-pale p-3 text-[11px] leading-relaxed text-muted">
           <Shield size={15} className="mt-0.5 shrink-0 text-brand-2" />
           <span>
-            Requires Supabase Auth and the Cloudflare Pages `/api/invite` function with `SUPABASE_SERVICE_ROLE_KEY`. Public sign-ups remain off.
+            Invitations are sent securely to authorized staff members. Public sign-ups remain disabled.
           </span>
         </div>
       </form>

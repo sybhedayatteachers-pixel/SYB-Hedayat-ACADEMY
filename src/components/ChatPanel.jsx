@@ -6,7 +6,9 @@ import {
   BookOpen,
   Brain,
   CalendarDays,
+  CalendarRange,
   Check,
+  CheckSquare,
   ChevronDown,
   Columns2,
   Copy,
@@ -30,13 +32,17 @@ import { copyRichResponse } from '../lib/richCopy.js';
 import { FormattedMessage } from './FormattedMessage.jsx';
 
 const DEFAULT_FALLBACK_MODELS = [
+  'meta/muse-ember-1.1',
   'inclusionai/lingsante-3.1-air-vl',
   'z-ai/glm-4.7-flash-free',
   'z-ai/glm-4.6v-flash-free',
   'sapiens-ai/agnes-2.5-flash',
+  'dots-studio/dots3-note-prev',
 ];
 
 const CONTEXT_TABS = [
+  { key: 'tasks', label: 'Tasks', icon: CheckSquare },
+  { key: 'events', label: 'Events', icon: CalendarRange },
   { key: 'students', label: 'Students', icon: GraduationCap },
   { key: 'teachers', label: 'Teachers', icon: BookOpen },
   { key: 'sessions', label: 'Attendance', icon: ListChecks },
@@ -257,9 +263,15 @@ export function ChatPanel({
   replyStyle,
   setReplyStyle,
 }) {
-  const [layoutSize, setLayoutSize] = useState(() =>
-    typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'wide' : 'compact'
-  );
+  const [layoutSize, setLayoutSize] = useState(() => {
+    try {
+      const saved = localStorage.getItem('syb_chat_layout');
+      if (saved === 'compact' || saved === 'wide' || saved === 'full') return saved;
+    } catch {
+      // localStorage may be unavailable
+    }
+    return 'compact';
+  });
   const [availableModels, setAvailableModels] = useState(DEFAULT_FALLBACK_MODELS);
   const [openMenu, setOpenMenu] = useState(null); // 'model' | 'layout' | 'prefs' | 'tabs' | 'mode' | null
   const [alwaysExpandThinking, setAlwaysExpandThinking] = useState(false);
@@ -305,9 +317,9 @@ export function ChatPanel({
           prompt: `Summarize all recorded and pending attendance for ${label}.`,
         },
         {
-          icon: Database,
-          label: 'Audit & sync entire database',
-          prompt: 'Audit the entire academy database for sync issues, missing links, or status drift and prepare fixes.',
+          icon: GraduationCap,
+          label: `Check ${label}'s fee & follow-ups`,
+          prompt: `Show ${label} (${selectedRecord.id}) fee payment status, any pending dues, and open follow-ups or next actions.`,
         },
       ];
     }
@@ -330,9 +342,9 @@ export function ChatPanel({
           prompt: 'Which enrolled students have pending attendance or multiple absences?',
         },
         {
-          icon: Database,
-          label: 'Audit attendance sync & statuses',
-          prompt: 'Audit attendance sessions against weekly slots and fix any unlinked or drifted statuses.',
+          icon: GraduationCap,
+          label: 'Students with pending fees',
+          prompt: 'List all enrolled students whose payment status is Due or pending in a clean table with fee amounts.',
         },
       ];
     }
@@ -355,9 +367,9 @@ export function ChatPanel({
           prompt: 'Create a table showing each active teacher, their assigned students, and weekly class load.',
         },
         {
-          icon: Database,
-          label: 'Audit & sync students with slots',
-          prompt: 'Audit student records against weekly slots and Zoom accounts, and prepare auto-fixes.',
+          icon: Users,
+          label: 'Follow-ups due today',
+          prompt: 'Which leads and demos need a follow-up today? Show them in a table with status and next action.',
         },
       ];
     }
@@ -380,44 +392,42 @@ export function ChatPanel({
           prompt: 'Which active teachers appear free around 19:00 PKT across weekdays?',
         },
         {
-          icon: Database,
-          label: 'Sync timetable & pending sessions',
-          prompt: 'Audit weekly slots and sessions for sync drift and prepare repairs.',
+          icon: Video,
+          label: 'Add a new demo class',
+          prompt:
+            'I want to add a new demo class. Ask me for the student name, date, time, and teacher, then prepare the demo record for my confirmation.',
         },
       ];
     }
 
     return [
       {
-        icon: BarChart3,
-        label: "Give today's full academy briefing",
-        prompt: "Give me today's full academy briefing: classes, demos, pending attendance, and priority follow-ups.",
-      },
-      {
-        icon: ListChecks,
-        label: 'Check pending & overdue attendance',
-        prompt: 'List all pending and overdue attendance sessions in a structured table so we can clear them.',
-      },
-      {
-        icon: Search,
-        label: 'Audit database & find sync issues',
-        prompt: 'Audit the entire academy database for unlinked records, missing teachers/times, or sync drift and prepare fixes.',
-      },
-      {
         icon: GraduationCap,
-        label: 'Review demos ready for enrollment',
-        prompt: 'Which completed or successful demos and leads need follow-up or enrollment?',
+        label: 'Students with pending fees',
+        prompt: 'List all enrolled students with Due or pending fees in a clean table with fee amounts and payment status.',
+      },
+      {
+        icon: Users,
+        label: "Today's follow-ups",
+        prompt: 'Which leads and demos need follow-up today? Show them in a table with status and next action.',
+      },
+      {
+        icon: Video,
+        label: 'Add a new demo class',
+        prompt:
+          'I want to add a new demo class. Ask me for the student name, date, time, and teacher, then prepare the demo record for my confirmation.',
+      },
+      {
+        icon: CalendarDays,
+        label: "Today's & this week's schedule",
+        prompt:
+          "Show today's class schedule and the full week timetable in a clean table with PKT times, teachers, and statuses.",
       },
     ];
   }, [currentPage, selectedRecord]);
 
   const followUpPrompts = useMemo(
-    () => [
-      "Today's briefing",
-      'Pending attendance',
-      'Due payments',
-      'Audit & sync DB',
-    ],
+    () => ["Today's briefing", 'Due payments', 'Follow-ups due', 'Add a demo'],
     []
   );
 
@@ -449,7 +459,7 @@ export function ChatPanel({
       ? 'inset-0 sm:inset-4 sm:rounded-2xl'
       : layoutSize === 'wide'
         ? 'inset-0 sm:inset-auto sm:bottom-4 sm:right-4 sm:h-[min(740px,calc(100vh-32px))] sm:w-[min(860px,calc(100vw-32px))] sm:rounded-2xl'
-        : 'inset-0 sm:inset-auto sm:bottom-4 sm:right-4 sm:h-[min(680px,calc(100vh-32px))] sm:w-[440px] sm:rounded-2xl';
+        : 'inset-0 sm:inset-auto sm:bottom-4 sm:right-4 sm:h-[min(680px,calc(100vh-32px))] sm:w-[min(440px,calc(100vw-32px))] sm:rounded-2xl';
 
   const activeModelBadge =
     preferredModel === 'auto'
@@ -493,14 +503,14 @@ export function ChatPanel({
       {/* Row 2: Claude-Style Control Toolbar (Zero horizontal overflow) */}
       <div className="relative flex flex-wrap items-center justify-between gap-2 border-b border-line bg-pale/70 px-4 py-2 sm:px-5">
         {/* Model Selector Pill */}
-        <div className="relative" onClick={(e) => e.stopPropagation()}>
+        <div className="relative min-w-0" onClick={(e) => e.stopPropagation()}>
           <button
             type="button"
             onClick={() => setOpenMenu((m) => (m === 'model' ? null : 'model'))}
-            className="inline-flex h-8 max-w-[230px] items-center gap-1.5 rounded-full border border-line bg-white px-3 text-xs font-medium text-ink shadow-2xs transition hover:border-brand/30"
+            className="inline-flex h-8 max-w-[190px] items-center gap-1.5 rounded-full border border-line bg-white px-3 text-xs font-medium text-ink shadow-2xs transition hover:border-brand/30 sm:max-w-[230px]"
           >
             <Sparkles size={12} className="shrink-0 text-gold" />
-            <span className="truncate">{activeModelBadge}</span>
+            <span className="min-w-0 truncate">{activeModelBadge}</span>
             <ChevronDown size={13} className="shrink-0 text-muted" />
           </button>
 
@@ -521,7 +531,7 @@ export function ChatPanel({
               >
                 <div>
                   <div className="font-semibold">Auto (Smart fallback)</div>
-                  <div className="text-[10px] text-muted">Tries fastest free model first</div>
+                  <div className="text-[10px] text-muted">Muse first, free models auto-switch on failure</div>
                 </div>
                 {preferredModel === 'auto' && <Check size={14} className="text-brand" />}
               </button>
@@ -547,7 +557,7 @@ export function ChatPanel({
         </div>
 
         {/* Right Controls: Status, Layout Width, New Chat, Preferences */}
-        <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+        <div className="ml-auto flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
           <span className="mr-1 inline-flex items-center gap-1.5 text-xs font-medium text-muted">
             <i
               className={`size-2 rounded-full ${
@@ -582,6 +592,11 @@ export function ChatPanel({
                     type="button"
                     onClick={() => {
                       setLayoutSize(val);
+                      try {
+                        localStorage.setItem('syb_chat_layout', val);
+                      } catch {
+                        // localStorage may be unavailable
+                      }
                       setOpenMenu(null);
                     }}
                     className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition ${
@@ -663,8 +678,12 @@ export function ChatPanel({
       {/* Main Content Area: Empty Welcome Canvas OR Conversation Feed */}
       <div ref={feedRef} className="flex-1 overflow-y-auto bg-pale/35 px-4 py-6 sm:px-6">
         {!hasMessages ? (
-          <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center py-4">
-            <h2 className="text-center font-display text-2xl font-bold tracking-tight text-ink sm:text-[28px]">
+          <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center py-4">
+            <h2
+              className={`text-center font-display font-bold tracking-tight text-ink ${
+                layoutSize === 'compact' ? 'text-xl' : 'text-2xl sm:text-[28px]'
+              }`}
+            >
               What are we working on today?
             </h2>
 
@@ -692,8 +711,10 @@ export function ChatPanel({
             </div>
 
             <p className="mt-5 text-center text-xs text-muted">
-              Use <b className="font-semibold text-ink">Quick (Auto)</b> for everyday tasks, or{' '}
-              <b className="font-semibold text-ink">Deep Ops</b> for multi-step database audits & batch updates.
+              Ask about <b className="font-semibold text-ink">pending fees</b>,{' '}
+              <b className="font-semibold text-ink">follow-ups</b>,{' '}
+              <b className="font-semibold text-ink">demos</b>, or{' '}
+              <b className="font-semibold text-ink">today's & week's schedule</b> — the agent does the rest.
             </p>
           </div>
         ) : (
@@ -835,7 +856,7 @@ export function ChatPanel({
             ref={inputRef}
             rows={2}
             className="max-h-36 min-h-[44px] w-full resize-none border-0 bg-transparent px-1 py-0.5 text-[13px] leading-relaxed text-ink outline-0 placeholder:text-muted"
-            placeholder="Describe a task, database update, or question…"
+            placeholder="Ask about fees, follow-ups, demos, schedule, or type a task…"
             value={chatText}
             onChange={(e) => {
               setChatText(e.target.value);
@@ -910,7 +931,7 @@ export function ChatPanel({
                   <div className="absolute bottom-10 left-0 z-50 w-56 rounded-xl border border-line bg-white p-1.5 shadow-xl">
                     {[
                       ['quick', 'Quick (Auto)', 'Fast answers & single actions'],
-                      ['deep', 'Deep Ops', 'Multi-step audits & batch updates'],
+                      ['deep', 'Deep Ops', 'Thorough multi-step tasks & batch updates'],
                     ].map(([val, title, desc]) => (
                       <button
                         key={val}
@@ -936,21 +957,6 @@ export function ChatPanel({
             </div>
 
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={aiBusy}
-                onClick={() =>
-                  sendChat(
-                    'Audit the entire academy database for sync issues, missing schedules, or pending items and prepare fixes.'
-                  )
-                }
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-pale px-3 text-xs font-medium text-ink transition hover:border-brand/30 hover:bg-mint/60 hover:text-brand disabled:opacity-45"
-                title="Run one-click AI database audit"
-              >
-                <Database size={13} />
-                <span>Audit DB</span>
-              </button>
-
               {aiBusy ? (
                 <button
                   type="button"

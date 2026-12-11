@@ -26,6 +26,7 @@ export function SettingsPage({
   fileRef,
   go,
   onRunSyncFix,
+  onReloadSeed,
   onForceCloudSync,
   onRestoreBackup,
   onSignOut,
@@ -35,6 +36,7 @@ export function SettingsPage({
   const [aiHealth, setAiHealth] = useState({ loading: true, configured: false, models: [], error: '' });
   const [testingAi, setTestingAi] = useState(false);
   const [aiTestMsg, setAiTestMsg] = useState('');
+  const [confirmSeedReset, setConfirmSeedReset] = useState(false);
   const backupInputRef = useRef(null);
 
   const audit = useMemo(() => auditAndRepairDatabase(data), [data]);
@@ -57,7 +59,7 @@ export function SettingsPage({
         loading: false,
         configured: Boolean(CONFIG.zenmuxKey && CONFIG.zenmuxModels.length),
         models: CONFIG.zenmuxModels,
-        error: err?.message || 'Could not reach /api/ai',
+        error: err?.message || 'AI service unavailable',
       });
     }
   };
@@ -85,23 +87,20 @@ export function SettingsPage({
       }
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let model = '';
       let gotContent = false;
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         const text = decoder.decode(value, { stream: true });
         if (text.includes('event: content')) gotContent = true;
-        const m = text.match(/"model":"([^"]+)"/);
-        if (m) model = m[1];
       }
       setAiTestMsg(
         gotContent
-          ? `Connected and streaming cleanly via ${model || 'ZenMux'}.`
-          : 'Reached /api/ai, but the model returned empty content. Try again.'
+          ? 'Connected and responding cleanly.'
+          : 'AI service returned an empty response. Please try again.'
       );
-    } catch (err) {
-      setAiTestMsg(`Connection failed: ${err?.message || 'Unknown error'}`);
+    } catch {
+      setAiTestMsg('Connection test failed. Please try again or contact your administrator.');
     }
     setTestingAi(false);
   };
@@ -126,11 +125,11 @@ export function SettingsPage({
       <PageHeader
         eyebrow="PREFERENCES & SYSTEM"
         title="Settings"
-        sub="Inspect Cloudflare Pages AI, cloud database sync, relational integrity, team access, and backups."
+        sub="Manage Academy AI status, cloud sync, database integrity, team access, and backups."
       />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* Academy AI Cloudflare Edge Card */}
+        {/* Academy AI Card */}
         <Card className="p-5">
           <div className="flex items-start gap-3">
             <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-mint text-brand">
@@ -139,38 +138,31 @@ export function SettingsPage({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-bold text-ink">
-                  Academy AI · Cloudflare Edge Proxy
+                  Academy AI
                 </h2>
                 <Badge status={aiHealth.configured ? 'Active' : 'Pending'}>
                   {aiHealth.loading
                     ? 'Checking…'
                     : aiHealth.configured
-                      ? `Ready (${aiHealth.models.length} models)`
-                      : 'Key missing'}
+                      ? 'Ready'
+                      : 'Unavailable'}
                 </Badge>
               </div>
               <p className="mt-1 text-xs text-muted">
-                Requests route through `/api/ai` (`worker/index.js` + `functions/api/ai.js`) so your ZenMux key stays secret on Cloudflare Workers and streams without browser CORS errors.
+                Monitor Academy AI service availability and test live assistant connectivity.
               </p>
             </div>
           </div>
 
-          <div className="mt-4 rounded-xl border border-line bg-pale p-3.5 text-xs">
-            <b className="block font-semibold text-ink">Cloudflare Workers → Settings → Variables and Secrets:</b>
-            <ul className="mt-2 space-y-1 text-[11px] text-ink/85">
-              <li>
-                <code className="rounded bg-white px-1.5 py-0.5 font-mono text-brand">ZENMUX_API_KEY</code>{' '}
-                — Secret (your ZenMux API key)
-              </li>
-              <li>
-                <code className="rounded bg-white px-1.5 py-0.5 font-mono text-brand">ZENMUX_BASE_URL</code>{' '}
-                — <span className="text-muted">https://zenmux.ai/api/v1</span>
-              </li>
-              <li>
-                <code className="rounded bg-white px-1.5 py-0.5 font-mono text-brand">ZENMUX_MODELS</code>{' '}
-                — <span className="text-muted">inclusionai/lingsante-3.1-air-vl,z-ai/glm-4.7-flash-free,...</span>
-              </li>
-            </ul>
+          <div className="mt-4 flex items-start gap-2 rounded-xl border border-line bg-pale p-3 text-xs leading-relaxed text-muted">
+            <Shield size={15} className="mt-0.5 shrink-0 text-brand-2" />
+            <span>
+              {aiHealth.loading
+                ? 'Checking AI service status…'
+                : aiHealth.configured
+                  ? 'AI assistant is connected and ready for academy queries.'
+                  : 'AI assistant is currently unavailable. Please contact your administrator.'}
+            </span>
           </div>
 
           {aiTestMsg && (
@@ -207,16 +199,16 @@ export function SettingsPage({
                 {store.mode === 'cloud'
                   ? `Signed in as ${authState.user?.email || 'team member'}. Changes sync across devices in real time.`
                   : supabaseReady
-                    ? 'Supabase is configured. Sign in to sync records across your team.'
-                    : 'Running in local browser mode until Supabase env variables are added.'}
+                    ? 'Cloud sync is ready. Sign in to sync records across your team.'
+                    : 'Running in local browser mode. Cloud sync is currently unavailable.'}
               </p>
             </div>
           </div>
 
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-line bg-pale p-3 text-[11px] leading-relaxed text-muted">
+          <div className="mt-4 flex items-start gap-2 rounded-xl border border-line bg-pale p-3 text-xs leading-relaxed text-muted">
             <Shield size={15} className="mt-0.5 shrink-0 text-brand-2" />
             <span>
-              Build variables `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` connect the client securely via Row Level Security.
+              Data is synced securely in the cloud with role-based access control.
             </span>
           </div>
 
@@ -349,6 +341,36 @@ export function SettingsPage({
             <Button size="sm" variant="secondary" onClick={() => fileRef.current?.click()}>
               <FileUp size={14} /> Import spreadsheet
             </Button>
+          </div>
+
+          <div className="mt-4 rounded-xl border border-line bg-pale/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] text-muted">
+                Dataset <b className="text-ink">v{data.version || 4}</b> · {(data.students || []).length} students · {(data.demos || []).length} demos · {(data.tasks || []).length} tasks · {(data.events || []).length} events
+              </div>
+              {onReloadSeed && !confirmSeedReset && (
+                <Button size="sm" variant="ghost" onClick={() => setConfirmSeedReset(true)}>
+                  <RefreshCw size={13} /> Reload sheet snapshot
+                </Button>
+              )}
+              {onReloadSeed && confirmSeedReset && (
+                <div className="flex items-center gap-1.5">
+                  <Button size="sm" variant="secondary" onClick={() => setConfirmSeedReset(false)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => {
+                      setConfirmSeedReset(false);
+                      onReloadSeed();
+                    }}
+                  >
+                    Confirm reload
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
         </Card>
       </div>

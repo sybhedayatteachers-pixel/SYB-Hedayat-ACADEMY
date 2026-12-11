@@ -4,11 +4,13 @@ import {
   convertLeadToDemo,
   deleteRecordSynced,
   enrollStudentFromDemo,
+  getAutoOperationalTasks,
   getDaySessions,
   getOverdueSessions,
   getPendingAttendance,
   markAllPresentForDate,
   markSessionFields,
+  toggleTaskStatus,
   upsertRecord,
 } from './syncEngine.js';
 
@@ -18,6 +20,13 @@ export function aiDataSnapshot(data, context = {}) {
   const pending = getPendingAttendance(data, today);
   const overdue = getOverdueSessions(data, today);
   const todayList = getDaySessions(today, data);
+  const openTasks = (data.tasks || []).filter((t) => t.status !== 'Done');
+  const urgentTasks = openTasks.filter((t) => t.priority === 'Urgent' || t.priority === 'High');
+  const overdueTasks = openTasks.filter((t) => t.dueDate && t.dueDate < today);
+  const upcomingEvents = (data.events || [])
+    .filter((ev) => ev.status !== 'Cancelled' && (!ev.date || ev.date >= today))
+    .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
+  const autoAlerts = getAutoOperationalTasks(data, today);
 
   return {
     todayPKT: today,
@@ -26,7 +35,11 @@ export function aiDataSnapshot(data, context = {}) {
       ? {
           table: context.selectedTable || '',
           id: context.selected.id,
-          name: context.selected.name || context.selected.person || context.selected.studentName,
+          name:
+            context.selected.name ||
+            context.selected.title ||
+            context.selected.person ||
+            context.selected.studentName,
         }
       : null,
     summary: {
@@ -38,9 +51,15 @@ export function aiDataSnapshot(data, context = {}) {
       pendingAttendance: pending.length,
       overdueAttendance: overdue.length,
       activeSlots: (data.slots || []).filter((s) => s.status === 'Active').length,
+      reviewSlots: (data.slots || []).filter((s) => s.status === 'Review').length,
       availableZoom: (data.zoom || []).filter((z) => z.status === 'Available').length,
+      openTasks: openTasks.length,
+      urgentOrHighTasks: urgentTasks.length,
+      overdueTasks: overdueTasks.length,
+      upcomingEvents: upcomingEvents.length,
+      autoOperationalAlerts: autoAlerts.length,
     },
-    students: cap(data.students, 100).map(({ id, name, course, teacher, joined, status, days, time, payment, zoom }) => ({
+    students: cap(data.students, 100).map(({ id, name, course, teacher, joined, status, days, time, payment, fee, zoom, roll }) => ({
       id,
       name,
       course,
@@ -50,13 +69,17 @@ export function aiDataSnapshot(data, context = {}) {
       days,
       time,
       payment,
+      fee,
       zoom,
+      roll,
     })),
-    teachers: cap(data.teachers, 60).map(({ id, name, status, subjects, zoom }) => ({
+    teachers: cap(data.teachers, 60).map(({ id, name, status, subjects, languages, preferences, zoom }) => ({
       id,
       name,
       status,
       subjects,
+      languages,
+      preferences,
       zoom,
     })),
     slots: cap(data.slots, 100).map(({ id, studentId, studentName, teacher, weekday, time, duration, status }) => ({
@@ -69,7 +92,7 @@ export function aiDataSnapshot(data, context = {}) {
       duration,
       status,
     })),
-    todaySchedule: todayList.map(({ id, student, name, teacher, time, status, studentMark, teacherMark, template }) => ({
+    todaySchedule: todayList.map(({ id, student, name, teacher, time, status, studentMark, teacherMark, reviewed, template }) => ({
       id,
       student,
       name,
@@ -78,12 +101,13 @@ export function aiDataSnapshot(data, context = {}) {
       status,
       studentMark,
       teacherMark,
+      reviewed: Boolean(reviewed),
       template: Boolean(template),
     })),
     sessions: cap(
       [...overdue, ...(data.sessions || []).filter((s) => !overdue.some((o) => o.id === s.id))],
       90
-    ).map(({ id, student, name, type, date, time, teacher, status, studentMark, teacherMark }) => ({
+    ).map(({ id, student, name, type, date, time, teacher, status, studentMark, teacherMark, reviewed, bookingCheck }) => ({
       id,
       student,
       name,
@@ -94,6 +118,8 @@ export function aiDataSnapshot(data, context = {}) {
       status,
       studentMark,
       teacherMark,
+      reviewed: Boolean(reviewed),
+      bookingCheck,
     })),
     demos: cap(data.demos, 70).map(({ id, name, date, time, course, teacher, status, enrollment, payment }) => ({
       id,
@@ -106,7 +132,7 @@ export function aiDataSnapshot(data, context = {}) {
       enrollment,
       payment,
     })),
-    leads: cap(data.leads, 70).map(({ id, name, course, source, status, teacher, created }) => ({
+    leads: cap(data.leads, 70).map(({ id, name, course, source, status, teacher, created, demoId }) => ({
       id,
       name,
       course,
@@ -114,8 +140,35 @@ export function aiDataSnapshot(data, context = {}) {
       status,
       teacher,
       created,
+      demoId,
     })),
     zoom: cap(data.zoom, 50).map(({ id, person, type, status }) => ({ id, person, type, status })),
+    tasks: cap(data.tasks, 60).map(({ id, title, category, priority, status, dueDate, dueTime, assignee, linkedTable, linkedName }) => ({
+      id,
+      title,
+      category,
+      priority,
+      status,
+      dueDate,
+      dueTime,
+      assignee,
+      linkedTable,
+      linkedName,
+    })),
+    events: cap(data.events, 60).map(({ id, title, category, date, time, end, allDay, status, teacher, student, location }) => ({
+      id,
+      title,
+      category,
+      date,
+      time,
+      end,
+      allDay,
+      status,
+      teacher,
+      student,
+      location,
+    })),
+    autoOperationalAlerts: cap(autoAlerts, 30),
   };
 }
 
@@ -138,6 +191,7 @@ RESPONSE STYLE (CRITICAL):
 - ${replyStyleNote}
 - The UI automatically parses clean structured formatting into rich HTML and rich copy-paste. Never talk about Markdown syntax or dump raw JSON in normal text.
 - Be accurate, helpful, proactive, and concise. Include PKT times clearly.
+- You are the academy admin's operations assistant with full database CRUD rights, not a development or audit tool. Never proactively suggest database audits or sync checks; instead proactively suggest admin tasks: pending student fees, follow-ups, demo bookings, and today's/week's class schedule.
 
 DATABASE SNAPSHOT (JSON):
 ${JSON.stringify(snapshot)}
@@ -152,12 +206,14 @@ Supported action schemas:
   {"action":"mark_attendance","sessionId":"S-...","studentName":"...","date":"YYYY-MM-DD","studentMark":"Present|Absent|Excused","teacherMark":"Present|Absent|Excused","notes":""}
 - Bulk mark attendance for a date (optional teacher filter):
   {"action":"bulk_mark_attendance","date":"YYYY-MM-DD","teacher":"","studentMark":"Present","teacherMark":"Present"}
-- Add a record (automatically syncs student->slots->sessions->zoom):
-  {"action":"add_record","table":"students|demos|leads|teachers|sessions|slots|zoom","record":{...}}
-- Update a record (cascades renames, status pauses, slots, zoom):
-  {"action":"update_record","table":"students|demos|leads|teachers|sessions|slots|zoom","id":"...","patch":{...}}
+- Add a record (automatically syncs student->slots->sessions->zoom, or adds a task/event):
+  {"action":"add_record","table":"students|demos|leads|teachers|sessions|slots|zoom|tasks|events","record":{...}}
+- Update a record (cascades renames, status pauses, slots, zoom, tasks, events):
+  {"action":"update_record","table":"students|demos|leads|teachers|sessions|slots|zoom|tasks|events","id":"...","patch":{...}}
 - Delete a record (cascades cleanup safely):
-  {"action":"delete_record","table":"students|demos|leads|teachers|sessions|slots|zoom","id":"...","reason":"..."}
+  {"action":"delete_record","table":"students|demos|leads|teachers|sessions|slots|zoom|tasks|events","id":"...","reason":"..."}
+- Complete a task:
+  {"action":"complete_task","id":"T-..."}
 - Enroll a student directly from a demo:
   {"action":"enroll_from_demo","demoId":"D-...","overrides":{"days":"Monday, Wednesday","time":"18:00","teacher":"..."}}
 - Convert a lead into a scheduled demo:
@@ -436,14 +492,14 @@ export function describeAiAction(action, data) {
     const r = action.record || {};
     const label = TABLES[action.table]?.singular || action.table;
     return [
-      `Add ${label}: ${r.name || r.studentName || r.person || 'New record'}${
-        r.date ? ` on ${r.date}` : ''
-      }${r.time ? ` at ${fmtTime(r.time)}` : ''}`,
+      `Add ${label}: ${r.name || r.title || r.studentName || r.person || 'New record'}${
+        r.date || r.dueDate ? ` on ${r.date || r.dueDate}` : ''
+      }${r.time || r.dueTime ? ` at ${fmtTime(r.time || r.dueTime)}` : ''}`,
     ];
   }
   if (action.action === 'update_record') {
     const existing = (data?.[action.table] || []).find((x) => x.id === action.id);
-    const label = existing?.name || existing?.studentName || existing?.person || action.id;
+    const label = existing?.name || existing?.title || existing?.studentName || existing?.person || action.id;
     const fields = Object.entries(action.patch || {})
       .map(([k, v]) => `${k}: ${v}`)
       .join(', ');
@@ -451,8 +507,12 @@ export function describeAiAction(action, data) {
   }
   if (action.action === 'delete_record') {
     const existing = (data?.[action.table] || []).find((x) => x.id === action.id);
-    const label = existing?.name || existing?.studentName || existing?.person || action.id;
+    const label = existing?.name || existing?.title || existing?.studentName || existing?.person || action.id;
     return [`Delete ${TABLES[action.table]?.singular || action.table} "${label}" (${action.id})`];
+  }
+  if (action.action === 'complete_task') {
+    const t = (data?.tasks || []).find((x) => x.id === action.id);
+    return [`Mark task "${t?.title || action.id}" as Done`];
   }
   if (action.action === 'enroll_from_demo') {
     const demo = (data?.demos || []).find((d) => d.id === action.demoId);
@@ -539,8 +599,17 @@ export function executeAiAction(action, data) {
     return {
       ok: true,
       data: res.data,
-      summary: `Added new ${TABLES[table].singular} (${res.record.name || res.record.studentName || res.record.id}) and synced linked records.`,
+      summary: `Added new ${TABLES[table].singular} (${res.record.name || res.record.title || res.record.studentName || res.record.id}) and synced linked records.`,
     };
+  }
+
+  if (action.action === 'complete_task') {
+    const existing = (data.tasks || []).find((x) => x.id === action.id);
+    if (!existing) {
+      return { ok: false, data, summary: `Could not find task ${action.id}.` };
+    }
+    const next = toggleTaskStatus(data, action.id, 'Done');
+    return { ok: true, data: next, summary: `Marked task "${existing.title}" as Done.` };
   }
 
   if (action.action === 'update_record') {
@@ -619,6 +688,23 @@ export function localFallbackAssistant(text, data) {
   const demosToday = (data.demos || []).filter((x) => x.date === today && x.status !== 'Cancelled');
   const pending = getPendingAttendance(data, today);
 
+  if (q.includes('task') || q.includes('todo') || q.includes('action')) {
+    const open = (data.tasks || []).filter((t) => t.status !== 'Done');
+    const alerts = getAutoOperationalTasks(data, today);
+    return `### Open Tasks (${open.length}) & Live Ops Alerts (${alerts.length})\n\n${open
+      .slice(0, 8)
+      .map((t) => `- **[${t.priority}]** ${t.title} (${t.category}${t.dueDate ? ` · Due ${t.dueDate}` : ''})`)
+      .join('\n')}`;
+  }
+
+  if (q.includes('event') || q.includes('calendar') || q.includes('meeting')) {
+    const upcoming = (data.events || []).filter((e) => e.status !== 'Cancelled' && e.date >= today);
+    return `### Upcoming Academy Events (${upcoming.length})\n\n${upcoming
+      .slice(0, 8)
+      .map((e) => `- **${e.date}** ${e.time ? `${e.time} PKT` : 'All day'} — **${e.title}** (${e.category})`)
+      .join('\n')}`;
+  }
+
   if (q.includes('today') || q.includes('schedule')) {
     const rows = daySessions.slice(0, 8).map((s) => `| ${s.time || '—'} | ${s.name} | ${s.teacher || 'Unassigned'} | ${s.studentMark || s.status} |`);
     const tableBlock = rows.length
@@ -639,5 +725,5 @@ export function localFallbackAssistant(text, data) {
       .join('\n')}`;
   }
 
-  return `### Academy AI is in offline fallback mode\n\nCloudflare Pages AI proxy is not configured yet (\`ZENMUX_API_KEY\` missing). Add **ZENMUX_API_KEY** in **Cloudflare Pages → Settings → Variables and Secrets** and redeploy to unlock live reasoning, streaming answers, and natural-language database updates.`;
+  return `### Academy AI is currently offline\n\nLive AI responses are unavailable right now. Please contact your administrator to check the AI service status.`;
 }

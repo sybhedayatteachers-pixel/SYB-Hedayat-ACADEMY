@@ -41,7 +41,12 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 
 ## 3. Modules, Features & Business Logic
 
-_(No module-specific requirements added yet. Add subsections per module/workflow as the user specifies them.)_
+### 3.1 SYB Agent (AI Chat Panel)
+
+- The agent is the admin's operations assistant: it holds all database CRUD rights and applies confirmed changes in real time. Never show database-audit/sync-audit suggestions, prompts, or buttons to the admin.
+- Welcome cards, follow-up pills, and quick actions must suggest admin tasks: pending student fees, follow-ups, adding demos, and today's/week's class schedule.
+- Model routing: `meta/muse-ember-1.1` (Muse) is the default and is tried first; free ZenMux models auto-switch in order when one fails; `Auto` remains the default selection.
+- The chat panel opens in `compact` layout by default (a user-chosen size persists); responsiveness must hold from 320px phones to full screen.
 
 ---
 
@@ -93,3 +98,4 @@ _(No custom layout or interaction rules added yet. Add user-defined UI/UX requir
 
 - **2026-12-11**: Initialized master rules & system requirements structure in `AGENTS.md`, preserved existing Tailwind CSS v4 styling rules, and added cross-AI bridge pointer files (`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/project-rules.mdc`).
 - **2026-12-11**: Added support for OpenCode (`opencode.json`), Trae (`.trae/rules/project_rules.md`), and Devin (`AGENTS.md` 15 KB size cap), switched all AI rule files to full auto-synced copies via `scripts/sync-rules.mjs` (`npm run sync:rules`), and made automatic syncing mandatory on every rule change.
+- **2026-12-11**: Added SYB Agent panel requirements in Section 3.1 (admin-task suggestions instead of DB audits, Muse-first free-model auto routing, compact-by-default responsive panel) and synced all AI rule files.

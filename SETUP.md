@@ -96,7 +96,7 @@ Note: `VITE_*` values are **build-time** variables for the frontend bundle, wher
    - **AI Assistant (Cloudflare Pages Function `/api/ai`)**:
      - `ZENMUX_API_KEY` – your ZenMux API key (**Secret**, server-side only)
      - `ZENMUX_BASE_URL` – `https://zenmux.ai/api/v1` (optional, defaults to this)
-     - `ZENMUX_MODELS` – `inclusionai/lingsante-3.1-air-vl,z-ai/glm-4.7-flash-free,z-ai/glm-4.6v-flash-free,sapiens-ai/agnes-2.5-flash` (optional)
+     - `ZENMUX_MODELS` – `meta/muse-ember-1.1,inclusionai/lingsante-3.1-air-vl,z-ai/glm-4.7-flash-free,z-ai/glm-4.6v-flash-free,sapiens-ai/agnes-2.5-flash,dots-studio/dots3-note-prev` (optional; Muse is tried first, then free models auto-switch)
    - **Team Invitations (Cloudflare Pages Function `/api/invite`)**:
      - `SUPABASE_URL` – same Supabase project URL
      - `SUPABASE_ANON_KEY` – public anon key

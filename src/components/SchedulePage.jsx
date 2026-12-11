@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowDownToLine,
   CalendarDays,
+  Check,
   ChevronLeft,
   ChevronRight,
   CircleHelp,
@@ -22,6 +23,7 @@ export function SchedulePage({
   setModal,
   onQuickMark,
   onCreateSessionFromTemplate,
+  onApproveSlot,
   onDeleteSlot,
   exportTable,
   fileRef,
@@ -32,6 +34,8 @@ export function SchedulePage({
   const [date, setDate] = useState(today);
   const [kindFilter, setKindFilter] = useState('All');
   const [teacherFilter, setTeacherFilter] = useState('All');
+  const [slotStatusFilter, setSlotStatusFilter] = useState('All');
+  const [includeReviewInWeekly, setIncludeReviewInWeekly] = useState(true);
   const [slotQuery, setSlotQuery] = useState('');
 
   React.useEffect(() => {
@@ -59,30 +63,33 @@ export function SchedulePage({
   const weeklySlots = useMemo(
     () =>
       (data.slots || [])
-        .filter((x) => x.status !== 'Paused')
+        .filter((x) =>
+          includeReviewInWeekly ? ['Active', 'Review'].includes(x.status) : x.status === 'Active'
+        )
         .filter((x) => teacherFilter === 'All' || x.teacher === teacherFilter)
         .filter(
           (x) =>
             !slotQuery.trim() ||
-            [x.studentName, x.teacher, x.weekday, x.time].some((v) =>
+            [x.studentName, x.teacher, x.weekday, x.time, x.status].some((v) =>
               String(v || '').toLowerCase().includes(slotQuery.toLowerCase())
             )
         ),
-    [data.slots, teacherFilter, slotQuery]
+    [data.slots, includeReviewInWeekly, teacherFilter, slotQuery]
   );
 
   const allSlots = useMemo(
     () =>
       (data.slots || [])
+        .filter((x) => slotStatusFilter === 'All' || x.status === slotStatusFilter)
         .filter((x) => teacherFilter === 'All' || x.teacher === teacherFilter)
         .filter(
           (x) =>
             !slotQuery.trim() ||
-            [x.studentName, x.teacher, x.weekday, x.status, x.time].some((v) =>
+            [x.studentName, x.teacher, x.weekday, x.status, x.time, x.notes].some((v) =>
               String(v || '').toLowerCase().includes(slotQuery.toLowerCase())
             )
         ),
-    [data.slots, teacherFilter, slotQuery]
+    [data.slots, slotStatusFilter, teacherFilter, slotQuery]
   );
 
   return (
@@ -195,6 +202,35 @@ export function SchedulePage({
               </>
             )}
 
+            {tab === 'Weekly' && (
+              <button
+                type="button"
+                onClick={() => setIncludeReviewInWeekly((v) => !v)}
+                className={`h-8 rounded-lg border px-2.5 text-xs font-semibold transition ${
+                  includeReviewInWeekly
+                    ? 'border-gold/30 bg-[#f7f1e5] text-gold'
+                    : 'border-line bg-white text-muted'
+                }`}
+              >
+                {includeReviewInWeekly ? 'Showing Review slots' : 'Active slots only'}
+              </button>
+            )}
+
+            {tab === 'Slots' && (
+              <select
+                value={slotStatusFilter}
+                onChange={(e) => setSlotStatusFilter(e.target.value)}
+                className="h-8 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0"
+              >
+                <option value="All">All statuses</option>
+                {['Active', 'Review', 'Paused', 'Closed'].map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            )}
+
             {tab !== 'Daily' && (
               <div className="flex h-8 items-center gap-1.5 rounded-lg border border-line bg-pale px-2.5">
                 <Search size={14} className="text-muted" />
@@ -302,9 +338,14 @@ export function SchedulePage({
                           <td className="px-4 py-3 font-semibold text-ink">{x.name || '—'}</td>
                           <td className="px-4 py-3 text-muted">{x.teacher || 'Unassigned'}</td>
                           <td className="px-4 py-3">
-                            <Badge status={x.studentMark || x.status}>
-                              {x.studentMark || x.status || 'Scheduled'}
-                            </Badge>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge status={x.studentMark || x.status}>
+                                {x.studentMark || x.status || 'Scheduled'}
+                              </Badge>
+                              {x.bookingCheck && x.bookingCheck !== 'Booked' && (
+                                <Badge status={x.bookingCheck}>{x.bookingCheck}</Badge>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-right">
                             <div className="inline-flex items-center gap-1.5">
@@ -387,8 +428,13 @@ export function SchedulePage({
                         >
                           <span className="mt-1 h-7 w-1 shrink-0 rounded-full bg-brand-2" />
                           <div className="min-w-0 flex-1">
-                            <div className="text-[11px] font-semibold text-brand">
+                            <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-brand">
                               <TimeTag t={slot.time} empty="Time not set" compact />
+                              {slot.status === 'Review' && (
+                                <Badge status="Review" className="px-1.5 py-0 text-[9px]">
+                                  Review
+                                </Badge>
+                              )}
                             </div>
                             <b className="mt-0.5 block truncate text-xs font-semibold text-ink">
                               {slot.studentName}
@@ -476,10 +522,24 @@ export function SchedulePage({
                             <TimeTag t={slot.time} />
                           </td>
                           <td className="px-4 py-3">
-                            <Badge status={slot.status}>{slot.status}</Badge>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge status={slot.status}>{slot.status}</Badge>
+                              {slot.setupCheck && slot.setupCheck !== 'Ready' && slot.setupCheck !== 'Closed' && (
+                                <Badge status={slot.setupCheck}>{slot.setupCheck}</Badge>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-right">
                             <div className="inline-flex gap-1.5">
+                              {slot.status === 'Review' && onApproveSlot && slot.teacher && slot.time && (
+                                <Button
+                                  size="sm"
+                                  variant="soft"
+                                  onClick={() => onApproveSlot(slot)}
+                                >
+                                  <Check size={13} /> Activate
+                                </Button>
+                              )}
                               <Button
                                 size="sm"
                                 variant="secondary"

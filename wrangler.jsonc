@@ -10,7 +10,7 @@
   },
   "vars": {
     "ZENMUX_BASE_URL": "https://zenmux.ai/api/v1",
-    "ZENMUX_MODELS": "inclusionai/lingsante-3.1-air-vl,z-ai/glm-4.7-flash-free,z-ai/glm-4.6v-flash-free,sapiens-ai/agnes-2.5-flash"
+    "ZENMUX_MODELS": "meta/muse-ember-1.1,inclusionai/lingsante-3.1-air-vl,z-ai/glm-4.7-flash-free,z-ai/glm-4.6v-flash-free,sapiens-ai/agnes-2.5-flash,dots-studio/dots3-note-prev"
   },
   "observability": {
     "enabled": true,

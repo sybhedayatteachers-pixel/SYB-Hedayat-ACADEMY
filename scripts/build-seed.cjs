@@ -197,6 +197,7 @@ for (let i = 3; i < intake.length; i++) {
     zoom: archive.zoom || '',
     link: '',
     payment,
+    fee: clean(r[20]),
     roll: clean(r[26]),
     age: clean(r[17]),
     gender: clean(r[16]),
@@ -365,7 +366,7 @@ function buildSessions() {
 }
 
 const seed = {
-  version: 3,
+  version: 4,
   students,
   demos,
   leads,

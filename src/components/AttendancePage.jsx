@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Check,
   CheckCheck,
   ChevronLeft,
   ChevronRight,
@@ -14,6 +15,7 @@ import {
   getDaySessions,
   getOverdueSessions,
   getStudentSummary,
+  getTeacherSummary,
   sessionStudentName,
 } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, PageHeader, TimeTag } from './ui.jsx';
@@ -21,6 +23,7 @@ import { Badge, Button, Card, EmptyState, PageHeader, TimeTag } from './ui.jsx';
 export function AttendancePage({
   data,
   onMark,
+  onToggleReviewed,
   onMarkAllPresent,
   onCreateDay,
   setModal,
@@ -104,6 +107,21 @@ export function AttendancePage({
     [data, search, teacherFilter]
   );
 
+  const teacherSummaries = useMemo(
+    () =>
+      (data.teachers || [])
+        .filter((tea) => teacherFilter === 'All' || normalize(tea.name) === normalize(teacherFilter))
+        .filter(
+          (tea) =>
+            !search.trim() ||
+            [tea.name, tea.subjects, tea.status].some((v) =>
+              String(v || '').toLowerCase().includes(search.toLowerCase())
+            )
+        )
+        .map((tea) => ({ teacher: tea, summary: getTeacherSummary(tea, data) })),
+    [data, search, teacherFilter]
+  );
+
   const MarkButtons = ({ row, field }) => (
     <div className="inline-flex gap-1">
       {['Present', 'Absent', 'Excused'].map((v) => {
@@ -169,6 +187,7 @@ export function AttendancePage({
                 ['Week', 'Week'],
                 ['Overdue', `Overdue${overdue.length ? ` (${overdue.length})` : ''}`],
                 ['Students', 'Student summary'],
+                ['Teachers', 'Teacher summary'],
               ].map(([key, label]) => (
                 <button
                   key={key}
@@ -369,6 +388,7 @@ export function AttendancePage({
                         <th className="px-4 py-3">Teacher</th>
                         <th className="px-4 py-3">Student mark</th>
                         <th className="px-4 py-3">Teacher mark</th>
+                        <th className="px-4 py-3">Reviewed</th>
                         <th className="px-4 py-3">Status</th>
                       </tr>
                     </thead>
@@ -387,9 +407,29 @@ export function AttendancePage({
                             <MarkButtons row={r} field="teacherMark" />
                           </td>
                           <td className="px-4 py-3">
-                            <Badge status={r.template ? 'Not created' : stateOf(r)}>
-                              {r.template ? 'Not created' : stateOf(r)}
-                            </Badge>
+                            {onToggleReviewed && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleReviewed(r)}
+                                className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                                  r.reviewed
+                                    ? 'border-brand/40 bg-mint text-brand'
+                                    : 'border-line bg-white text-muted hover:text-ink'
+                                }`}
+                              >
+                                <Check size={12} /> {r.reviewed ? 'OK' : 'Verify'}
+                              </button>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge status={r.template ? 'Not created' : stateOf(r)}>
+                                {r.template ? 'Not created' : stateOf(r)}
+                              </Badge>
+                              {r.bookingCheck && r.bookingCheck !== 'Booked' && (
+                                <Badge status={r.bookingCheck}>{r.bookingCheck}</Badge>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -558,6 +598,42 @@ export function AttendancePage({
                     <td className="px-4 py-3 font-bold text-ink">
                       {summary.attendanceRate !== null ? `${summary.attendanceRate}%` : '—'}
                     </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {/* TEACHER SUMMARY VIEW */}
+        {view === 'Teachers' && (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                  <th className="px-4 py-3">Teacher</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Students</th>
+                  <th className="px-4 py-3">Weekly slots</th>
+                  <th className="px-4 py-3">Classes held</th>
+                  <th className="px-4 py-3">Pending</th>
+                  <th className="px-4 py-3">Today</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {teacherSummaries.map(({ teacher, summary }) => (
+                  <tr key={teacher.id} className="hover:bg-pale/50">
+                    <td className="px-4 py-3 font-semibold text-ink">
+                      {teacher.name}
+                      <div className="text-[10px] font-normal text-muted">{teacher.id}</div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge status={teacher.status}>{teacher.status}</Badge>
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-ink">{summary.students.length}</td>
+                    <td className="px-4 py-3 text-muted">{summary.slots.length}</td>
+                    <td className="px-4 py-3 font-semibold text-brand">{summary.heldCount}</td>
+                    <td className="px-4 py-3 text-gold">{summary.pendingCount}</td>
+                    <td className="px-4 py-3 text-ink">{summary.todaySessions.length}</td>
                   </tr>
                 ))}
               </tbody>

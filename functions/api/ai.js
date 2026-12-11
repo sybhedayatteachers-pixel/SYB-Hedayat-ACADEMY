@@ -1,9 +1,11 @@
 const DEFAULT_BASE_URL = 'https://zenmux.ai/api/v1';
 const DEFAULT_MODELS = [
+  'meta/muse-ember-1.1',
   'inclusionai/lingsante-3.1-air-vl',
   'z-ai/glm-4.7-flash-free',
   'z-ai/glm-4.6v-flash-free',
   'sapiens-ai/agnes-2.5-flash',
+  'dots-studio/dots3-note-prev',
 ];
 
 const CORS_HEADERS = {

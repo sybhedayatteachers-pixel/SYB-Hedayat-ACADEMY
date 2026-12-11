@@ -10,6 +10,11 @@ import {
 
 const MARK_SET = new Set(['Present', 'Absent', 'Excused']);
 
+const cloneTask = (t) => ({
+  ...t,
+  checklist: Array.isArray(t?.checklist) ? t.checklist.map((c) => ({ ...c })) : [],
+});
+
 const cloneData = (d) => ({
   version: Math.max(Number(d?.version) || 1, DATA_VERSION),
   students: Array.isArray(d?.students) ? d.students.map((x) => ({ ...x })) : [],
@@ -19,6 +24,8 @@ const cloneData = (d) => ({
   sessions: Array.isArray(d?.sessions) ? d.sessions.map((x) => ({ ...x })) : [],
   slots: Array.isArray(d?.slots) ? d.slots.map((x) => ({ ...x })) : [],
   zoom: Array.isArray(d?.zoom) ? d.zoom.map((x) => ({ ...x })) : [],
+  tasks: Array.isArray(d?.tasks) ? d.tasks.map(cloneTask) : [],
+  events: Array.isArray(d?.events) ? d.events.map((x) => ({ ...x })) : [],
   users: Array.isArray(d?.users) ? d.users.map((x) => ({ ...x })) : [],
 });
 
@@ -31,12 +38,13 @@ const toMinutes = (t) => {
 export const sessionStudentName = (s) => s?.name || s?.studentName || s?.student || 'Student';
 
 export const deriveSessionStatus = (s) => {
+  if (s?.cancelled) return 'Cancelled';
   if (MARK_SET.has(s?.studentMark) || MARK_SET.has(s?.teacherMark)) return 'Recorded';
   return 'Pending';
 };
 
 export const isSessionPending = (s, refDate = todayISO()) =>
-  Boolean(s?.date) && s.date <= refDate && !MARK_SET.has(s?.studentMark);
+  Boolean(s?.date) && !s?.cancelled && s.date <= refDate && !MARK_SET.has(s?.studentMark);
 
 export function findStudentFor(students, idOrName) {
   if (!idOrName) return null;
@@ -59,7 +67,6 @@ export function findTeacherFor(teachers, idOrName) {
 export function hydrateAndRepairData(raw) {
   const next = cloneData(raw);
 
-  // Build lookup maps
   const studentByNorm = new Map();
   for (const s of next.students) {
     if (s.name) studentByNorm.set(normalize(s.name), s);
@@ -69,7 +76,7 @@ export function hydrateAndRepairData(raw) {
     if (t.name) teacherByNorm.set(normalize(t.name), t);
   }
 
-  // Link slots -> students & teachers, pause slots for non-Enrolled students
+  // Link slots -> students & teachers; respect Active, Review, Paused, Closed statuses
   next.slots = next.slots.map((slot) => {
     const stu =
       (slot.studentId ? next.students.find((s) => s.id === slot.studentId) : null) ||
@@ -81,6 +88,9 @@ export function hydrateAndRepairData(raw) {
       studentName: stu?.name || slot.studentName || '',
       teacherId: tea?.id || slot.teacherId || '',
       teacher: tea?.name || slot.teacher || '',
+      status: ['Active', 'Review', 'Paused', 'Closed'].includes(slot.status)
+        ? slot.status
+        : 'Active',
     };
     if (stu && ['Paused', 'Withdrawn'].includes(stu.status) && updated.status === 'Active') {
       updated.status = 'Paused';
@@ -88,7 +98,7 @@ export function hydrateAndRepairData(raw) {
     return updated;
   });
 
-  // Link sessions -> students & teachers, derive accurate status
+  // Link sessions -> students & teachers, derive status & preserve reviewed flag
   next.sessions = next.sessions.map((sess) => {
     const stu =
       (sess.student ? next.students.find((s) => s.id === sess.student) : null) ||
@@ -103,33 +113,41 @@ export function hydrateAndRepairData(raw) {
       teacher: tea?.name || sess.teacher || '',
       studentMark,
       teacherMark,
+      reviewed: Boolean(sess.reviewed),
     };
     updated.status = deriveSessionStatus(updated);
     return updated;
   });
 
-  // Sync student days from active slots if student has active slots
+  // Sync student days from active slots (fallback to Review slots if no Active slots yet)
   for (const stu of next.students) {
-    const stuSlots = next.slots.filter(
+    const activeSlots = next.slots.filter(
       (sl) =>
-        sl.status !== 'Paused' &&
+        sl.status === 'Active' &&
         (sl.studentId === stu.id || normalize(sl.studentName) === normalize(stu.name))
     );
-    if (stuSlots.length > 0) {
-      const daysOrdered = [...new Set(stuSlots.map((sl) => sl.weekday).filter(Boolean))].sort(
+    const usableSlots = activeSlots.length
+      ? activeSlots
+      : next.slots.filter(
+          (sl) =>
+            sl.status === 'Review' &&
+            (sl.studentId === stu.id || normalize(sl.studentName) === normalize(stu.name))
+        );
+    if (usableSlots.length > 0) {
+      const daysOrdered = [...new Set(usableSlots.map((sl) => sl.weekday).filter(Boolean))].sort(
         (a, b) => WEEKDAYS.indexOf(a) - WEEKDAYS.indexOf(b)
       );
       if (daysOrdered.length) {
         stu.days = daysOrdered.join(', ');
       }
-      if (!stu.time && stuSlots[0].time) stu.time = stuSlots[0].time;
-      if (!stu.teacher && stuSlots[0].teacher) stu.teacher = stuSlots[0].teacher;
+      if (!stu.time && usableSlots[0].time) stu.time = usableSlots[0].time;
+      if (!stu.teacher && usableSlots[0].teacher) stu.teacher = usableSlots[0].teacher;
     }
   }
 
-  // Link Zoom accounts cleanly
+  // Link Zoom accounts cleanly (skip Admin and Test accounts from student/teacher assignment)
   for (const z of next.zoom) {
-    if (!z.person) continue;
+    if (!z.person || z.type === 'Admin' || z.type === 'Test') continue;
     const pNorm = normalize(z.person);
     if (z.type === 'Teacher') {
       const t = teacherByNorm.get(pNorm);
@@ -138,7 +156,7 @@ export function hydrateAndRepairData(raw) {
         if (!t.link && z.meeting) t.link = z.meeting;
         if (z.status === 'Available') z.status = 'Assigned';
       }
-    } else {
+    } else if (z.type === 'Student') {
       const s = studentByNorm.get(pNorm);
       if (s) {
         if (!s.zoom) s.zoom = z.id;
@@ -147,6 +165,24 @@ export function hydrateAndRepairData(raw) {
       }
     }
   }
+
+  // Normalize tasks & events
+  next.tasks = next.tasks.map((t, idx) => ({
+    ...t,
+    id: t.id || `T-${String(idx + 1).padStart(3, '0')}`,
+    category: t.category || 'Operations',
+    priority: t.priority || 'Medium',
+    status: t.status || 'To Do',
+    checklist: Array.isArray(t.checklist) ? t.checklist : [],
+  }));
+
+  next.events = next.events.map((ev, idx) => ({
+    ...ev,
+    id: ev.id || `E-${String(idx + 1).padStart(3, '0')}`,
+    category: ev.category || 'Academy Event',
+    status: ev.status || 'Scheduled',
+    allDay: Boolean(ev.allDay),
+  }));
 
   return next;
 }
@@ -168,7 +204,7 @@ export function recurringFor(date, data) {
 }
 
 export function getDaySessions(date, data) {
-  const persisted = (data?.sessions || []).filter((s) => s.date === date);
+  const persisted = (data?.sessions || []).filter((s) => s.date === date && !s.cancelled);
   const templates = recurringFor(date, data)
     .filter(
       (slot) =>
@@ -191,6 +227,7 @@ export function getDaySessions(date, data) {
       status: 'Not created',
       studentMark: '',
       teacherMark: '',
+      reviewed: false,
       notes: '',
       template: true,
     }));
@@ -206,7 +243,7 @@ export function getPendingAttendance(data, refDate = todayISO()) {
 
 export function getOverdueSessions(data, refDate = todayISO()) {
   return (data?.sessions || [])
-    .filter((s) => s.date && s.date < refDate && !MARK_SET.has(s.studentMark))
+    .filter((s) => s.date && !s.cancelled && s.date < refDate && !MARK_SET.has(s.studentMark))
     .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.time || '').localeCompare(b.time || ''));
 }
 
@@ -229,10 +266,19 @@ export function getStudentSummary(student, data) {
   const zoomAccount = (data?.zoom || []).find(
     (z) => (student.zoom && z.id === student.zoom) || (sNorm && normalize(z.person) === sNorm)
   );
+  const tasks = (data?.tasks || []).filter(
+    (t) =>
+      t.linkedId === student.id ||
+      (sNorm && normalize(t.linkedName).includes(sNorm))
+  );
+  const events = (data?.events || []).filter(
+    (ev) => sNorm && normalize(ev.student) === sNorm
+  );
 
   return {
     slots,
     activeSlots: slots.filter((sl) => sl.status === 'Active'),
+    reviewSlots: slots.filter((sl) => sl.status === 'Review'),
     sessions,
     present,
     absent,
@@ -241,6 +287,8 @@ export function getStudentSummary(student, data) {
     attendanceRate,
     pendingCount,
     zoomAccount,
+    tasks,
+    events,
   };
 }
 
@@ -251,7 +299,7 @@ export function getTeacherSummary(teacher, data) {
     (s) => tNorm && normalize(s.teacher) === tNorm && s.status === 'Enrolled'
   );
   const slots = (data?.slots || []).filter(
-    (sl) => tNorm && normalize(sl.teacher) === tNorm && sl.status === 'Active'
+    (sl) => tNorm && normalize(sl.teacher) === tNorm && ['Active', 'Review'].includes(sl.status)
   );
   const todaySessions = getDaySessions(todayISO(), data).filter(
     (s) => tNorm && normalize(s.teacher) === tNorm
@@ -262,8 +310,376 @@ export function getTeacherSummary(teacher, data) {
   const zoomAccount = (data?.zoom || []).find(
     (z) => (teacher.zoom && z.id === teacher.zoom) || (tNorm && normalize(z.person) === tNorm)
   );
+  const sessions = (data?.sessions || []).filter(
+    (s) => tNorm && normalize(s.teacher) === tNorm && !s.cancelled
+  );
+  const heldCount = sessions.filter((s) => s.teacherMark === 'Present').length;
+  const pendingCount = sessions.filter((s) => isSessionPending(s)).length;
 
-  return { students, slots, todaySessions, upcomingDemos, zoomAccount };
+  return { students, slots, todaySessions, upcomingDemos, zoomAccount, heldCount, pendingCount };
+}
+
+export function checkTeacherAvailability(data, teacherName, date, startTime, endTime, excludeId = '') {
+  const tNorm = normalize(teacherName);
+  if (!tNorm || !date || !startTime) {
+    return { available: true, conflict: null, label: 'Unchecked' };
+  }
+  const start = toMinutes(startTime);
+  if (start == null) return { available: true, conflict: null, label: 'Unchecked' };
+  const end = endTime ? toMinutes(endTime) : start + 30;
+
+  const weekday = new Date(`${date}T12:00:00`).toLocaleDateString('en', { weekday: 'long' });
+
+  const candidates = [
+    ...(data?.sessions || [])
+      .filter((s) => s.id !== excludeId && !s.cancelled && s.date === date && s.time && normalize(s.teacher) === tNorm)
+      .map((s) => ({
+        kind: 'Session',
+        id: s.id,
+        label: s.name || s.id,
+        start: toMinutes(s.time),
+        end: s.end ? toMinutes(s.end) : toMinutes(s.time) + (Number(s.duration) || 30),
+        time: s.time,
+      })),
+    ...(data?.demos || [])
+      .filter((d) => d.id !== excludeId && d.status !== 'Cancelled' && d.date === date && d.time && normalize(d.teacher) === tNorm)
+      .map((d) => ({
+        kind: 'Demo',
+        id: d.id,
+        label: d.name || d.id,
+        start: toMinutes(d.time),
+        end: d.end ? toMinutes(d.end) : toMinutes(d.time) + 30,
+        time: d.time,
+      })),
+    ...(data?.slots || [])
+      .filter(
+        (sl) =>
+          sl.id !== excludeId &&
+          sl.status === 'Active' &&
+          sl.weekday === weekday &&
+          sl.time &&
+          normalize(sl.teacher) === tNorm &&
+          (!sl.from || sl.from <= date) &&
+          (!sl.until || sl.until >= date)
+      )
+      .map((sl) => ({
+        kind: 'Timetable',
+        id: sl.id,
+        label: sl.studentName || sl.id,
+        start: toMinutes(sl.time),
+        end: sl.end ? toMinutes(sl.end) : toMinutes(sl.time) + (Number(sl.duration) || 30),
+        time: sl.time,
+      })),
+    ...(data?.events || [])
+      .filter((ev) => ev.id !== excludeId && ev.status !== 'Cancelled' && !ev.allDay && ev.date === date && ev.time && normalize(ev.teacher) === tNorm)
+      .map((ev) => ({
+        kind: 'Event',
+        id: ev.id,
+        label: ev.title,
+        start: toMinutes(ev.time),
+        end: ev.end ? toMinutes(ev.end) : toMinutes(ev.time) + 30,
+        time: ev.time,
+      })),
+  ];
+
+  const conflict = candidates.find(
+    (c) => c.start != null && c.end != null && start < c.end && c.start < end
+  );
+  if (conflict) {
+    return {
+      available: false,
+      conflict,
+      label: `UNAVAILABLE · Conflict (${conflict.kind}: ${conflict.label} at ${conflict.time})`,
+    };
+  }
+  return { available: true, conflict: null, label: 'Available' };
+}
+
+export function getAutoOperationalTasks(data, refDate = todayISO()) {
+  const alerts = [];
+
+  // 1. Enrolled students needing payment verification, teacher, or active slots
+  for (const stu of (data?.students || []).filter((s) => s.status === 'Enrolled')) {
+    if (stu.payment === 'Due') {
+      alerts.push({
+        id: `AUTO-PAY-${stu.id}`,
+        title: `Verify payment for ${stu.name}`,
+        detail: stu.paymentProofLabel
+          ? `Proof uploaded (${stu.paymentProofLabel}) — confirm Month-1 payment.`
+          : 'No verified payment recorded yet for Month 1.',
+        category: 'Payment',
+        priority: stu.paymentProof ? 'High' : 'Urgent',
+        linkedTable: 'students',
+        linkedId: stu.id,
+        linkedName: stu.name,
+        targetPage: 'Students',
+        actionLabel: 'Open student',
+      });
+    }
+    if (!stu.teacher) {
+      alerts.push({
+        id: `AUTO-TEA-${stu.id}`,
+        title: `Assign class teacher for ${stu.name}`,
+        detail: `${stu.course || 'Course'} · ${stu.plan || 'Plan'} has no assigned teacher yet.`,
+        category: 'Enrollment',
+        priority: 'Urgent',
+        linkedTable: 'students',
+        linkedId: stu.id,
+        linkedName: stu.name,
+        targetPage: 'Students',
+        actionLabel: 'Assign teacher',
+      });
+    }
+    const stuSlots = (data?.slots || []).filter(
+      (sl) =>
+        (sl.studentId === stu.id || normalize(sl.studentName) === normalize(stu.name)) &&
+        sl.status !== 'Closed' &&
+        sl.status !== 'Paused'
+    );
+    if (stuSlots.length === 0) {
+      alerts.push({
+        id: `AUTO-SLOT-${stu.id}`,
+        title: `Create weekly timetable for ${stu.name}`,
+        detail: `Enrolled student has 0 weekly timetable slots (${stu.plan || stu.days || 'plan TBD'}).`,
+        category: 'Timetable',
+        priority: 'High',
+        linkedTable: 'students',
+        linkedId: stu.id,
+        linkedName: stu.name,
+        targetPage: 'Schedule',
+        actionLabel: 'Open timetable',
+      });
+    }
+  }
+
+  // 2. Weekly timetable slots in Review status
+  const reviewSlotsByStu = new Map();
+  for (const sl of (data?.slots || []).filter((s) => s.status === 'Review')) {
+    const key = sl.studentName || sl.studentId;
+    if (!reviewSlotsByStu.has(key)) reviewSlotsByStu.set(key, []);
+    reviewSlotsByStu.get(key).push(sl);
+  }
+  for (const [stuName, slList] of reviewSlotsByStu.entries()) {
+    const missingTime = slList.some((x) => !x.time || !x.teacher);
+    alerts.push({
+      id: `AUTO-REV-${normalize(stuName)}`,
+      title: `Review ${slList.length} timetable slot${slList.length > 1 ? 's' : ''} for ${stuName}`,
+      detail: missingTime
+        ? `${slList.map((x) => x.weekday).join(', ')} — missing teacher or PKT start time.`
+        : `${slList.map((x) => x.weekday).join(', ')} (${slList[0].time} PKT) awaiting confirmation.`,
+      category: 'Timetable',
+      priority: missingTime ? 'High' : 'Medium',
+      linkedTable: 'slots',
+      linkedId: slList[0].id,
+      linkedName: stuName,
+      targetPage: 'Schedule',
+      actionLabel: 'Review slots',
+    });
+  }
+
+  // 3. Demos needing teacher or follow-up
+  for (const d of data?.demos || []) {
+    if (d.status === 'Scheduled' && !d.teacher) {
+      alerts.push({
+        id: `AUTO-DEMO-TEA-${d.id}`,
+        title: `Assign teacher for demo: ${d.name}`,
+        detail: `${d.date} ${d.time || ''} PKT · ${d.course || 'Trial class'}`,
+        category: 'Demo Follow-up',
+        priority: d.date >= refDate ? 'Urgent' : 'High',
+        linkedTable: 'demos',
+        linkedId: d.id,
+        linkedName: d.name,
+        targetPage: 'Demos',
+        actionLabel: 'Assign demo',
+      });
+    } else if (d.status === 'Done' && d.enrollment === 'Pending') {
+      alerts.push({
+        id: `AUTO-DEMO-ENR-${d.id}`,
+        title: `Enrollment follow-up after demo: ${d.name}`,
+        detail: `${d.teacher || 'Teacher'} completed demo on ${d.date}. ${d.notes || 'Confirm enrollment or payment.'}`,
+        category: 'Demo Follow-up',
+        priority: 'Medium',
+        linkedTable: 'demos',
+        linkedId: d.id,
+        linkedName: d.name,
+        targetPage: 'Demos',
+        actionLabel: 'Follow up',
+      });
+    }
+  }
+
+  // 4. Overdue unmarked sessions & unreviewed attendance
+  const overdue = getOverdueSessions(data, refDate);
+  if (overdue.length > 0) {
+    alerts.push({
+      id: 'AUTO-ATT-OVERDUE',
+      title: `Clear ${overdue.length} overdue attendance session${overdue.length === 1 ? '' : 's'}`,
+      detail: `Oldest pending session: ${overdue[overdue.length - 1]?.name} (${overdue[overdue.length - 1]?.date}).`,
+      category: 'Attendance',
+      priority: overdue.length >= 10 ? 'Urgent' : 'High',
+      linkedTable: 'sessions',
+      linkedId: overdue[0]?.id || '',
+      linkedName: overdue[0]?.name || '',
+      targetPage: 'Attendance',
+      actionLabel: 'Mark overdue',
+    });
+  }
+
+  const unreviewed = (data?.sessions || []).filter(
+    (s) => !s.cancelled && (MARK_SET.has(s.studentMark) || MARK_SET.has(s.teacherMark)) && !s.reviewed
+  );
+  if (unreviewed.length > 0) {
+    alerts.push({
+      id: 'AUTO-ATT-REVIEW',
+      title: `Finalize Reviewed ✓ on ${unreviewed.length} marked session${unreviewed.length === 1 ? '' : 's'}`,
+      detail: unreviewed.map((s) => `${s.name} (${s.date})`).slice(0, 3).join(', '),
+      category: 'Attendance',
+      priority: 'Medium',
+      linkedTable: 'sessions',
+      linkedId: unreviewed[0]?.id || '',
+      linkedName: unreviewed[0]?.name || '',
+      targetPage: 'Attendance',
+      actionLabel: 'Review attendance',
+    });
+  }
+
+  // 5. Blocked overlap sessions
+  const blocked = (data?.sessions || []).filter(
+    (s) => !s.cancelled && /blocked|overlap/i.test(s.bookingCheck || '')
+  );
+  if (blocked.length > 0) {
+    alerts.push({
+      id: 'AUTO-SESS-OVERLAP',
+      title: `Resolve ${blocked.length} overlapping session booking${blocked.length === 1 ? '' : 's'}`,
+      detail: blocked.map((s) => `${s.name} (${s.date} ${s.time || ''})`).slice(0, 3).join(', '),
+      category: 'Timetable',
+      priority: 'High',
+      linkedTable: 'sessions',
+      linkedId: blocked[0]?.id || '',
+      linkedName: blocked[0]?.name || '',
+      targetPage: 'Attendance',
+      actionLabel: 'Inspect overlaps',
+    });
+  }
+
+  const rank = { Urgent: 0, High: 1, Medium: 2, Low: 3 };
+  return alerts.sort((a, b) => (rank[a.priority] ?? 9) - (rank[b.priority] ?? 9));
+}
+
+export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
+  const activeLayers = layers || { events: true, demos: true, classes: false, tasks: true };
+  const inRange = (d) => (!startDate || d >= startDate) && (!endDate || d <= endDate);
+  const items = [];
+
+  if (activeLayers.events) {
+    for (const ev of data?.events || []) {
+      if (!ev.date || !inRange(ev.date)) continue;
+      items.push({
+        uid: `ev-${ev.id}`,
+        layer: 'events',
+        sourceTable: 'events',
+        sourceId: ev.id,
+        title: ev.title,
+        subtitle: ev.location || ev.attendees || ev.category,
+        category: ev.category || 'Academy Event',
+        date: ev.date,
+        time: ev.allDay ? '' : ev.time || '',
+        end: ev.allDay ? '' : ev.end || '',
+        allDay: Boolean(ev.allDay),
+        status: ev.status || 'Scheduled',
+        teacher: ev.teacher || '',
+        student: ev.student || '',
+        link: ev.link || '',
+        raw: ev,
+      });
+    }
+  }
+
+  if (activeLayers.demos) {
+    for (const dm of data?.demos || []) {
+      if (!dm.date || dm.status === 'Cancelled' || !inRange(dm.date)) continue;
+      items.push({
+        uid: `dm-${dm.id}`,
+        layer: 'demos',
+        sourceTable: 'demos',
+        sourceId: dm.id,
+        title: `Demo: ${dm.name}`,
+        subtitle: dm.course || 'Trial session',
+        category: 'Demo',
+        date: dm.date,
+        time: dm.time || '',
+        end: dm.end || '',
+        allDay: !dm.time,
+        status: dm.status || 'Scheduled',
+        teacher: dm.teacher || dm.backup1 || '',
+        student: dm.name,
+        link: '',
+        raw: dm,
+      });
+    }
+  }
+
+  if (activeLayers.tasks) {
+    for (const t of data?.tasks || []) {
+      if (!t.dueDate || t.status === 'Done' || !inRange(t.dueDate)) continue;
+      items.push({
+        uid: `tk-${t.id}`,
+        layer: 'tasks',
+        sourceTable: 'tasks',
+        sourceId: t.id,
+        title: `Task: ${t.title}`,
+        subtitle: `${t.priority} · ${t.category}`,
+        category: 'Task Deadline',
+        date: t.dueDate,
+        time: t.dueTime || '',
+        end: '',
+        allDay: !t.dueTime,
+        status: t.priority || t.status,
+        teacher: t.assignee || '',
+        student: t.linkedName || '',
+        link: '',
+        raw: t,
+      });
+    }
+  }
+
+  if (activeLayers.classes && startDate && endDate) {
+    let cursor = startDate;
+    let guard = 0;
+    while (cursor <= endDate && guard < 45) {
+      const daySessions = getDaySessions(cursor, data);
+      for (const s of daySessions) {
+        items.push({
+          uid: `cl-${cursor}-${s.id}`,
+          layer: 'classes',
+          sourceTable: 'sessions',
+          sourceId: s.id,
+          title: `Class: ${sessionStudentName(s)}`,
+          subtitle: s.teacher || 'Teacher unassigned',
+          category: 'Class',
+          date: cursor,
+          time: s.time || '',
+          end: s.end || '',
+          allDay: !s.time,
+          status: s.studentMark || s.status || 'Scheduled',
+          teacher: s.teacher || '',
+          student: sessionStudentName(s),
+          link: '',
+          raw: s,
+        });
+      }
+      const dt = new Date(`${cursor}T12:00:00`);
+      dt.setDate(dt.getDate() + 1);
+      cursor = dt.toLocaleDateString('en-CA');
+      guard++;
+    }
+  }
+
+  return items.sort(
+    (a, b) =>
+      (a.date || '').localeCompare(b.date || '') ||
+      (a.allDay === b.allDay ? (a.time || '').localeCompare(b.time || '') : a.allDay ? -1 : 1)
+  );
 }
 
 function checkBookingConflict(data, table, clean, existingId) {
@@ -275,7 +691,7 @@ function checkBookingConflict(data, table, clean, existingId) {
     const teacherNorm = normalize(clean.teacher);
 
     const pool = [
-      ...(data.sessions || []).map((x) => ({ ...x, _table: 'sessions' })),
+      ...(data.sessions || []).filter((x) => !x.cancelled).map((x) => ({ ...x, _table: 'sessions' })),
       ...(data.demos || []).filter((x) => x.status !== 'Cancelled').map((x) => ({ ...x, _table: 'demos' })),
     ];
 
@@ -296,7 +712,7 @@ function checkBookingConflict(data, table, clean, existingId) {
     }
   }
 
-  if (table === 'slots' && clean.weekday && clean.time && clean.status !== 'Paused') {
+  if (table === 'slots' && clean.weekday && clean.time && !['Paused', 'Closed'].includes(clean.status)) {
     const start = toMinutes(clean.time);
     if (start == null) return null;
     const end = start + (Number(clean.duration) || 30);
@@ -304,7 +720,7 @@ function checkBookingConflict(data, table, clean, existingId) {
     const teaNorm = normalize(clean.teacher);
 
     const clash = (data.slots || []).find((x) => {
-      if (x.id === existingId || x.status === 'Paused') return false;
+      if (x.id === existingId || ['Paused', 'Closed'].includes(x.status)) return false;
       if (x.weekday !== clean.weekday || !x.time) return false;
       const sameTeacher = teaNorm && normalize(x.teacher) === teaNorm;
       const sameStudent = stuNorm && normalize(x.studentName) === stuNorm;
@@ -343,20 +759,20 @@ function recomputeStudentDaysFromSlots(next, studentId, studentName) {
   );
   if (sIdx < 0) return;
   const stu = next.students[sIdx];
-  const activeSlots = next.slots.filter(
+  const usableSlots = next.slots.filter(
     (sl) =>
-      sl.status !== 'Paused' &&
+      !['Paused', 'Closed'].includes(sl.status) &&
       ((studentId && sl.studentId === stu.id) || normalize(sl.studentName) === normalize(stu.name))
   );
-  if (activeSlots.length > 0) {
-    const daysOrdered = [...new Set(activeSlots.map((sl) => sl.weekday).filter(Boolean))].sort(
+  if (usableSlots.length > 0) {
+    const daysOrdered = [...new Set(usableSlots.map((sl) => sl.weekday).filter(Boolean))].sort(
       (a, b) => WEEKDAYS.indexOf(a) - WEEKDAYS.indexOf(b)
     );
     next.students[sIdx] = {
       ...stu,
       days: daysOrdered.join(', '),
-      time: activeSlots[0].time || stu.time || '',
-      teacher: activeSlots[0].teacher || stu.teacher || '',
+      time: usableSlots[0].time || stu.time || '',
+      teacher: usableSlots[0].teacher || stu.teacher || '',
     };
   }
 }
@@ -384,6 +800,7 @@ export function upsertRecord(data, table, record) {
       clean.student = stu.id;
       clean.name = stu.name;
     }
+    clean.reviewed = Boolean(clean.reviewed);
     clean.status = deriveSessionStatus(clean);
   }
 
@@ -405,6 +822,21 @@ export function upsertRecord(data, table, record) {
     }
   }
 
+  if (table === 'tasks') {
+    clean.category = clean.category || 'Operations';
+    clean.priority = clean.priority || 'Medium';
+    clean.status = clean.status || 'To Do';
+    clean.checklist = Array.isArray(clean.checklist) ? clean.checklist : [];
+    if (clean.status === 'Done' && !clean.completedAt) clean.completedAt = today;
+    if (clean.status !== 'Done') clean.completedAt = '';
+  }
+
+  if (table === 'events') {
+    clean.category = clean.category || 'Academy Event';
+    clean.status = clean.status || 'Scheduled';
+    clean.allDay = Boolean(clean.allDay);
+  }
+
   const oldRecord = existingId ? next[table].find((x) => x.id === existingId) : null;
   let saved;
 
@@ -412,20 +844,17 @@ export function upsertRecord(data, table, record) {
     saved = { ...oldRecord, ...clean };
     next[table] = next[table].map((x) => (x.id === existingId ? saved : x));
   } else {
-    const prefix =
-      table === 'students'
-        ? 'P'
-        : table === 'demos'
-          ? 'D'
-          : table === 'leads'
-            ? 'L'
-            : table === 'sessions'
-              ? 'S'
-              : table === 'slots'
-                ? 'W'
-                : table === 'teachers'
-                  ? 'Tutor'
-                  : 'ID';
+    const prefixMap = {
+      students: 'P',
+      demos: 'D',
+      leads: 'L',
+      sessions: 'S',
+      slots: 'W',
+      teachers: 'Tutor',
+      tasks: 'T',
+      events: 'E',
+    };
+    const prefix = prefixMap[table] || 'ID';
     saved = { ...clean, id: clean.id || genId(prefix) };
     next[table] = [saved, ...next[table]];
   }
@@ -435,7 +864,6 @@ export function upsertRecord(data, table, record) {
     const oldNameNorm = normalize(oldRecord?.name);
     const newName = saved.name;
 
-    // 1. Name rename cascade
     if (oldRecord && oldNameNorm && normalize(newName) !== oldNameNorm) {
       next.slots = next.slots.map((sl) =>
         sl.studentId === saved.id || normalize(sl.studentName) === oldNameNorm
@@ -453,13 +881,21 @@ export function upsertRecord(data, table, record) {
       next.zoom = next.zoom.map((z) =>
         z.type === 'Student' && normalize(z.person) === oldNameNorm ? { ...z, person: newName } : z
       );
+      next.tasks = next.tasks.map((tk) =>
+        tk.linkedId === saved.id || normalize(tk.linkedName) === oldNameNorm
+          ? { ...tk, linkedName: newName }
+          : tk
+      );
+      next.events = next.events.map((ev) =>
+        normalize(ev.student) === oldNameNorm ? { ...ev, student: newName } : ev
+      );
     }
 
-    // 2. Status cascade (Paused / Withdrawn / Enrolled)
     const isStopped = ['Paused', 'Withdrawn'].includes(saved.status);
     if (isStopped) {
       next.slots = next.slots.map((sl) =>
-        sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)
+        (sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)) &&
+        sl.status !== 'Closed'
           ? { ...sl, status: 'Paused' }
           : sl
       );
@@ -476,16 +912,18 @@ export function upsertRecord(data, table, record) {
       }
     } else if (oldRecord && ['Paused', 'Withdrawn'].includes(oldRecord.status) && saved.status === 'Enrolled') {
       next.slots = next.slots.map((sl) =>
-        sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)
+        (sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)) &&
+        sl.status === 'Paused'
           ? { ...sl, status: 'Active' }
           : sl
       );
     }
 
-    // 3. Days / Time / Teacher sync to slots
     const targetDays = parseWeekdays(saved.days);
     const stuSlots = next.slots.filter(
-      (sl) => sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)
+      (sl) =>
+        (sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)) &&
+        sl.status !== 'Closed'
     );
 
     if (targetDays.length > 0 && (saved.time || stuSlots.length > 0)) {
@@ -497,14 +935,17 @@ export function upsertRecord(data, table, record) {
         const existingSlot = next.slots.find(
           (sl) =>
             (sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)) &&
-            sl.weekday === day
+            sl.weekday === day &&
+            sl.status !== 'Closed'
         );
         if (existingSlot) {
           existingSlot.studentId = saved.id;
           existingSlot.studentName = saved.name;
           if (saved.teacher) existingSlot.teacher = saved.teacher;
           if (saved.time) existingSlot.time = saved.time;
-          existingSlot.status = slotStatus;
+          if (existingSlot.status !== 'Review' || (saved.teacher && saved.time)) {
+            existingSlot.status = slotStatus;
+          }
         } else if (targetTime) {
           next.slots.push({
             id: genId('W'),
@@ -521,11 +962,11 @@ export function upsertRecord(data, table, record) {
         }
       }
 
-      // Pause slots for weekdays removed from student's plan
       if (oldRecord && oldRecord.days !== saved.days) {
         for (const sl of next.slots) {
           if (
             (sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)) &&
+            sl.status !== 'Closed' &&
             !targetDays.includes(sl.weekday)
           ) {
             sl.status = 'Paused';
@@ -534,14 +975,16 @@ export function upsertRecord(data, table, record) {
       }
     } else if (stuSlots.length > 0 && (saved.teacher || saved.time)) {
       for (const sl of next.slots) {
-        if (sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)) {
+        if (
+          (sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name)) &&
+          sl.status !== 'Closed'
+        ) {
           if (saved.teacher) sl.teacher = saved.teacher;
           if (saved.time) sl.time = saved.time;
         }
       }
     }
 
-    // 4. Cascade teacher/time to today & future pending sessions
     next.sessions = next.sessions.map((ss) => {
       if (
         (ss.student === saved.id || normalize(ss.name) === normalize(saved.name)) &&
@@ -560,13 +1003,11 @@ export function upsertRecord(data, table, record) {
       return ss;
     });
 
-    // 5. Sync Zoom
     syncZoomBinding(next, saved.name, 'Student', saved.zoom, saved.link);
   }
 
   if (table === 'slots') {
     recomputeStudentDaysFromSlots(next, saved.studentId, saved.studentName);
-    // Sync future pending sessions for that student on that weekday
     next.sessions = next.sessions.map((ss) => {
       if (ss.date < today || MARK_SET.has(ss.studentMark) || MARK_SET.has(ss.teacherMark)) return ss;
       const d = new Date(`${ss.date}T12:00:00`);
@@ -580,6 +1021,7 @@ export function upsertRecord(data, table, record) {
           teacher: saved.teacher || ss.teacher,
           time: saved.time || ss.time,
           duration: saved.duration || ss.duration,
+          bookingCheck: saved.status === 'Active' ? 'Booked' : ss.bookingCheck,
         };
       }
       return ss;
@@ -612,6 +1054,12 @@ export function upsertRecord(data, table, record) {
       next.zoom = next.zoom.map((z) =>
         z.type === 'Teacher' && normalize(z.person) === oldNorm ? { ...z, person: newName } : z
       );
+      next.tasks = next.tasks.map((tk) =>
+        normalize(tk.assignee) === oldNorm ? { ...tk, assignee: newName } : tk
+      );
+      next.events = next.events.map((ev) =>
+        normalize(ev.teacher) === oldNorm ? { ...ev, teacher: newName } : ev
+      );
     }
     syncZoomBinding(next, saved.name, 'Teacher', saved.zoom, saved.link);
   }
@@ -619,13 +1067,18 @@ export function upsertRecord(data, table, record) {
   if (table === 'demos') {
     const dNorm = normalize(saved.name);
     const leadIdx = next.leads.findIndex(
-      (l) => (dNorm && normalize(l.name) === dNorm) || (saved.contact && l.contact === saved.contact)
+      (l) =>
+        l.demoId === saved.id ||
+        (dNorm && normalize(l.name) === dNorm) ||
+        (saved.contact && l.contact === saved.contact)
     );
     if (leadIdx >= 0) {
       const targetStatus =
         saved.enrollment === 'Enrolled' || saved.status === 'Successful'
           ? 'Converted'
-          : 'Demo Booked';
+          : saved.status === 'Not joining'
+            ? 'Not Interested'
+            : 'Demo Booked';
       next.leads[leadIdx] = {
         ...next.leads[leadIdx],
         status: targetStatus,
@@ -642,7 +1095,7 @@ export function upsertRecord(data, table, record) {
           ? { ...t, zoom: saved.id, link: saved.meeting || t.link }
           : t
       );
-    } else if (pNorm) {
+    } else if (saved.type === 'Student' && pNorm) {
       next.students = next.students.map((s) =>
         normalize(s.name) === pNorm
           ? { ...s, zoom: saved.id, link: saved.meeting || s.link }
@@ -691,7 +1144,7 @@ export function deleteRecordSynced(data, table, row) {
       next.teachers = next.teachers.map((t) =>
         t.zoom === row.id || (pNorm && normalize(t.name) === pNorm) ? { ...t, zoom: '' } : t
       );
-    } else {
+    } else if (row.type === 'Student') {
       next.students = next.students.map((s) =>
         s.zoom === row.id || (pNorm && normalize(s.name) === pNorm) ? { ...s, zoom: '' } : s
       );
@@ -716,6 +1169,7 @@ export function markSessionFields(data, row, patch) {
       teacher: row.teacher || '',
       studentMark: '',
       teacherMark: '',
+      reviewed: false,
       notes: '',
       ...patch,
     };
@@ -745,6 +1199,81 @@ export function markSessionAttendance(data, row, field, value) {
   return markSessionFields(data, row, { [field]: value });
 }
 
+export function toggleSessionReviewed(data, row) {
+  if (row.template) {
+    return markSessionFields(data, row, {
+      studentMark: row.studentMark || 'Present',
+      teacherMark: row.teacherMark || 'Present',
+      reviewed: true,
+    });
+  }
+  return markSessionFields(data, row, { reviewed: !row.reviewed });
+}
+
+export function approveReviewSlot(data, slotRow) {
+  if (!slotRow) return { ok: false, error: 'Slot not found.' };
+  if (!slotRow.teacher || !slotRow.time) {
+    return { ok: false, error: 'Assign both a teacher and start time (PKT) before activating this slot.' };
+  }
+  const res = upsertRecord(data, 'slots', {
+    ...slotRow,
+    _existing: slotRow.id,
+    status: 'Active',
+    setupCheck: 'Ready',
+  });
+  if (!res.ok) return res;
+
+  // Clear "Review weekday" warning on matching sessions
+  const next = cloneData(res.data);
+  next.sessions = next.sessions.map((ss) =>
+    ss.slotId === slotRow.id && /review/i.test(ss.bookingCheck || '')
+      ? { ...ss, bookingCheck: 'Booked', bookingReadiness: 'Ready' }
+      : ss
+  );
+  return { ok: true, data: next, slot: res.record };
+}
+
+export function toggleTaskStatus(data, taskId, nextStatus) {
+  const next = cloneData(data);
+  const today = todayISO();
+  next.tasks = next.tasks.map((t) => {
+    if (t.id !== taskId) return t;
+    const status = nextStatus || (t.status === 'Done' ? 'To Do' : 'Done');
+    return {
+      ...t,
+      status,
+      completedAt: status === 'Done' ? today : '',
+    };
+  });
+  return next;
+}
+
+export function toggleTaskChecklistItem(data, taskId, itemId) {
+  const next = cloneData(data);
+  next.tasks = next.tasks.map((t) => {
+    if (t.id !== taskId) return t;
+    return {
+      ...t,
+      checklist: (t.checklist || []).map((c) => (c.id === itemId ? { ...c, done: !c.done } : c)),
+    };
+  });
+  return next;
+}
+
+export function addTaskChecklistItem(data, taskId, text) {
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return data;
+  const next = cloneData(data);
+  next.tasks = next.tasks.map((t) => {
+    if (t.id !== taskId) return t;
+    return {
+      ...t,
+      checklist: [...(t.checklist || []), { id: genId('C'), text: cleanText, done: false }],
+    };
+  });
+  return next;
+}
+
 export function createSessionsForDate(data, date) {
   const next = cloneData(data);
   const dayRows = getDaySessions(date, next).filter((r) => r.template);
@@ -764,6 +1293,7 @@ export function createSessionsForDate(data, date) {
       status: 'Pending',
       studentMark: '',
       teacherMark: '',
+      reviewed: false,
       notes: '',
     };
   });
@@ -805,6 +1335,7 @@ export function markAllPresentForDate(data, date, filterTeacher = '') {
         status: 'Recorded',
         studentMark: 'Present',
         teacherMark: 'Present',
+        reviewed: false,
         notes: '',
       };
     });
@@ -826,9 +1357,12 @@ export function enrollStudentFromDemo(data, demoId, overrides = {}) {
     joined: overrides.joined || todayISO(),
     status: 'Enrolled',
     contact: overrides.contact || demo.contact || '',
+    whatsapp: overrides.whatsapp || demo.whatsapp || '',
     days: overrides.days || '',
     time: overrides.time || demo.time || '',
     payment: overrides.payment || (demo.payment === 'Paid' ? 'Paid' : 'Due'),
+    fee: overrides.fee || demo.fee || existingStu?.fee || '',
+    sourceDemoId: demo.id,
   };
 
   const stuResult = upsertRecord(data, 'students', studentPayload);
@@ -843,7 +1377,16 @@ export function enrollStudentFromDemo(data, demoId, overrides = {}) {
   });
   if (!demoResult.ok) return demoResult;
 
-  return { ok: true, data: demoResult.data, student: stuResult.record };
+  // Auto-complete any demo follow-up task linked to this demo
+  const next = cloneData(demoResult.data);
+  const today = todayISO();
+  next.tasks = next.tasks.map((t) =>
+    t.linkedTable === 'demos' && t.linkedId === demo.id && t.status !== 'Done'
+      ? { ...t, status: 'Done', completedAt: today }
+      : t
+  );
+
+  return { ok: true, data: next, student: stuResult.record };
 }
 
 export function convertLeadToDemo(data, leadId, demoOverrides = {}) {
@@ -855,6 +1398,8 @@ export function convertLeadToDemo(data, leadId, demoOverrides = {}) {
     date: demoOverrides.date || todayISO(),
     time: demoOverrides.time || '',
     contact: lead.contact || '',
+    whatsapp: lead.whatsapp || '',
+    age: lead.age || '',
     course: lead.course || '',
     teacher: demoOverrides.teacher || lead.teacher || '',
     backup1: demoOverrides.backup1 || lead.teacher || '',
@@ -872,16 +1417,15 @@ export function auditAndRepairDatabase(data) {
   const issues = [];
   const raw = cloneData(data);
 
-  // 1. Check slots missing student link or belonging to paused/withdrawn student
   for (const sl of raw.slots) {
     const stu = findStudentFor(raw.students, sl.studentId || sl.studentName);
-    if (!stu) {
+    if (!stu && sl.status !== 'Closed') {
       issues.push({
         severity: 'warning',
         category: 'Unlinked slot',
         message: `Slot ${sl.id} (${sl.studentName}, ${sl.weekday}) has no matching student in Students roster.`,
       });
-    } else {
+    } else if (stu) {
       if (!sl.studentId) {
         issues.push({
           severity: 'info',
@@ -897,10 +1441,17 @@ export function auditAndRepairDatabase(data) {
         });
       }
     }
+    if (sl.status === 'Review') {
+      issues.push({
+        severity: 'warning',
+        category: 'Review slot',
+        message: `Slot ${sl.id} (${sl.studentName} · ${sl.weekday} ${sl.time || 'time TBD'}) requires review.`,
+      });
+    }
   }
 
-  // 2. Check sessions missing student link or wrong status
   for (const ss of raw.sessions) {
+    if (ss.cancelled) continue;
     const stu = findStudentFor(raw.students, ss.student || ss.name);
     if (!ss.student && stu) {
       issues.push({
@@ -917,9 +1468,15 @@ export function auditAndRepairDatabase(data) {
         message: `Session ${ss.id} (${ss.name}) has status "${ss.status}" instead of "${expectedStatus}".`,
       });
     }
+    if (/blocked|overlap/i.test(ss.bookingCheck || '')) {
+      issues.push({
+        severity: 'high',
+        category: 'Booking overlap',
+        message: `Session ${ss.id} (${ss.name} · ${ss.date} ${ss.time}) has ${ss.bookingCheck}.`,
+      });
+    }
   }
 
-  // 3. Check Enrolled students missing teacher or time
   for (const stu of raw.students.filter((s) => s.status === 'Enrolled')) {
     if (!stu.teacher) {
       issues.push({
@@ -935,11 +1492,17 @@ export function auditAndRepairDatabase(data) {
         message: `Enrolled student ${stu.name} has no class time set.`,
       });
     }
+    if (stu.payment === 'Due') {
+      issues.push({
+        severity: 'warning',
+        category: 'Payment verification',
+        message: `Enrolled student ${stu.name} has payment status Due.`,
+      });
+    }
   }
 
-  // 4. Check Zoom mismatches
   for (const z of raw.zoom) {
-    if (z.person && z.status === 'Available') {
+    if (z.person && z.status === 'Available' && z.type !== 'Admin' && z.type !== 'Test') {
       issues.push({
         severity: 'info',
         category: 'Zoom status',

@@ -10,7 +10,8 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { TABLES, normalize, prettyDate } from '../lib/constants.js';
+import { TABLES, fmtFee, normalize, prettyDate } from '../lib/constants.js';
+import { checkTeacherAvailability } from '../lib/syncEngine.js';
 import { RecordDetail } from './RecordDetail.jsx';
 import { Badge, Button, Card, EmptyState, PageHeader, TimeTag } from './ui.jsx';
 
@@ -84,7 +85,7 @@ export function RecordsPage({
       return ['All', ...teachers];
     }
     if (table === 'zoom') {
-      return ['All', 'Student', 'Teacher'];
+      return ['All', 'Admin', 'Teacher', 'Student', 'Test'];
     }
     return [];
   }, [table, rows]);
@@ -160,19 +161,33 @@ export function RecordsPage({
         row.course || '—',
         row.teacher || 'Unassigned',
         prettyDate(row.joined),
-        <Badge key="pay" status={row.payment || 'Pending'}>
-          {row.payment || '—'}
-        </Badge>,
+        <div key="pay" className="flex items-center gap-2">
+          <Badge status={row.payment || 'Pending'}>
+            {row.payment || '—'}
+          </Badge>
+          {row.fee ? <span className="text-xs font-medium text-muted">{fmtFee(row.fee)}</span> : null}
+        </div>,
         <Badge key="st" status={row.status}>
           {row.status || '—'}
         </Badge>,
       ];
     }
     if (table === 'demos') {
+      const avail =
+        row.teacher && row.date && row.time && row.status === 'Scheduled'
+          ? checkTeacherAvailability(data, row.teacher, row.date, row.time, row.end, row.id)
+          : null;
       return [
         prettyDate(row.date),
         <TimeTag key="tm" t={row.time} />,
-        row.teacher || 'Unassigned',
+        <span key="tea" className="inline-flex items-center gap-1.5">
+          <span>{row.teacher || 'Unassigned'}</span>
+          {avail && !avail.available && (
+            <Badge status="Conflict" className="px-1.5 py-0 text-[10px]">
+              Conflict
+            </Badge>
+          )}
+        </span>,
         <Badge key="st" status={row.status}>
           {row.status || 'Scheduled'}
         </Badge>,
@@ -251,7 +266,7 @@ export function RecordsPage({
               variant="soft"
               onClick={() =>
                 askPrompt(
-                  `Analyze ${cfg.title.toLowerCase()} records and highlight any pending items or inconsistencies.`
+                  `Analyze ${cfg.title.toLowerCase()} records and highlight pending admin actions like fees due, follow-ups, or missing schedule.`
                 )
               }
             >
@@ -433,6 +448,12 @@ export function RecordsPage({
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
                         {row.course && <span>{row.course}</span>}
                         {row.teacher && <span>Teacher: {row.teacher}</span>}
+                        {table === 'students' && (row.payment || row.fee) && (
+                          <span>
+                            {row.payment || '—'}
+                            {row.fee ? ` · ${fmtFee(row.fee)}` : ''}
+                          </span>
+                        )}
                         {row.date && <span>{prettyDate(row.date)}</span>}
                         {row.time && <TimeTag t={row.time} compact />}
                         {row.contact && <span>{row.contact}</span>}
@@ -497,7 +518,11 @@ export function RecordsPage({
                                 <b className="block max-w-[165px] truncate font-semibold text-ink">
                                   {name}
                                 </b>
-                                <small className="block text-[10px] text-muted">{row.id}</small>
+                                <small className="block text-[10px] text-muted">
+                                  {row.id}
+                                  {row.roll ? ` · ${row.roll}` : ''}
+                                  {table === 'students' && row.status === 'Enrolled' && (row.payment === 'Due' || !row.teacher || !row.time) ? ' · Needs check' : ''}
+                                </small>
                               </div>
                             </div>
                           </td>
