@@ -31,6 +31,62 @@ import {
   upsertRecord,
 } from './syncEngine.js';
 
+const PHONE_TABLES = new Set(['demos', 'students', 'intake', 'leads', 'teachers']);
+
+function phoneDigits(value) {
+  const digits = String(value || '').replace(/\D/g, '');
+  if (!digits) return '';
+  // Treat 92xxxxxxxxxx and 0xxxxxxxxxx as the same Pakistani number.
+  if (digits.startsWith('92') && digits.length > 10) return `0${digits.slice(2)}`;
+  return digits;
+}
+
+const PHONE_FIELD_ALIASES = {
+  number: 'contact',
+  phone: 'contact',
+  phoneNumber: 'contact',
+  phonenumber: 'contact',
+  contactNumber: 'contact',
+  contactnumber: 'contact',
+  contactNo: 'contact',
+  contact_no: 'contact',
+  mobile: 'contact',
+  mobileNumber: 'contact',
+  tel: 'contact',
+  whatsappNumber: 'whatsapp',
+  whatsappNo: 'whatsapp',
+  whatsapp_no: 'whatsapp',
+};
+
+// The admin (and the AI) often says "number" for a person's phone. Records only
+// have `contact` and `whatsapp`, and lists show `whatsapp || contact`, so an
+// update must land on those real fields - otherwise it silently stores an
+// unknown key and the visible number never changes.
+export function normalizeUpdatePatch(table, patch = {}, existing = null) {
+  const next = { ...(patch || {}) };
+  if (!PHONE_TABLES.has(table)) return next;
+
+  for (const [alias, field] of Object.entries(PHONE_FIELD_ALIASES)) {
+    if (next[alias] !== undefined) {
+      if (next[field] === undefined) next[field] = next[alias];
+      delete next[alias];
+    }
+  }
+
+  const oldContact = String(existing?.contact ?? '').trim();
+  const oldWhatsapp = String(existing?.whatsapp ?? '').trim();
+  const sameBefore = !oldContact || !oldWhatsapp || phoneDigits(oldContact) === phoneDigits(oldWhatsapp);
+
+  if (next.contact !== undefined && next.whatsapp === undefined && sameBefore) {
+    next.whatsapp = next.contact;
+  }
+  if (next.whatsapp !== undefined && next.contact === undefined && sameBefore) {
+    next.contact = next.whatsapp;
+  }
+
+  return next;
+}
+
 export function aiDataSnapshot(data, context = {}) {
   const today = todayISO();
   const cap = (arr, limit = 80) => (Array.isArray(arr) ? arr.slice(0, limit) : []);
@@ -470,7 +526,9 @@ Supported action schemas:
 - Multiple operations at once:
   {"action":"batch_actions","actions":[...]}
 
-Never claim a database write is already saved; tell the user to click "Confirm & Apply" below.` : `READ-ONLY MODE (NO WRITE ACCESS):
+PHONE NUMBER UPDATES: A person's number lives only in "contact" (contact number) and "whatsapp" (WhatsApp number). Never invent keys like "number", "phone", or "mobile" in a patch - put one given number in both contact and whatsapp unless the admin says they differ.
+
+NEVER CLAIM A CHANGE IS ALREADY SAVED: You cannot write to the academy records yourself - only the admin's "Confirm & Apply" applies a change. If you have not appended an academy-action block, do not say it is done; instead say what you still need (which record and which value). After preparing an action, tell the user to click "Confirm & Apply" below.` : `READ-ONLY MODE (NO WRITE ACCESS):
 The visitor is not signed in with an authorized account, so nothing can be added, updated, or deleted - including tasks - and the AI cannot do it on their behalf.
 - Help only with readable work: answer questions, summarize, search, explain records, and draft text they can copy.
 - NEVER emit an academy-action block and NEVER claim a change was made.
@@ -495,6 +553,10 @@ export function stripStreamingActionBlock(text) {
         visibleText: raw.replace(fullMatch[0], '').trim(),
         hasPendingBlock: false,
         action: parsedAction,
+        blockError:
+          !parsedAction && fullMatch[0].includes('academy-action')
+            ? 'The prepared update could not be read, so nothing was applied. Please ask me to prepare it again.'
+            : null,
       };
     }
   }
@@ -866,7 +928,8 @@ export function describeAiAction(action, data) {
   if (action.action === 'update_record') {
     const existing = (data?.[action.table] || []).find((x) => x.id === action.id);
     const label = existing?.name || existing?.title || existing?.studentName || existing?.person || 'this record';
-    const fields = Object.entries(action.patch || {})
+    const patch = normalizeUpdatePatch(action.table, action.patch, existing);
+    const fields = Object.entries(patch)
       .map(([k, v]) => `${k}: ${v}`)
       .join(', ');
     return [`Update ${TABLES[action.table]?.singular || action.table} "${label}" (${fields})`];
@@ -972,7 +1035,7 @@ export function executeAiAction(action, data) {
     if (!ENTITY_KEYS.includes(table) || table === 'users') {
       return { ok: false, data, summary: 'That record type cannot be created by the assistant.' };
     }
-    const res = upsertRecord(data, table, action.record || {});
+    const res = upsertRecord(data, table, normalizeUpdatePatch(table, action.record || {}, null));
     if (!res.ok) return { ok: false, data, summary: res.error };
     return {
       ok: true,
@@ -998,12 +1061,30 @@ export function executeAiAction(action, data) {
     if (!existing) {
       return { ok: false, data, summary: `Could not find that record in ${TABLES[action.table]?.title || action.table}.` };
     }
+    const patch = normalizeUpdatePatch(action.table, action.patch, existing);
+    const requested = Object.keys(patch);
+    if (!requested.length) {
+      return { ok: false, data, summary: 'No fields were provided to update.' };
+    }
     const res = upsertRecord(data, action.table, {
       ...existing,
-      ...(action.patch || {}),
+      ...patch,
       _existing: existing.id,
     });
     if (!res.ok) return { ok: false, data, summary: res.error };
+
+    const changed = requested.filter(
+      (key) => String(existing[key] ?? '') !== String(res.record?.[key] ?? '')
+    );
+    if (!changed.length) {
+      const label = res.record?.name || existing.name || existing.title || existing.studentName || 'record';
+      return {
+        ok: false,
+        data,
+        summary: `Nothing changed for ${label} - the new values match what is already saved.`,
+      };
+    }
+
     return {
       ok: true,
       data: res.data,

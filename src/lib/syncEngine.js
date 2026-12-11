@@ -2654,6 +2654,25 @@ export function upsertRecord(data, table, record) {
 
   if (table === 'demos') {
     const dNorm = normalize(saved.name);
+
+    // The demo and the enrolled student are the same person: a corrected
+    // number must reach the student record too, not just the demo. Only
+    // propagate fields that actually changed, so unrelated edits never
+    // overwrite a student's own number.
+    const phonePatch = {};
+    if (oldRecord && saved.contact && saved.contact !== oldRecord.contact) {
+      phonePatch.contact = saved.contact;
+    }
+    if (oldRecord && saved.whatsapp && saved.whatsapp !== oldRecord.whatsapp) {
+      phonePatch.whatsapp = saved.whatsapp;
+    }
+    if (Object.keys(phonePatch).length) {
+      next.students = next.students.map((s) => {
+        const matched = (saved.id && s.id === saved.id) || (dNorm && normalize(s.name) === dNorm);
+        return matched ? { ...s, ...phonePatch } : s;
+      });
+    }
+
     const leadIdx = next.leads.findIndex(
       (l) =>
         l.demoId === saved.id ||

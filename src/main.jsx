@@ -120,6 +120,13 @@ function readStore() {
   return { data: hydrateAndRepairData(seed), mode: 'local' };
 }
 
+// A change request (update/edit/delete/...) plus a "done" claim in the reply
+// means the assistant may be pretending a write happened. Guard against that.
+const CHANGE_REQUEST_RE =
+  /\b(update|change|edit|set|correct|fix|add|remove|delete|mark|enroll|rename|replace|badal|badlo|tabdeel)\b/i;
+const CHANGE_CLAIM_RE =
+  /\b(i(?:'ve| have)? (?:updated|changed|saved|fixed|set|added|removed|deleted|marked|enrolled|renamed|corrected)|(?:has|have) been (?:updated|changed|saved|fixed|added|removed|deleted|marked|enrolled|renamed)|successfully (?:updated|changed|saved|fixed|added|removed|deleted|marked|enrolled|renamed)|(?:update|change|save|fix|add|remove|delete|mark|enroll|rename)\s*(?:kar|kr)\s*diy[ae]|(?:kar|kr)\s+diy[ae]|(?:ho|kar|kr)\s+(?:gay[ae]|gi?ya))\b/i;
+
 function App() {
   const [store, setStore] = useState(readStore);
   const [data, setData] = useState(store.data);
@@ -1219,21 +1226,38 @@ function App() {
       });
 
       const finishedAt = Date.now();
-      const { visibleText, action } = stripStreamingActionBlock(res.content);
+      const { visibleText, action, blockError } = stripStreamingActionBlock(res.content);
       const acceptedAction = canEdit ? action : null;
 
       if (acceptedAction) {
         setPendingAction(acceptedAction);
       }
 
+      let contentText =
+        visibleText ||
+        (acceptedAction
+          ? 'I prepared the requested updates below. Please review and confirm to apply them.'
+          : canEdit
+            ? res.content
+            : 'I can only read and explain academy records right now. Sign in with an authorized account to make changes.');
+
+      // Never let a change request end with a "done" claim when nothing was
+      // actually prepared. A change only exists once the admin confirms it.
+      if (canEdit && !acceptedAction) {
+        const lastUserText = lastUser?.content || '';
+        const unreadable = Boolean(blockError);
+        const falseClaim =
+          CHANGE_REQUEST_RE.test(lastUserText) && CHANGE_CLAIM_RE.test(visibleText || '');
+        if (unreadable || falseClaim) {
+          const note = unreadable
+            ? blockError
+            : 'No change has been saved yet - nothing was applied to the academy records. Please tell me the exact record and the new value, and I will prepare it for your confirmation.';
+          contentText = `${visibleText ? `${visibleText}\n\n` : ''}${note}`;
+        }
+      }
+
       const finalPatch = {
-        content:
-          visibleText ||
-          (acceptedAction
-            ? 'I prepared the requested updates below. Please review and confirm to apply them.'
-            : canEdit
-              ? res.content
-              : 'I can only read and explain academy records right now. Sign in with an authorized account to make changes.'),
+        content: contentText,
         reasoning: res.reasoning,
         phase: 'done',
         pending: false,
