@@ -1,156 +1,1356 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {createRoot} from 'react-dom/client';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
 import * as XLSX from 'xlsx';
-import {createClient} from '@supabase/supabase-js';
-import {Activity, AlarmClock, ArrowDownToLine, ArrowLeft, ArrowRight, Bell, BookOpen, CalendarDays, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, Command, Database, Download, Ellipsis, FileUp, Filter, GraduationCap, LayoutDashboard, Link, ListChecks, LoaderCircle, LogOut, Menu, MessageCircle, MoreHorizontal, Plus, Search, Send, Settings, Shield, Sparkles, Users, UserRound, Video, X} from 'lucide-react';
+import { createClient } from '@supabase/supabase-js';
+import {
+  Bell,
+  BookOpen,
+  CalendarDays,
+  ChevronRight,
+  GraduationCap,
+  LayoutDashboard,
+  Link,
+  ListChecks,
+  LoaderCircle,
+  LogIn,
+  LogOut,
+  Menu,
+  Search,
+  Settings,
+  Shield,
+  Sparkles,
+  Users,
+  Video,
+  X,
+} from 'lucide-react';
 import './style.css';
-import {seed} from './seedData.js';
+import { seed } from './seedData.js';
+import {
+  CONFIG,
+  DATA_VERSION,
+  TABLES,
+  normalize,
+  prettyDate,
+  todayISO,
+} from './lib/constants.js';
+import {
+  auditAndRepairDatabase,
+  convertLeadToDemo,
+  createSessionsForDate,
+  deleteRecordSynced,
+  enrollStudentFromDemo,
+  getOverdueSessions,
+  getPendingAttendance,
+  hydrateAndRepairData,
+  markAllPresentForDate,
+  markSessionAttendance,
+  upsertRecord,
+} from './lib/syncEngine.js';
+import {
+  executeAiAction,
+  localFallbackAssistant,
+  streamAiResponse,
+  stripStreamingActionBlock,
+} from './lib/aiEngine.js';
+import { ChatPanel } from './components/ChatPanel.jsx';
+import { OverviewPage } from './components/OverviewPage.jsx';
+import { SchedulePage } from './components/SchedulePage.jsx';
+import { AttendancePage } from './components/AttendancePage.jsx';
+import { RecordsPage } from './components/RecordsPage.jsx';
+import { ImportModal, InviteModal, QuickAddModal, RecordFormModal } from './components/Modals.jsx';
+import { SettingsPage } from './components/SettingsPage.jsx';
+import { Toast } from './components/ui.jsx';
 
-const envList=(value)=>String(value||'').split(',').map(x=>x.trim()).filter(Boolean);
-const CONFIG={supabaseUrl:import.meta.env.VITE_SUPABASE_URL||'',supabaseAnonKey:import.meta.env.VITE_SUPABASE_ANON_KEY||'',zenmuxKey:import.meta.env.VITE_ZENMUX_API_KEY||'',zenmuxBase:import.meta.env.VITE_ZENMUX_BASE_URL||'https://zenmux.ai/api/v1',zenmuxModels:[...new Set(envList(import.meta.env.VITE_ZENMUX_MODELS||import.meta.env.VITE_ZENMUX_MODEL))]};
+const INITIAL_CHAT_MESSAGE = {
+  role: 'assistant',
+  content:
+    'Welcome to **SYB Hedayat Academy AI**. Ask me for today’s briefing, teacher schedules, attendance summaries, or ask me to update records directly in the database.',
+};
 
-const todayISO=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Karachi'});
-const pad2=(n)=>String(n).padStart(2,'0');
-const timeParts=(t)=>{const m=String(t||'').match(/^(\d{1,2}):(\d{2})/);if(!m)return null;return {h:+m[1]%24,m:+m[2]}};
-const clock12=(h,m)=>`${h%12||12}:${pad2(m)} ${h>=12?'PM':'AM'}`;
-const pktClock=(t)=>{const p=timeParts(t);return p?clock12(p.h,p.m):null};
-const gmtClock=(t)=>{const p=timeParts(t);if(!p)return null;const mins=p.h*60+p.m,total=(mins-300+1440)%1440;return {label:clock12(Math.floor(total/60),total%60),prevDay:mins<300}};
-const fmtTime=(t)=>{const p=pktClock(t);if(!p)return t||'—';const g=gmtClock(t);return `${p} PKT · ${g.label} GMT${g.prevDay?' (prev day)':''}`};
-const id=(prefix)=>`${prefix}-${Math.random().toString(36).slice(2,7).toUpperCase()}`;
-const entityKeys=['students','demos','leads','teachers','sessions','slots','zoom','users'];
-const TABLES={students:{title:'Students',singular:'student',icon:GraduationCap,fields:[['name','Student name','text',true],['course','Course','text'],['teacher','Class teacher','text'],['joined','Joining date','date'],['status','Status','select','Enrolled|Paused|Withdrawn'],['contact','Contact number','text'],['email','Email','email'],['days','Class days','text'],['time','Class time · PKT','time'],['zoom','Zoom account','text'],['link','Meeting link','url'],['payment','Payment status','select','Paid|Due|Free'] ]},
- demos:{title:'Demos',singular:'demo',icon:Video,fields:[['name','Student name','text',true],['date','Demo date','date',true],['time','Start time · PKT','time'],['end','End time · PKT','time'],['contact','Contact number','text'],['course','Course','text'],['teacher','Confirmed teacher','text'],['backup1','Teacher 1','text'],['response1','Response 1','select','Not called|No answer|Unavailable|Awaiting reply|Confirmed'],['backup2','Teacher 2','text'],['response2','Response 2','select','Not called|No answer|Unavailable|Awaiting reply|Confirmed'],['backup3','Teacher 3','text'],['response3','Response 3','select','Not called|No answer|Unavailable|Awaiting reply|Confirmed'],['status','Demo status','select','Scheduled|Done|Successful|Unsuccessful|Not joining|No show|Cancelled'],['enrollment','Enrollment decision','select','Pending|Enrolled|Not enrolled'],['payment','Payment','select','Pending|Paid|Due'],['followup','Follow-up date','date'],['notes','Manager notes','textarea']]},
- leads:{title:'Leads',singular:'lead',icon:Users,fields:[['name','Name','text',true],['course','Interested course','text'],['contact','Contact number','text'],['email','Email','email'],['source','Source','text'],['status','Lead status','select','New|Contacted|Demo Booked|Converted|Not Interested'],['teacher','Assigned teacher','text'],['created','Created date','date'],['notes','Notes','textarea']]},
- teachers:{title:'Teachers',singular:'teacher',icon:BookOpen,fields:[['name','Teacher name','text',true],['id','Staff ID','text'],['status','Status','select','Active|Inactive'],['contact','Contact number','text'],['subjects','Subjects','text'],['zoom','Zoom account email','email'],['link','Personal meeting link','url'],['availability','Availability / notes','textarea']]},
- sessions:{title:'Attendance',singular:'session',icon:ListChecks,fields:[['name','Student','text',true],['type','Session type','select','Class|Demo'],['date','Session date','date',true],['time','Start time · PKT','time'],['teacher','Teacher','text'],['studentMark','Student mark','select','Present|Absent|Excused'],['teacherMark','Teacher mark','select','Present|Absent|Excused'],['notes','Notes','textarea']]},
- slots:{title:'Class schedule',singular:'weekly slot',icon:CalendarDays,fields:[['studentName','Student','text',true],['teacher','Teacher','text',true],['weekday','Weekday','select','Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday'],['time','Start time · PKT','time',true],['duration','Duration (minutes)','number'],['status','Status','select','Active|Paused'],['from','Effective from','date'],['until','Effective until','date']]},
- zoom:{title:'Zoom accounts',singular:'Zoom account',icon:Video,fields:[['person','Assigned to','text',true],['type','Account type','select','Student|Teacher'],['id','Account email','email'],['meeting','Meeting link','url'],['status','Status','select','Available|Assigned|Inactive']]},
- users:{title:'User management',singular:'user',icon:Shield,fields:[['name','Name','text',true],['email','Email','email',true],['role','Role','select','Admin|Manager|Attendance'],['status','Status','select','Active|Disabled']]}};
-const normalize=(s)=>String(s??'').trim().toLowerCase().replace(/[^a-z0-9]/g,'');
-const DATA_VERSION=seed.version||1;
-function readStore(){try{const x=JSON.parse(localStorage.getItem('syb_academy_v1'));return x?.data&&(x.data.version||1)>=DATA_VERSION?x:{data:seed,mode:'local'}}catch{return {data:seed,mode:'local'}}}
-function App(){
- const [store,setStore]=useState(readStore);const [data,setData]=useState(store.data);const [page,setPage]=useState('Overview');const [selected,setSelected]=useState(null);const [query,setQuery]=useState('');const [filter,setFilter]=useState('All');const [modal,setModal]=useState(null);const [toast,setToast]=useState('');const [mobileMenu,setMobileMenu]=useState(false);const [chatOpen,setChatOpen]=useState(false);const [chat,setChat]=useState([{role:'assistant',content:'Hi! I can help you find records and prepare changes. Try “show today’s classes” or “mark Ayesha present”.'}]);const [chatText,setChatText]=useState('');const [aiBusy,setAiBusy]=useState(false);const [searchOpen,setSearchOpen]=useState(false);const [sync,setSync]=useState('Local workspace');const fileRef=useRef();const [backend,setBackend]=useState(null);const [authState,setAuthState]=useState({ready:false,user:null,error:''});const [cloudLoaded,setCloudLoaded]=useState(false);const [loginEmail,setLoginEmail]=useState('');const [loginPassword,setLoginPassword]=useState('');const [loginBusy,setLoginBusy]=useState(false);const [pendingAction,setPendingAction]=useState(null);const [previewMode,setPreviewMode]=useState(false);
- useEffect(()=>{localStorage.setItem('syb_academy_v1',JSON.stringify({data,mode:store.mode}));},[data,store.mode]);
- useEffect(()=>{const url=CONFIG.supabaseUrl;const anon=CONFIG.supabaseAnonKey;if(!url||!anon){setAuthState({ready:true,user:null,error:''});setCloudLoaded(true);return}const client=createClient(url,anon);setBackend(client);const loadCloud=async user=>{if(!user){setStore({mode:'local'});setCloudLoaded(true);return}setCloudLoaded(false);const {data:record,error}=await client.from('academy_state').select('payload').eq('id','main').maybeSingle();const payload=!error?record?.payload:null;if(payload&&(payload.version||1)>=DATA_VERSION){setData(payload);localStorage.setItem('syb_academy_v1',JSON.stringify({data:payload,mode:'cloud'}));setToast('Loaded the shared cloud data')}else{let initial=seed;try{const saved=JSON.parse(localStorage.getItem('syb_academy_v1'))?.data;if(saved&&(saved.version||1)>=DATA_VERSION)initial=saved}catch{}setData(initial);const {error:uploadError}=await client.from('academy_state').upsert({id:'main',payload:initial,updated_at:new Date().toISOString()});if(uploadError){setSync('Sync issue');setToast('Signed in, but could not upload the imported data: '+uploadError.message)}else{localStorage.setItem('syb_academy_v1',JSON.stringify({data:initial,mode:'cloud'}));setToast('Imported academy data uploaded to the cloud')}}setStore({mode:'cloud'});setCloudLoaded(true)};client.auth.getSession().then(({data:sessionData})=>{const user=sessionData.session?.user||null;setAuthState({ready:true,user,error:''});loadCloud(user)});const {data:sub}=client.auth.onAuthStateChange((event,session)=>{const user=session?.user||null;setAuthState(s=>({...s,ready:true,user}));if(event==='SIGNED_IN'||!user)loadCloud(user)});return()=>sub.subscription.unsubscribe()},[]);
- useEffect(()=>{if(!backend||!authState.user||!cloudLoaded)return;const timer=setTimeout(async()=>{const {error}=await backend.from('academy_state').upsert({id:'main',payload:data,updated_at:new Date().toISOString()});if(error){setSync('Sync issue');setToast(error.message)}else setSync('Cloud synced')},700);return()=>clearTimeout(timer)},[data,backend,authState.user,cloudLoaded]);
- useEffect(()=>{if(toast){const t=setTimeout(()=>setToast(''),2800);return()=>clearTimeout(t)}},[toast]);
- useEffect(()=>{const keydown=e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setSearchOpen(x=>!x)}if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='j'){e.preventDefault();setChatOpen(x=>!x)}};window.addEventListener('keydown',keydown);return()=>window.removeEventListener('keydown',keydown)},[]);
- const update=(table,rows)=>setData(d=>({...d,[table]:rows}));
- const activeTable=page==='Attendance'?null:Object.entries(TABLES).find(([,cfg])=>cfg.title===page)?.[0];
- const nav=[['Workspace',[['Overview',LayoutDashboard],['Daily schedule',CalendarDays],['Weekly schedule',CalendarDays]]],['Operations',[['Leads',Users],['Demos',Video],['Students',GraduationCap],['Attendance',ListChecks],['Class schedule',AlarmClock]]],['People & setup',[['Teachers',BookOpen],['Zoom accounts',Video],['User management',Shield],['Settings',Settings]]]];
- const dateLabel=new Date(todayISO()+'T12:00:00').toLocaleDateString('en',{weekday:'long',month:'long',day:'numeric'});
- const demosToday=data.demos.filter(x=>x.date===todayISO()&&x.status!=='Cancelled');const sessionsToday=[...data.sessions.filter(x=>x.date===todayISO()),...recurringFor(todayISO(),data).filter(slot=>!data.sessions.some(s=>s.date===todayISO()&&normalize(s.studentName||s.name)===normalize(slot.studentName))).map(slot=>({id:`template-${slot.id}`,name:slot.studentName,student:slot.studentName,type:'Class',date:todayISO(),time:slot.time,teacher:slot.teacher,status:'Not marked',template:true}))];const activeStudents=data.students.filter(x=>x.status==='Enrolled').length;const activeTeachers=data.teachers.filter(x=>x.status==='Active').length;const pending=data.sessions.filter(x=>x.date<=todayISO()&&x.status==='Pending').length;
- function go(p){setPage(p);setSelected(null);setFilter('All');setMobileMenu(false);const slug=p.toLowerCase().replaceAll(' ','-');if(location.hash!==`#${slug}`)history.replaceState(null,'',`#${slug}`)}
- function saveRecord(table,record){const existing=record._existing;let clean={...record};if(['sessions','demos'].includes(table)&&clean.date&&clean.time){const toMinutes=t=>{const [h,m]=String(t).split(':').map(Number);return h*60+(m||0)};const start=toMinutes(clean.time),end=clean.end?toMinutes(clean.end):start+30,name=normalize(clean.name||clean.studentName);const clashes=[...data.sessions.map(x=>({...x,_type:'sessions'})),...data.demos.map(x=>({...x,_type:'demos'}))].filter(x=>x.id!==existing&&x.date===clean.date&&x.time&&(['sessions','demos'].includes(table))&&((normalize(x.teacher)&&normalize(x.teacher)===normalize(clean.teacher))||(name&&name===normalize(x.name)))).some(x=>{const other=toMinutes(x.time),otherEnd=x.end?toMinutes(x.end):other+30;return start<otherEnd&&other<end});if(clashes){setToast('Booking conflict: this teacher or student already has a session at that time');return false}}if(table==='slots'&&clean.weekday&&clean.time){const clash=data.slots.some(x=>x.id!==existing&&x.weekday===clean.weekday&&x.time===clean.time&&(normalize(x.teacher)===normalize(clean.teacher)||normalize(x.studentName)===normalize(clean.studentName)));if(clash){setToast('Schedule conflict: this teacher or student already has a class slot at that time');return false}}delete clean._existing;if(table==='sessions'){const stu=data.students.find(s=>s.id===clean.student||s.name===clean.name);if(stu){clean.student=stu.id;clean.name=stu.name}};if(existing){update(table,data[table].map(x=>x.id===existing?{...x,...clean}:x));setToast('Changes saved')}else{clean.id=clean.id||id(table==='students'?'P':table==='demos'?'D':table==='leads'?'L':table==='sessions'?'S':'ID');update(table,[clean,...data[table]]);setToast(`${TABLES[table].singular} added`)}setModal(null);setSelected(null);return true}
- function deleteRecord(table,row){update(table,data[table].filter(x=>x.id!==row.id));setSelected(null);setToast('Record removed')}
- async function inviteUser(person){if(!backend||!authState.user){setToast('Connect Supabase before inviting team users');return}const {data:sessionData}=await backend.auth.getSession();const token=sessionData.session?.access_token;if(!token){setToast('Sign in again to invite users');return}try{const response=await fetch('/api/invite',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify(person)});const result=await response.json();if(!response.ok){setToast(result.error||'Could not send invitation');return}update('users',[{...result,id:result.id},...data.users.filter(u=>u.email!==result.email)]);setToast(`Invitation sent to ${result.email}`)}catch{setToast('Invite endpoint unavailable. Deploy the Pages Function and configure its secrets.')}}
- function handleImport(file){if(!file)return;const reader=new FileReader();reader.onload=e=>{try{const wb=XLSX.read(e.target.result,{type:'array',cellDates:true});const parsed={};wb.SheetNames.forEach(n=>{const raw=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:''});let headerAt=0,scoreMax=-1;const known=new Set(['name','student','studentname','demoid','leadid','teacher','classteacher','courseteacher','course','coursedays','joindate','joined','contactnumber','contact','email','status','demodate','date','demotime','time','startpkt','starttime','demooutcome','source','staffid','personid','weekday','studentmark','teachermark','zoomaccount','zoomemail']);for(let ri=0;ri<Math.min(8,raw.length);ri++){const score=raw[ri].reduce((n,v)=>n+(known.has(normalize(v))?1:0),0);if(score>scoreMax){scoreMax=score;headerAt=ri}}const rows=XLSX.utils.sheet_to_json(wb.Sheets[n],{defval:'',range:headerAt});if(rows.length&&scoreMax>1)parsed[n]=rows});setModal({type:'import',parsed,file:file.name});}catch{setToast('Could not read that file')}};reader.readAsArrayBuffer(file);fileRef.current.value=''}
- function importSheet(sheet,target,mode){const rows=modal.parsed[sheet]||[];const fields=TABLES[target].fields;const existing=data[target];const converted=rows.map((r,i)=>{const out={};for(const [key,label] of fields){const found=Object.keys(r).find(k=>normalize(k)===normalize(label)||normalize(k)===normalize(key)||aliasMatch(target,key,k));if(found){let val=r[found];if(val instanceof Date) val=key==='joined'||key==='date'||key==='created'?val.toISOString().slice(0,10):val.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});out[key]=val==null?'':String(val)}}out.id=out.id||id(target==='students'?'P':target==='demos'?'D':target==='leads'?'L':'I');return out}).filter(x=>Object.keys(x).length>1);if(mode==='replace')update(target,converted);else{const keyOf=r=>target==='demos'?`${normalize(r.name)}|${r.date||''}`:target==='sessions'?`${normalize(r.name)}|${r.date||''}|${r.time||''}`:normalize(r.name||r.person||r.email);const merged=[...converted];for(const old of existing){const idx=merged.findIndex(x=>keyOf(x)===keyOf(old)&&keyOf(x)!=='');if(idx>=0)merged[idx]={...old,...merged[idx],id:old.id};else merged.push(old)}update(target,merged)};setModal(null);setToast(`${converted.length} ${TABLES[target].title.toLowerCase()} imported`)}
- function aliasMatch(t,k,source){let aliases={students:{name:['Student'],joined:['Joined','Joining Date'],teacher:['Class teacher'],contact:['Number','Contact Number','Contact'],days:['Course days'],time:['Class Time']},demos:{name:['Student name','Student name '],date:['Demo Date'],time:['Start · PKT','Demo Time'],end:['End · PKT'],contact:['Contact number','Contact Number'],status:['Demo outcome','Demo status'],teacher:['Confirmed teacher','Demo Teacher Assigned'],backup1:['Teacher 1'],response1:['Response 1'],backup2:['Teacher 2'],response2:['Response 2'],backup3:['Teacher 3'],response3:['Response 3'],notes:['Manager notes']},leads:{name:['Name'],contact:['Contact Number'],created:['Created Date']},teachers:{name:['Teacher'],zoom:['Zoom account'],id:['Staff ID']},sessions:{name:['Student'],date:['Session date']}};if(t==='slots'&&k==='studentName'&&normalize(source)==='student')return true;return (aliases[t]?.[k]||[]).some(a=>normalize(a)===normalize(source))}
- function exportTable(table){const ws=XLSX.utils.json_to_sheet(data[table]);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,TABLES[table].title.slice(0,31));XLSX.writeFile(wb,`SYB-${table}-${todayISO()}.xlsx`)}
- function sharePage(){const link=`${location.origin}${location.pathname}#${page.toLowerCase().replaceAll(' ','-')}`;navigator.clipboard?.writeText(link);setToast('Direct page link copied')}
- function askPrompt(prompt){setChatText(prompt);setChatOpen(true);setTimeout(()=>document.getElementById('chat-send')?.click(),40)}
- async function sendChat(){
-  const text=chatText.trim();if(!text)return;
-  setChat(c=>[...c,{role:'user',content:text}]);setChatText('');setAiBusy(true);
-  const key=CONFIG.zenmuxKey;
-  const base=CONFIG.zenmuxBase;
-  const models=CONFIG.zenmuxModels;
-  if(!key||!models.length){const response=localAssistant(text,data);setChat(c=>[...c,{role:'assistant',content:response}]);setAiBusy(false);return}
-  const system=`You are the SYB Hedayat academy operations assistant. Today is ${todayISO()} PKT. Keep replies under 120 words and skip all reasoning, filler and repeated data. Use only this compact snapshot (no phone numbers, emails, payments, private notes or meeting links): ${JSON.stringify(aiDataSnapshot(data))}. For a requested change, add exactly one fenced JSON action block: {"action":"mark_attendance","sessionId":"...","studentMark":"Present","teacherMark":"Present"} or {"action":"add_demo","record":{"name":"...","date":"YYYY-MM-DD","time":"HH:MM","status":"Scheduled"}} or {"action":"add_record","table":"sessions|slots|students|leads|teachers|zoom","record":{...}} or {"action":"update_record","table":"...","id":"...","patch":{}}. Never invent record ids. Ask a short question if the match is ambiguous, and claim a change only after the app applies it.`;
-  let answer=null,lastErr='';
-  for(const model of models){
-   const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),30000);
-   try{
-    const res=await fetch(`${base.replace(/\/$/,'')}/chat/completions`,{method:'POST',headers:{'Content-Type':'application/json','Authorization':`Bearer ${key}`},body:JSON.stringify({model,messages:[{role:'system',content:system},{role:'user',content:text}],max_tokens:600,temperature:.2}),signal:ctl.signal});
-    const j=await res.json().catch(()=>({}));
-    if(!res.ok){lastErr=j.error?.message||`HTTP ${res.status}`;if(res.status===401||res.status===403)break;continue}
-    const content=j.choices?.[0]?.message?.content?.trim();
-    if(!content){lastErr='empty response';continue}
-    answer=content;break;
-   }catch(e){lastErr=e.name==='AbortError'?'timeout':e.message}
-   finally{clearTimeout(timer)}
+function readStore() {
+  try {
+    const x = JSON.parse(localStorage.getItem('syb_academy_v1'));
+    if (x?.data && (x.data.version || 1) >= DATA_VERSION) {
+      return { data: hydrateAndRepairData(x.data), mode: x.mode || 'local' };
+    }
+  } catch {
+    // Fall back to seed
   }
-  if(answer){let action;const block=answer.match(/```(?:json)?\s*([\s\S]*?)```/),raw=block?block[1]:answer.trim();try{const parsed=JSON.parse(raw);if(parsed&&parsed.action)action=parsed}catch{}if(block)answer=answer.replace(block[0],'').trim();else if(action)answer='';if(action){setPendingAction(action);answer=answer?answer+'\n\nI prepared this change for review. Confirm it below to apply it.':'I prepared this change for review. Confirm it below to apply it.'}setChat(c=>[...c,{role:'assistant',content:answer}])}
-  else setChat(c=>[...c,{role:'assistant',content:aiFailureMessage(lastErr)}]);
-  setAiBusy(false)
- }
- function applyAIAction(a){if(a.action==='mark_attendance'){let target=data.sessions.find(s=>s.id===a.sessionId);if(!target)return 'I could not find that session ID.';update('sessions',data.sessions.map(s=>s.id===a.sessionId?{...s,studentMark:a.studentMark||s.studentMark,teacherMark:a.teacherMark||s.teacherMark,status:'Recorded'}:s));return `Marked ${target.name} attendance for ${target.date}.`}
- if(a.action==='add_demo'){return saveRecord('demos',a.record||{})===false?'That booking conflicts with another teacher or student booking. Nothing was changed.':'Demo saved to the schedule.'}if(a.action==='add_record'){const t=a.table;if(!['students','demos','leads','sessions','slots','teachers','zoom'].includes(t))return 'That record type cannot be added by the assistant.';return saveRecord(t,a.record||{})===false?'That booking conflicts with another teacher or student booking. Nothing was changed.':`${TABLES[t].singular} saved.`}
- if(a.action==='update_record'){if(!entityKeys.includes(a.table))return 'That record type is not available.';const row=data[a.table].find(x=>x.id===a.id);if(!row)return 'I could not find that record ID.';update(a.table,data[a.table].map(x=>x.id===a.id?{...x,...a.patch}:x));return `${TABLES[a.table]?.singular||'Record'} ${a.id} updated.`}
- return ''}
- function aiFailureMessage(err){const e=String(err||'');if(/401|403|unauthor|invalid.*key|api.?key/i.test(e))return 'ZenMux rejected the API key. Update VITE_ZENMUX_API_KEY in the environment and redeploy.';if(/429|rate|quota|busy/i.test(e))return 'All free ZenMux models are rate-limited right now. Please try again in a minute.';if(/404|model/i.test(e))return 'The configured ZenMux model was not found. Check VITE_ZENMUX_MODELS.';return `The assistant could not reach ZenMux (${e||'no response'}). Check the connection and try again.`}
- function aiDataSnapshot(d){const cap=x=>x.slice(0,100);return {students:cap(d.students).map(({id,name,course,teacher,joined,status,days,time})=>({id,name,course,teacher,joined,status,days,time})),demos:cap(d.demos).map(({id,name,date,time,course,teacher,status,enrollment})=>({id,name,date,time,course,teacher,status,enrollment})),leads:cap(d.leads).map(({id,name,course,status,teacher,created})=>({id,name,course,status,teacher,created})),teachers:cap(d.teachers).map(({id,name,status,subjects})=>({id,name,status,subjects})),sessions:cap(d.sessions).map(({id,student,name,type,date,time,teacher,status,studentMark,teacherMark})=>({id,student,name,type,date,time,teacher,status,studentMark,teacherMark})),slots:cap(d.slots).map(({id,studentName,teacher,weekday,time,status})=>({id,studentName,teacher,weekday,time,status}))}}
- function localAssistant(text,d){const q=text.toLowerCase();if(q.includes('today')){const ss=d.sessions.filter(x=>x.date===todayISO()),dd=d.demos.filter(x=>x.date===todayISO());return `Today (${todayISO()} PKT): ${ss.length} classes and ${dd.length} demos. ${ss.filter(x=>x.status==='Pending').length} attendance marks are pending.`}if(q.includes('present')||q.includes('mark'))return 'I can apply attendance changes when the ZenMux assistant is configured in the environment. For now, open Attendance and mark the student and teacher there.';if(q.includes('enroll'))return `There are ${d.students.filter(x=>x.status==='Enrolled').length} enrolled students. Open Students to view the roster.`;return 'I can search your current workspace and summarize schedules. To enable natural-language record changes, set VITE_ZENMUX_API_KEY and VITE_ZENMUX_MODELS in the environment and redeploy.'}
- const searchResults=useMemo(()=>{if(!query.trim())return[];let out=[];for(const t of ['students','demos','leads','teachers'])for(const r of data[t]||[])if(Object.values(r).some(v=>String(v).toLowerCase().includes(query.toLowerCase())))out.push({table:t,row:r});return out.slice(0,7)},[query,data]);
- useEffect(()=>{const known=['Overview','Daily schedule','Weekly schedule','Leads','Demos','Students','Attendance','Class schedule','Teachers','Zoom accounts','User management','Settings'];const h=()=>{const raw=location.hash.slice(1);if(!raw)return;const p=raw.split('-').map(x=>x[0]?.toUpperCase()+x.slice(1)).join(' ');const map={'Daily Schedule':'Daily schedule','Weekly Schedule':'Weekly schedule','Class Schedule':'Class schedule','Zoom Accounts':'Zoom accounts','User Management':'User management'};const next=map[p]||p;if(known.includes(next))go(next)};window.addEventListener('hashchange',h);h();return()=>window.removeEventListener('hashchange',h)},[]);
- if(!authState.ready)return <div className="flex min-h-screen items-center justify-center gap-[10px] bg-[#f5f8f6] text-[12px] text-[#74847a]"><LoaderCircle className="animate-[spin_1.3s_linear_infinite]"/> Connecting to your workspace…</div>;
- if(backend&&!authState.user&&!previewMode)return <LoginScreen email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} busy={loginBusy} setBusy={setLoginBusy} error={authState.error} onPreview={()=>setPreviewMode(true)} onLogin={async()=>{setLoginBusy(true);const {error}=await backend.auth.signInWithPassword({email:loginEmail,password:loginPassword});setLoginBusy(false);if(error)setAuthState(s=>({...s,error:error.message}));else{setAuthState(s=>({...s,error:''}));setToast('Signed in')}}}/>;
- return <div className="min-h-screen">
-  <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" hidden onChange={e=>handleImport(e.target.files?.[0])}/>
-  <aside className={`fixed inset-y-0 left-0 z-20 flex w-[244px] flex-col overflow-hidden border-r border-line bg-white px-[14px] pb-3 pt-[19px] max-[1150px]:w-[220px] max-[900px]:w-[250px] max-[900px]:shadow-none max-[900px]:transition-transform max-[900px]:duration-200 ${mobileMenu?'max-[900px]:translate-x-0 max-[900px]:shadow-[10px_0_30px_#13251b18]':'max-[900px]:-translate-x-full'}`}><div className="mb-6 flex h-[53px] items-center gap-[11px] px-[9px] [@media(max-height:760px)]:mb-2"><div className="grid h-[34px] w-[34px] place-items-center rounded-[11px] bg-brand font-serif text-[21px] font-bold text-white">S</div><div><strong className="block font-display text-[14px] tracking-[-0.3px]">SYB Hedayat</strong><span className="mt-[3px] block text-[8px] font-bold tracking-[1.55px] text-[#99a39e]">ACADEMY DESK</span></div><button className="relative ml-auto hidden h-[30px] w-[30px] place-items-center rounded-[7px] border-0 bg-transparent text-[#78847e] hover:bg-[#f4f7f5] max-[900px]:grid!" onClick={()=>setMobileMenu(false)}><X size={18}/></button></div><div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"><div className="mb-[18px] mt-0.5 px-[10px] text-[9px] font-bold tracking-[1.1px] text-[#a0a9a5] [@media(max-height:760px)]:mb-2">WORKSPACE</div>{nav.map(([section,items])=><div key={section} className="mb-[22px] [@media(max-height:760px)]:mb-2"><div className="mb-2 px-[10px] text-[9px] font-bold tracking-[1.1px] text-[#a0a9a5]">{section}</div>{items.map(([label,Icon])=><button key={label} className={`my-0.5 flex h-[38px] w-full items-center gap-[11px] rounded-lg border-0 bg-transparent px-[10px] text-left text-[12px] font-medium text-[#6c7772] transition-colors duration-150 hover:bg-[#f5f8f6] hover:text-[#263b33] [&_svg]:text-[#8b9691] [&_svg]:[stroke-width:1.8] [@media(max-height:760px)]:my-0 [@media(max-height:760px)]:h-[32px] ${page===label?'bg-[#e9f3ee] font-bold text-[#1b5745] [&_svg]:text-[#1e6a50]':''}`} onClick={()=>go(label)}><Icon size={17}/><span>{label}</span>{label==='Attendance'&&pending>0&&<span className="ml-auto rounded-[9px] bg-[#fff2e7] px-[6px] py-[2px] text-[10px] text-[#a35f39]">{pending}</span>}</button>)}</div>)}</div><div className="shrink-0 pt-2"><div className="mx-[3px] mb-[11px] flex items-center gap-[9px] rounded-[9px] border border-[#edf1ef] bg-[#f7f9f8] p-[10px] [@media(max-height:760px)]:mb-2 [@media(max-height:760px)]:p-2"><div className="h-[7px] w-[7px] rounded-full bg-[#d2a45a] shadow-[0_0_0_3px_#f3ead9]"/><div><b className="block text-[10px] font-semibold">{sync}</b><span className="mt-[3px] block text-[9px] text-[#909b96]">{sync==='Cloud synced'?'Shared across your team':'Changes saved on this device'}</span></div></div><button className="flex h-12 w-full items-center gap-[10px] border-x-0 border-b-0 border-t border-line bg-white px-1.5 py-2 text-left [@media(max-height:760px)]:h-[44px]"><div className="grid h-[30px] w-[30px] place-items-center rounded-full bg-[#e9efe9] text-[12px] font-bold text-[#3b604c]">A</div><div className="flex-1"><b className="block text-[11px]">Admin</b><span className="mt-[3px] block text-[10px] text-[#9ba39f]">Administrator</span></div><Ellipsis size={18} className="text-[#8a9690]"/></button></div></aside>
-  {mobileMenu&&<div className="fixed inset-0 z-[19] hidden bg-[#14261c4c] max-[900px]:block" onClick={()=>setMobileMenu(false)}/>}
-  <main className="ml-[244px] min-h-screen max-[1150px]:ml-[220px] max-[900px]:ml-0"><header className="sticky top-0 z-10 flex h-16 items-center justify-between border-b border-line bg-[rgba(255,255,255,.96)] px-[35px] max-[1150px]:px-6 max-[900px]:px-[17px] max-[650px]:h-[57px] max-[650px]:px-[11px]"><div className="flex items-center max-[900px]:gap-[9px]"><button className="relative hidden h-[30px] w-[30px] place-items-center rounded-[7px] border-0 bg-transparent text-[#78847e] hover:bg-[#f4f7f5] max-[900px]:grid" onClick={()=>setMobileMenu(true)}><Menu size={19}/></button><div className="flex items-center gap-[9px] text-[11px] text-[#a1aaa6] max-[650px]:gap-[6px] max-[650px]:text-[10px]"><span>SYB Hedayat</span><ChevronRight size={14} className="text-[#bdc5c1]"/><b className="font-semibold text-[#38463f]">{page}</b></div></div><div className="flex items-center gap-[13px] max-[650px]:gap-[5px]"><button className="flex h-8 w-[210px] items-center gap-2 rounded-[7px] border border-[#e9eeeb] bg-[#f9fbfa] px-[9px] text-left text-[11px] text-[#86918b] max-[650px]:w-[31px] max-[650px]:justify-center max-[650px]:border-0 max-[650px]:bg-transparent max-[650px]:p-0" onClick={()=>setSearchOpen(!searchOpen)}><Search size={16} className="max-[650px]:h-[18px] max-[650px]:w-[18px]"/><span className="flex-1 max-[650px]:hidden">Search</span><kbd className="rounded-[4px] border border-line bg-white px-1 py-0.5 font-[inherit] text-[9px] text-[#a4ada8] max-[650px]:hidden">⌘ K</kbd></button><button className="relative grid h-[30px] w-[30px] place-items-center rounded-[7px] border-0 bg-transparent text-[#78847e] hover:bg-[#f4f7f5]" title="Share direct link" onClick={sharePage}><Link size={17}/></button><button className="relative grid h-[30px] w-[30px] place-items-center rounded-[7px] border-0 bg-transparent text-[#78847e] hover:bg-[#f4f7f5]" title="Notifications"><Bell size={17}/><i className="absolute right-[6px] top-[5px] h-[5px] w-[5px] rounded-full border border-white bg-[#d3a55d]"/></button><div className="grid h-7 w-7 place-items-center rounded-full bg-[#e9efe9] text-xs font-bold text-[#3b604c] max-[650px]:hidden">A</div></div></header>
-  {searchOpen&&<div className="fixed right-[175px] top-[54px] z-[35] max-h-[390px] w-[365px] overflow-auto rounded-[9px] border border-[#e4ebe6] bg-white p-2 shadow-[0_12px_35px_#183a2920] max-[900px]:right-[60px] max-[650px]:right-[6px] max-[650px]:top-[50px] max-[650px]:w-[calc(100vw-12px)]"><div className="flex h-[35px] items-center gap-2 border-b border-[#eff2f0] px-2 text-[#8c9891]"><Search size={17}/><input autoFocus placeholder="Search students, demos, teachers…" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==='Escape'&&setSearchOpen(false)} className="flex-1 border-0 text-[10px] outline-0"/><button onClick={()=>{setQuery('');setSearchOpen(false)}} className="rounded-[4px] border border-[#e7ece9] bg-[#fafbfa] px-[5px] py-[3px] text-[8px] text-[#9ca6a0]">Esc</button></div>{searchResults.map(({table,row})=><button className="flex h-[51px] w-full items-center gap-[7px] border-0 border-b border-[#f1f3f2] bg-white px-[9px] text-left hover:bg-[#f8faf8]" key={row.id} onClick={()=>{go(TABLES[table].title);setSelected(row);setSearchOpen(false)}}><span className="rounded-[4px] bg-[#eef5f0] p-1 text-[8px] text-[#58816a]">{TABLES[table].title}</span><b className="flex-1 text-[10px]">{row.name}</b><small className="text-[8px] text-[#9ca6a0]">{row.id} · {row.course||row.status||''}</small></button>)}</div>}
-  <div className="mx-auto max-w-[1440px] px-[35px] pb-[100px] pt-[29px] max-[1150px]:px-6 max-[900px]:px-[18px] max-[900px]:pb-[90px] max-[900px]:pt-[23px] max-[650px]:px-[13px] max-[650px]:pb-[86px] max-[650px]:pt-5">
-  {previewMode&&<div className="mb-[14px] flex items-center gap-2 rounded-[7px] border border-[#efe4c7] bg-[#fbf7ec] px-[11px] py-2 text-[10px] text-[#83785f]"><span>Preview mode: imported academy data without signing in. Changes stay in this browser until you sign in.</span><button onClick={()=>setPreviewMode(false)} className="ml-auto rounded-[5px] border border-[#eadfbe] bg-white px-2 py-1 text-[9px] text-[#786743]">Sign in to sync</button></div>}
-  {page==='Overview'&&<Overview dateLabel={dateLabel} data={data} demosToday={demosToday} sessionsToday={sessionsToday} activeStudents={activeStudents} activeTeachers={activeTeachers} pending={pending} go={go} setModal={setModal} askPrompt={askPrompt}/>}
-  {page==='Daily schedule'&&<Daily data={data} today={todayISO()} go={go} setModal={setModal} update={update} setToast={setToast}/>}
-  {page==='Weekly schedule'&&<Weekly data={data} go={go} setModal={setModal}/>}
-  {page==='Attendance'&&<AttendancePage data={data} update={update} setToast={setToast} setModal={setModal}/>}
-  {activeTable&&<Records table={activeTable} rows={data[activeTable]} inviteUser={inviteUser} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} selected={selected} setSelected={setSelected} setModal={setModal} exportTable={exportTable} setToast={setToast} fileRef={fileRef} update={update} deleteRecord={deleteRecord}/>}
-  {page==='Settings'&&<SettingsPage data={data} store={store} fileRef={fileRef}/>}
-  </div></main>
-  <button className="fixed bottom-[18px] right-[22px] z-[25] flex h-10 items-center gap-2 rounded-[9px] border border-[#dce9e0] bg-white px-[11px] text-[10px] font-semibold text-[#286348] shadow-[0_4px_15px_#24473417] max-[650px]:bottom-[10px] max-[650px]:right-[10px]" onClick={()=>setChatOpen(true)}><Sparkles size={17}/><span>Ask Academy AI</span><kbd className="rounded-[4px] border border-line bg-white px-1 py-0.5 font-[inherit] text-[9px] text-[#a4ada8] max-[650px]:hidden">⌘ J</kbd></button>
-  {chatOpen&&<div className="fixed bottom-[68px] right-[22px] z-40 flex h-[min(540px,calc(100vh-110px))] w-[355px] flex-col overflow-hidden rounded-xl border border-[#e3ebe5] bg-white shadow-[0_10px_40px_#1e372b26] max-[650px]:bottom-[62px] max-[650px]:right-2 max-[650px]:h-[min(510px,calc(100vh-82px))] max-[650px]:w-[calc(100vw-16px)]"><div className="flex h-[57px] items-center gap-[9px] border-b border-[#edf1ee] px-[13px]"><div className="grid h-[29px] w-[29px] place-items-center rounded-lg bg-[#eaf4ed] text-[#46805f]"><Sparkles size={16}/></div><div><b className="block text-[10px]">Academy assistant</b><span className="mt-1 block text-[8px] text-[#9aa49e]"><i className="mr-1 inline-block h-[5px] w-[5px] rounded-full bg-[#69a97c]"/> Ready to help</span></div><button className="relative grid h-[30px] w-[30px] place-items-center rounded-[7px] border-0 bg-transparent text-[#78847e] hover:bg-[#f4f7f5]" onClick={()=>setChatOpen(false)}><X size={17}/></button></div><div className="flex-1 overflow-auto px-3 py-[14px]">{chat.map((m,i)=><div key={i} className={`my-2 flex ${m.role==='user'?'justify-end [&>div]:bg-[#e7f1e9] [&>div]:text-[#315c43]':''}`}><div className="max-w-[88%] whitespace-pre-wrap rounded-[9px] bg-[#f2f6f3] px-[10px] py-[9px] text-[10px] leading-[1.55] text-[#526057]">{m.content}</div></div>)}{aiBusy&&<div className="my-2 flex"><div className="max-w-[88%] whitespace-pre-wrap rounded-[9px] bg-[#f2f6f3] px-[10px] py-[9px] text-[10px] leading-[1.55] text-[#526057]"><LoaderCircle className="animate-[spin_1.3s_linear_infinite]" size={16}/> Thinking…</div></div>}{pendingAction&&<div className="mx-[11px] mb-[10px] rounded-lg border border-[#efe4c7] bg-[#fbf7ec] p-[10px] [&>b]:block [&>b]:text-[9px] [&>b]:text-[#755d34] [&>span]:mt-1 [&>span]:block [&>span]:text-[9px] [&>span]:leading-[1.45] [&>span]:text-[#83785f] [&>div]:mt-2 [&>div]:flex [&>div]:justify-end [&>div]:gap-1.5 [&_button]:rounded-[5px] [&_button]:border [&_button]:border-[#eadfbe] [&_button]:bg-white [&_button]:px-2 [&_button]:py-[5px] [&_button]:text-[8px] [&_button]:text-[#786743] [&_button:last-child]:border-[#286047] [&_button:last-child]:bg-[#286047] [&_button:last-child]:text-white"><b>Review change</b><span>{pendingAction.action==='mark_attendance'?`Mark session ${pendingAction.sessionId} as ${pendingAction.studentMark||'unchanged'} for student and ${pendingAction.teacherMark||'unchanged'} for teacher.`:pendingAction.action==='add_demo'?`Add demo for ${pendingAction.record?.name||'new student'} on ${pendingAction.record?.date||'date not set'} at ${pendingAction.record?.time?fmtTime(pendingAction.record.time):'time not set'}.`:`Update ${pendingAction.table} record ${pendingAction.id}.`}</span><div><button onClick={()=>setPendingAction(null)}>Cancel</button><button onClick={()=>{applyAIAction(pendingAction);setPendingAction(null);setChat(c=>[...c,{role:'assistant',content:'Change saved.'}])}}>Confirm and apply</button></div></div>}</div><div className="flex gap-1.5 overflow-auto px-[10px] pb-2 [&_button]:whitespace-nowrap [&_button]:rounded-xl [&_button]:border [&_button]:border-[#e6ece8] [&_button]:bg-white [&_button]:px-2 [&_button]:py-1.5 [&_button]:text-[8px] [&_button]:text-[#718078]">{['Show today’s schedule','How many attendance marks are pending?'].map(x=><button onClick={()=>{setChatText(x)}} key={x}>{x}</button>)}</div><div className="mx-[10px] mb-2 flex items-end gap-[5px] rounded-lg border border-[#e3eae5] p-[5px]"><textarea className="h-[38px] flex-1 resize-none border-0 p-[5px] text-[10px] text-[#526057] outline-0" placeholder="Ask about your academy…" value={chatText} onChange={e=>setChatText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendChat()}}}/><button id="chat-send" className="grid h-[29px] w-[29px] place-items-center rounded-md border-0 bg-[#1e5b46] text-white" onClick={sendChat} disabled={!chatText.trim()||aiBusy}><Send size={16}/></button></div><div className="px-2 pb-[9px] text-center text-[8px] text-[#a1aaa5]">Questions and limited schedule details are sent to ZenMux. No contact or payment details are included.</div></div>}
-  {modal&&<Modal modal={modal} setModal={setModal} saveRecord={saveRecord} data={data} importSheet={importSheet} update={update} setToast={setToast} inviteUser={inviteUser}/>}
-  {toast&&<div className="fixed bottom-6 left-1/2 z-[80] flex -translate-x-1/2 items-center gap-2 rounded-lg bg-[#203d30] px-[15px] py-[10px] text-[11px] text-white shadow-[0_5px_22px_#12291f38]"><Check size={16} className="text-[#90c49c]"/>{toast}</div>}
- </div>
+  return { data: hydrateAndRepairData(seed), mode: 'local' };
 }
-function Overview({dateLabel,data,demosToday,sessionsToday,activeStudents,activeTeachers,pending,go,setModal,askPrompt}){return <><div className="mb-[22px] flex items-end justify-between max-[650px]:flex-wrap max-[650px]:items-start max-[650px]:gap-3"><div><div className="text-[9px] font-bold tracking-[1.3px] text-[#a2aaa6]">{dateLabel.toUpperCase()} · PKT · GMT+5</div><h1 className="m-[9px_0_5px] font-display text-[25px] font-bold leading-[1.2] tracking-[-0.8px] text-[#1b2923] max-[650px]:text-[21px]">Good afternoon, Admin <span className="ml-1 text-[18px] text-[#b28b53]">✦</span></h1><p className="m-0 text-[12px] text-[#88938e] max-[650px]:text-[10px] max-[650px]:leading-[1.45]">Here’s what’s happening across your academy today.</p></div><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#1b5947] bg-[#1b5947] text-white shadow-[0_2px_4px_#174d3f17] hover:bg-[#164a3b]" onClick={()=>setModal({type:'quick-add'})}><Plus size={16}/> Add new</button></div><div className="mb-[17px] grid grid-cols-4 gap-[14px] max-[1150px]:gap-[10px] max-[650px]:grid-cols-2 max-[650px]:gap-[9px]"><Stat label="Enrolled students" value={activeStudents} delta={`${activeTeachers} active teachers`} icon={GraduationCap} tint="mint"/><Stat label="Demos today" value={demosToday.length} delta={`${data.demos.filter(x=>x.date>=todayISO()).length} upcoming`} icon={Video} tint="gold"/><Stat label="Classes today" value={sessionsToday.length} delta="Across all teachers" icon={CalendarDays} tint="blue"/><Stat label="Attendance pending" value={pending} delta={pending?'Needs your attention':'All caught up'} icon={ListChecks} tint="rose"/> </div><div className="mb-4 grid grid-cols-[1.45fr_1fr] gap-[15px] max-[1150px]:grid-cols-[1.25fr_1fr] max-[900px]:grid-cols-2 max-[650px]:grid-cols-1 max-[650px]:gap-[11px]"><section className="rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)] min-h-[299px] max-[650px]:min-h-0"><div className="flex items-center justify-between border-b border-[#f0f3f1] px-[18px] pb-[14px] pt-[17px] max-[650px]:p-[14px]"><div><h2 className="m-0 font-display text-[13px] font-bold tracking-[-0.2px]">Today’s schedule</h2><p className="m-0 mt-1 text-[10px] text-[#9aa39f]">{dateLabel} · Pakistan Standard Time (PKT) · GMT+5</p></div><button className="flex items-center gap-[5px] border-0 bg-transparent text-[10px] font-semibold text-[#39745c]" onClick={()=>go('Daily schedule')}>Full schedule <ArrowRight size={14}/></button></div>{sessionsToday.length+demosToday.length===0?<div className="flex h-[228px] flex-col items-center justify-center max-[650px]:h-[190px]"><div className="mb-[11px] grid h-[37px] w-[37px] place-items-center rounded-[11px] border border-[#e9efec] bg-[#fbfcfb] text-[#99aaa1]"><CalendarDays size={20}/></div><b>Your day is clear</b><span>No classes or demos are booked for today.</span><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={()=>setModal({type:'quick-add'})}><Plus size={15}/> Schedule a session</button></div>:<div className="px-[18px] py-[3px] max-[650px]:px-3 max-[650px]:py-0.5">{[...sessionsToday.map(s=>({...s,agendaType:'Class'})),...demosToday.map(s=>({...s,agendaType:'Demo',name:s.name}))].sort((a,b)=>(a.time||'').localeCompare(b.time||'')).map((s,i)=><div className="grid min-h-[64px] grid-cols-[52px_3px_1fr_25px] items-center gap-3 border-b border-[#f1f3f2] last:border-0 max-[650px]:grid-cols-[46px_3px_1fr_20px] max-[650px]:gap-2" key={s.id}><div className="whitespace-nowrap text-[11px] font-semibold text-[#52615a] [&_em]:hidden [&_small]:hidden"><TimeTag t={s.time}/></div><div className={`my-[15px] w-[3px] self-stretch rounded ${s.agendaType==='Demo'?'bg-[#c3a16a]':'bg-[#5e9d7b]'}`}/><div className="min-w-0"><div className="flex items-center gap-[7px]"><b className="text-[11px]">{s.name||s.student}</b><span className={`inline-flex max-w-max items-center whitespace-nowrap rounded-[5px] px-[7px] py-[3px] text-[9px] font-semibold ${s.agendaType==='Demo'?'bg-[#f7f1e5] text-[#9b7640]':'bg-[#eaf4ee] text-[#397355]'}`}>{s.agendaType}</span><small className="overflow-hidden text-ellipsis whitespace-nowrap text-[9px] text-[#99a29d] max-[650px]:hidden">{s.course||s.teacher||''}</small></div><div className="mt-[6px] flex gap-[13px] max-[650px]:gap-2"><span className="flex items-center gap-1 text-[9px] text-[#919c96]"><BookOpen size={13} className="text-[#a9b2ad]"/>{s.teacher||'Teacher not assigned'}</span><span className="flex items-center gap-1 text-[9px] text-[#919c96]"><Clock3 size={13} className="text-[#a9b2ad]"/>{s.time?`${pktClock(s.time)} PKT`:'Time not set'}</span></div></div><button className="grid h-[26px] w-[26px] place-items-center rounded-[5px] border-0 bg-transparent text-[#9aa49f] hover:bg-[#f3f6f4]" onClick={()=>go(s.agendaType==='Demo'?'Demos':'Attendance')}><ChevronRight size={17}/></button></div>)}</div>}</section><section className="rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)] min-h-[299px] max-[650px]:min-h-0"><div className="flex items-center justify-between border-b border-[#f0f3f1] px-[18px] pb-[14px] pt-[17px] max-[650px]:p-[14px]"><div><h2 className="m-0 font-display text-[13px] font-bold tracking-[-0.2px]">Quick actions</h2><p className="m-0 mt-1 text-[10px] text-[#9aa39f]">Common tasks, one click away</p></div><div className="text-[17px] tracking-[2px] text-[#a2aba6]">•••</div></div><div className="px-[13px] py-1"><Quick icon={Users} title="Add a new lead" sub="Capture a prospective student" onClick={()=>setModal({type:'record',table:'leads'})}/><Quick icon={Video} title="Book a demo" sub="Assign up to 3 backup teachers" onClick={()=>setModal({type:'record',table:'demos'})}/><Quick icon={ListChecks} title="Mark attendance" sub="Open today’s class register" onClick={()=>go('Attendance')}/><Quick icon={GraduationCap} title="Enroll a student" sub="Create their class plan" onClick={()=>setModal({type:'record',table:'students'})}/></div></section></div><section className="rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)] mb-[15px]"><div className="flex items-center justify-between border-b border-[#f0f3f1] px-[18px] pb-[14px] pt-[17px] max-[650px]:p-[14px]"><div><h2 className="m-0 font-display text-[13px] font-bold tracking-[-0.2px]">Needs attention</h2><p className="m-0 mt-1 text-[10px] text-[#9aa39f]">Items to review to keep the academy running smoothly</p></div><span className="rounded-lg bg-[#f5f3ec] px-2 py-1 text-[10px] text-[#9d8252]">{pending+data.demos.filter(x=>x.status==='Scheduled'&&!x.teacher).length}</span></div><div className="grid grid-cols-2 gap-3 px-4 pb-[15px] pt-3 max-[650px]:grid-cols-1 max-[650px]:p-[10px]"><button className="flex min-h-[58px] items-center gap-[10px] rounded-lg border border-[#edf1ef] bg-[#fcfdfc] p-[8px_10px] text-left" onClick={()=>go('Attendance')}><div className="grid h-[30px] w-[30px] place-items-center rounded-lg bg-[#f8f1e5] text-[#a77e42]"><ListChecks size={18}/></div><div><b className="block text-[10px]">{pending} attendance {pending===1?'mark':'marks'} pending</b><span className="mt-1 block text-[9px] text-[#9aa39f]">Review today’s and past class records</span></div><ArrowRight size={16} className="text-[#9aa49f]"/></button><button className="flex min-h-[58px] items-center gap-[10px] rounded-lg border border-[#edf1ef] bg-[#fcfdfc] p-[8px_10px] text-left" onClick={()=>go('Demos')}><div className="grid h-[30px] w-[30px] place-items-center rounded-lg bg-[#f2f0f7] text-[#7f739d]"><Video size={18}/></div><div><b className="block text-[10px]">{data.demos.filter(x=>x.status==='Scheduled'&&!x.teacher).length} demos need a teacher</b><span className="mt-1 block text-[9px] text-[#9aa39f]">Assign a confirmed teacher or call backups</span></div><ArrowRight size={16} className="text-[#9aa49f]"/></button></div></section><div className="flex h-[74px] items-center gap-[13px] rounded-[10px] border border-[#e5eee8] bg-[#eef5f0] px-[17px] py-3 max-[650px]:gap-[9px] max-[650px]:p-[10px]"><div className="grid h-[37px] w-[37px] place-items-center rounded-[10px] bg-white text-[#4c8569]"><Sparkles size={22}/></div><div><b className="block text-[11px] text-[#2d4b3b]">Meet your academy assistant</b><span className="mt-[5px] block text-[10px] text-[#82938a] max-[650px]:text-[8px] max-[650px]:leading-[1.35]">Ask about schedules, students, or attendance in plain language.</span></div><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={()=>askPrompt('Show today’s schedule')}>Try it <ArrowRight size={14}/></button></div></>}
-function Stat({label,value,delta,icon:Icon,tint}){return <div className="relative h-[127px] rounded-[10px] border border-line bg-white p-[14px_15px] shadow-[0_2px_10px_rgba(20,46,37,.04)] max-[1150px]:p-3 max-[650px]:h-[112px] max-[650px]:p-[11px]"><div className={`grid h-8 w-8 place-items-center rounded-lg ${tint==='mint'?'bg-[#ebf5ef] text-[#3b8063]':tint==='gold'?'bg-[#f8f1e6] text-[#aa8650]':tint==='blue'?'bg-[#edf2f2] text-[#637f7a]':'bg-[#fbefee] text-[#ba736b]'}`}><Icon size={19}/></div><span className="mt-[11px] block text-[10px] text-[#77837d] max-[650px]:mt-[7px] max-[650px]:text-[9px]">{label}</span><b className="mt-1 block font-display text-[25px] leading-none tracking-[-0.8px] max-[650px]:text-[22px]">{value}</b><small className="mt-[3px] block truncate text-[9px] leading-tight text-[#9aa39f]">{delta}</small></div>}
-function TimeTag({t,empty='—'}){const p=pktClock(t);if(!p)return <span className="text-[#a9b1ad]">{empty}</span>;const g=gmtClock(t);return <span className="inline-flex flex-col leading-[1.3]"><span className="whitespace-nowrap">{p} <em className="text-[8px] not-italic text-muted">PKT</em></span><small className="whitespace-nowrap text-[8px] text-[#9ba49f]">{g.label} GMT{g.prevDay?' · prev day':''}</small></span>}
-function Quick({icon:Icon,title,sub,onClick}){return <button className="flex h-14 w-full items-center gap-[10px] border-0 border-b border-[#f1f3f2] bg-white px-[3px] text-left last:border-b-0 hover:[&_b]:text-[#1b6049]" onClick={onClick}><div className="grid h-[30px] w-[30px] place-items-center rounded-lg bg-[#f4f7f5] text-[#648075]"><Icon size={17}/></div><div className="flex-1"><b className="block text-[10px] font-semibold">{title}</b><span className="mt-[3px] block text-[9px] text-[#9aa39e]">{sub}</span></div><ChevronRight size={16} className="text-[#aab3ae]"/></button>}
-function recurringFor(date,data){const weekday=new Date(date+'T12:00:00').toLocaleDateString('en',{weekday:'long'});return data.slots.filter(x=>x.status==='Active'&&x.weekday===weekday&&(!x.from||x.from<=date)&&(!x.until||x.until>=date))}
-function Daily({data,today,go,setModal,update,setToast}){const [date,setDate]=useState(today);let recurring=recurringFor(date,data).filter(slot=>!data.sessions.some(s=>s.date===date&&normalize(s.name||s.studentName)===normalize(slot.studentName))).map(slot=>({id:`template-${slot.id}`,name:slot.studentName,student:slot.studentName,kind:'Class',date,time:slot.time,teacher:slot.teacher,status:'Not marked',template:true}));let items=[...data.sessions.filter(x=>x.date===date).map(x=>({...x,kind:'Class'})),...recurring,...data.demos.filter(x=>x.date===date&&x.status!=='Cancelled').map(x=>({...x,kind:'Demo',name:x.name}))].sort((a,b)=>(a.time||'').localeCompare(b.time||''));return <><PageTitle eyebrow="OPERATIONS" title="Daily schedule" sub="A real-time view of every class and demo booked for the day." action={<button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#1b5947] bg-[#1b5947] text-white shadow-[0_2px_4px_#174d3f17] hover:bg-[#164a3b]" onClick={()=>setModal({type:'quick-add'})}><Plus size={16}/> Add booking</button>}/><section className="rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)]"><div className="flex h-[57px] items-center justify-between border-b border-[#eff2f0] px-[17px] max-[650px]:px-[9px]"><div className="flex items-center gap-[9px] max-[650px]:gap-1"><button onClick={()=>setDate(shiftDate(date,-1))}><ChevronLeft size={16}/></button><input type="date" value={date} onChange={e=>setDate(e.target.value)}/><button onClick={()=>setDate(shiftDate(date,1))}><ChevronRight size={16}/></button><button className="h-7 w-auto rounded-md border border-[#e8eeea] bg-white px-[9px] text-[9px] text-[#78857e]" onClick={()=>setDate(today)}>Today</button></div><div className="flex items-center gap-[9px] text-[10px] text-[#909b95] max-[650px]:text-[0px]"><span>{items.length} bookings</span><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={()=>{navigator.clipboard?.writeText(`${location.origin}${location.pathname}#daily-schedule`);setToast('Schedule link copied')}}><Link size={14}/> Share this page</button></div></div>{items.length?<div className="min-w-[690px] max-[650px]:overflow-auto"><div className="grid h-[38px] grid-cols-[90px_90px_1.2fr_1fr_1fr_28px] items-center gap-[10px] bg-[#fcfdfc] px-[18px] text-[8px] tracking-[.7px] text-[#a3aca7] max-[650px]:min-w-[570px] max-[650px]:grid-cols-[62px_56px_1fr_.8fr_.8fr_22px] max-[650px]:gap-[6px] max-[650px]:px-[9px]"><span>TIME</span><span>SESSION</span><span>STUDENT</span><span>TEACHER</span><span>STATUS</span><span/></div>{items.map(x=><div className="grid h-[53px] grid-cols-[90px_90px_1.2fr_1fr_1fr_28px] items-center gap-[10px] border-t border-[#f0f3f1] px-[18px] text-[10px] text-[#647068] [&>b]:font-semibold [&>b]:text-[#445149] max-[650px]:min-w-[570px] max-[650px]:grid-cols-[62px_56px_1fr_.8fr_.8fr_22px] max-[650px]:gap-[6px] max-[650px]:px-[9px]" key={x.id}><span className="tabular-nums"><TimeTag t={x.time}/></span><span><span className={`inline-flex max-w-max items-center whitespace-nowrap rounded-[5px] px-[7px] py-[3px] text-[9px] font-semibold ${x.kind==='Demo'?'bg-[#f7f1e5] text-[#9b7640]':'bg-[#eaf4ee] text-[#397355]'}`}>{x.kind}</span></span><b>{x.name||'—'}</b><span>{x.teacher||'Unassigned'}</span><span className={`text-[#407355] ${x.status==='Pending'?'text-[#ad8042]':''}`}>{x.status||'Scheduled'}</span>{x.template?<button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8] h-[26px] px-[7px] text-[8px]" onClick={()=>{update('sessions',[{id:id('S'),student:x.student,name:x.name,type:'Class',date,time:x.time,teacher:x.teacher,status:'Pending',studentMark:'',teacherMark:'',notes:''},...data.sessions]);setToast('Attendance session created')}}><Plus size={13}/> Create attendance</button>:<button className="grid h-[26px] w-[26px] place-items-center rounded-[5px] border-0 bg-transparent text-[#9aa49f] hover:bg-[#f3f6f4]" onClick={()=>go(x.kind==='Demo'?'Demos':'Attendance')}><ChevronRight size={16}/></button>}</div>)}</div>:<div className="flex h-[330px] flex-col items-center justify-center max-[650px]:h-[190px]"><div className="mb-[11px] grid h-[37px] w-[37px] place-items-center rounded-[11px] border border-[#e9efec] bg-[#fbfcfb] text-[#99aaa1]"><CalendarDays size={20}/></div><b>Nothing scheduled for this date</b><span>Create a demo or add a class booking to this day.</span><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={()=>setModal({type:'quick-add'})}><Plus size={15}/> Add booking</button></div>}</section><div className="flex items-center gap-2 px-[2px] py-[13px] text-[10px] text-[#9ba59f]"><CircleHelp size={16} className="text-[#aeb8b2]"/><span>Share the current page with your team using the link icon in the top bar.</span></div></>}
-function shiftDate(date,by){let d=new Date(date+'T12:00:00');d.setDate(d.getDate()+by);return d.toLocaleDateString('en-CA')}
-function Weekly({data,go,setModal}){const days=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];const rows=data.slots.filter(x=>x.status!=='Paused');return <><PageTitle eyebrow="OPERATIONS" title="Weekly schedule" sub="Your repeating class timetable, organized by weekday." action={<button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#1b5947] bg-[#1b5947] text-white shadow-[0_2px_4px_#174d3f17] hover:bg-[#164a3b]" onClick={()=>setModal({type:'record',table:'slots'})}><Plus size={16}/> Add class slot</button>}/><div className="grid grid-cols-4 gap-3 max-[1150px]:grid-cols-3 max-[900px]:grid-cols-2 max-[650px]:grid-cols-2 max-[650px]:gap-2">{days.map(day=><section className="rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)] min-h-[160px] overflow-hidden" key={day}><div className="flex h-[42px] items-center justify-between border-b border-[#eff2f0] px-3 max-[650px]:px-[9px]"><b className="text-[10px]">{day}</b><span className="rounded-[5px] bg-[#f2f5f3] px-[6px] py-[3px] text-[9px] text-[#77857c]">{rows.filter(x=>x.weekday===day).length}</span></div><div className="px-[10px] py-[5px] max-[650px]:px-[7px] max-[650px]:py-[3px]">{rows.filter(x=>x.weekday===day).sort((a,b)=>(a.time||'').localeCompare(b.time||'')).map(x=><div className="flex gap-[9px] border-b border-[#f1f3f2] px-px py-[9px] last:border-0" key={x.id}><i className="w-[3px] rounded-[5px] bg-[#75a286]"/><div className="flex-1"><b className="block text-[9px]"><TimeTag t={x.time} empty="Time not set"/></b><span className="mt-1 block text-[9px] text-[#4d5b53]">{x.studentName}</span><small className="mt-[3px] block text-[9px] text-[#9ca69f]">{x.teacher}</small></div></div>)}</div></section>)}</div><div className="flex items-center gap-2 px-[2px] py-[13px] text-[10px] text-[#9ba59f]"><CircleHelp size={16} className="text-[#aeb8b2]"/><span>Recurring slots are templates. Use Daily schedule for specific dates and attendance.</span></div></>}
-function PageTitle({eyebrow,title,sub,action}){return <div className="m-[7px_0_22px] flex items-end justify-between max-[650px]:flex-wrap max-[650px]:items-start max-[650px]:gap-3"><div><div className="text-[9px] font-bold tracking-[1.3px] text-[#a2aaa6]">{eyebrow}</div><h1 className="mt-2 font-display text-[25px] font-bold leading-[1.2] tracking-[-0.8px] text-[#1b2923] max-[650px]:text-[21px]">{title}</h1><p className="m-0 text-[12px] text-[#88938e] max-[650px]:text-[10px] max-[650px]:leading-[1.45]">{sub}</p></div>{action}</div>}
-function AttendancePage({data,update,setToast,setModal}){
- const [date,setDate]=useState(todayISO());
- const [view,setView]=useState('Day');
- const sessionName=s=>s.name||s.studentName||s.student||'Student';
- const weekStartOf=d=>{const t=new Date(d+'T12:00:00');t.setDate(t.getDate()-((t.getDay()+6)%7));return t.toLocaleDateString('en-CA')};
- const weekDates=Array.from({length:7},(_,i)=>shiftDate(weekStartOf(date),i));
- const sessionsOn=d=>data.sessions.filter(s=>s.date===d);
- const templatesOn=d=>d<todayISO()?[]:recurringFor(d,data).filter(slot=>!sessionsOn(d).some(s=>normalize(sessionName(s))===normalize(slot.studentName))).map(slot=>({id:`template-${slot.id}`,name:slot.studentName,student:'',type:'Class',date:d,time:slot.time,teacher:slot.teacher,status:'Not marked',template:true}));
- const rowsOn=d=>[...sessionsOn(d),...templatesOn(d)].sort((a,b)=>(a.time||'').localeCompare(b.time||''));
- const stateOf=r=>r.studentMark||r.teacherMark||'Pending';
- const tally=rows=>rows.reduce((a,r)=>{a.total++;const st=stateOf(r);if(st==='Present')a.present++;else if(st==='Absent')a.absent++;else if(st==='Excused')a.excused++;else a.pending++;return a},{total:0,present:0,absent:0,excused:0,pending:0});
- const dayRows=rowsOn(date);
- const stats=tally(dayRows);
- const overdue=data.sessions.filter(s=>s.date<todayISO()&&!['Present','Absent','Excused'].includes(s.studentMark)).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
- const studentIdFor=name=>data.students.find(s=>normalize(s.name)===normalize(name))?.id||'';
- function newSession(row,field,value){const rec={id:id('S'),student:studentIdFor(row.name),name:row.name,type:row.type||'Class',date:row.date,time:row.time,teacher:row.teacher,status:'Recorded',studentMark:'',teacherMark:'',notes:'',duration:30};rec[field]=value;return rec}
- function mark(row,field,value){if(row.template)update('sessions',[newSession(row,field,value),...data.sessions]);else update('sessions',data.sessions.map(s=>s.id===row.id?{...s,[field]:value,status:'Recorded'}:s));setToast(`${sessionName(row)} · ${field==='studentMark'?'student':'teacher'} marked ${value}`)}
- function markAllPresent(){const fresh=[];const updated=data.sessions.map(s=>{const r=dayRows.find(x=>!x.template&&x.id===s.id);return r?{...s,studentMark:'Present',teacherMark:'Present',status:'Recorded'}:s});for(const r of dayRows.filter(x=>x.template))fresh.push(newSession(r,'studentMark','Present'));update('sessions',[...fresh.map(r=>({...r,teacherMark:'Present'})),...updated]);setToast(`${dayRows.length} session${dayRows.length===1?'':'s'} marked present`)}
- function createDay(){const fresh=templatesOn(date);if(!fresh.length){setToast(date<todayISO()?'Past dates need a manual session. Use Add session.':'All sessions for this day already exist');return}update('sessions',[...fresh.map(r=>({id:id('S'),student:studentIdFor(r.name),name:r.name,type:'Class',date,time:r.time,teacher:r.teacher,status:'Pending',studentMark:'',teacherMark:'',notes:'',duration:30})),...data.sessions]);setToast(`${fresh.length} session${fresh.length===1?'':'s'} created for ${prettyDate(date)}`)}
- const Marks=({row,field})=><div className="inline-flex gap-1">{['Present','Absent','Excused'].map(v=><button key={v} title={v} className={`h-6 w-[26px] cursor-pointer rounded-[5px] border border-[#e2e9e4] bg-white text-[9px] font-bold text-[#8b968f] transition-[.12s] hover:border-[#b9cbc0] ${row[field]===v?(v==='Present'?'border-[#8fc3a5] bg-[#e7f3ec] text-[#1b7a52]':v==='Absent'?'border-[#e2b4b0] bg-[#fbeeed] text-[#a9514d]':'border-[#e3caa0] bg-[#fdf4e4] text-[#9a7328]'):''}`} onClick={()=>mark(row,field,v)}>{v[0]}</button>)}</div>;
- return <><PageTitle eyebrow="OPERATIONS" title="Attendance" sub="Generate the class register, mark students and teachers, and clear overdue sessions." action={<button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#1b5947] bg-[#1b5947] text-white shadow-[0_2px_4px_#174d3f17] hover:bg-[#164a3b]" onClick={()=>setModal({type:'record',table:'sessions',record:{date,type:'Class',status:'Pending'}})}><Plus size={16}/> Add session</button>}/><section className="rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)] overflow-hidden p-0"><div className="flex flex-wrap items-center gap-3 border-b border-[#eef2ef] px-4 py-[13px]"><div className="inline-flex rounded-lg border border-[#e6ece8] bg-[#f4f7f5] p-[2px]">{['Day','Week','Overdue'].map(v=><button key={v} className={`h-7 cursor-pointer rounded-md border-0 bg-transparent px-3 text-[10px] font-semibold text-[#6b7871] inline-flex items-center gap-1.5 ${view===v?'bg-white text-[#1b5947] shadow-[0_1px_3px_#174d3f1f]':''}`} onClick={()=>setView(v)}>{v}{v==='Overdue'&&overdue.length>0&&<span className="rounded-[9px] bg-[#f0e3cf] px-[6px] text-[9px] leading-[15px] text-[#8a6a2f]">{overdue.length}</span>}</button>)}</div>{view!=='Overdue'&&<div className="flex items-center gap-[9px] max-[650px]:gap-1"><button onClick={()=>setDate(shiftDate(date,-1))}><ChevronLeft size={16}/></button><input type="date" value={date} onChange={e=>setDate(e.target.value||todayISO())}/><button onClick={()=>setDate(shiftDate(date,1))}><ChevronRight size={16}/></button><button className="h-7 w-auto rounded-md border border-[#e8eeea] bg-white px-[9px] text-[9px] text-[#78857e]" onClick={()=>setDate(todayISO())}>Today</button></div>}<div className="flex items-center gap-[9px] text-[10px] text-[#909b95] max-[650px]:text-[0px]">{view==='Day'&&templatesOn(date).length>0&&<button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={createDay}><Plus size={14}/> Create sessions</button>}{view==='Day'&&dayRows.length>0&&<button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#1b5947] bg-[#1b5947] text-white shadow-[0_2px_4px_#174d3f17] hover:bg-[#164a3b]" onClick={markAllPresent}><CheckCheck size={15}/> Mark all present</button>}</div></div>{view!=='Overdue'&&<div className="grid grid-cols-7 gap-2 border-b border-[#eef2ef] bg-[#fbfcfb] px-4 py-3 max-[1000px]:grid-cols-[repeat(7,minmax(42px,1fr))] max-[650px]:overflow-x-auto">{weekDates.map(d=>{const r=rowsOn(d);const t=tally(r);return <button key={d} className={`relative flex h-[58px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-[9px] border border-[#e8eeea] bg-white text-[#5c6a63] [&>span]:text-[8px] [&>span]:uppercase [&>span]:tracking-[.6px] [&>span]:text-[#9aa59f] [&>b]:text-[14px] [&>b]:text-[#22342c] [&>i]:absolute [&>i]:right-[7px] [&>i]:top-[6px] [&>i]:not-italic [&>i]:text-[8px] [&>i]:text-[#8fa398] ${d===date?'border-[#1b5947] bg-[#f2f8f4] shadow-[0_2px_6px_#174d3f1f]':''} ${d===todayISO()?'[&>b]:text-[#b28b53]':''}`} onClick={()=>{setDate(d);setView('Day')}}><span>{new Date(d+'T12:00:00').toLocaleDateString('en',{weekday:'short'})}</span><b>{new Date(d+'T12:00:00').getDate()}</b><i>{r.length?`${t.present}/${r.length}`:''}</i></button>})}</div>}{view==='Day'&&<><div className="grid grid-cols-5 gap-[10px] px-4 py-[14px] max-[1000px]:grid-cols-3"><div className="rounded-[9px] border border-[#eef2ef] bg-[#fbfcfb] px-3 py-[10px] [&>span]:mb-1 [&>span]:block [&>span]:text-[8px] [&>span]:uppercase [&>span]:tracking-[.7px] [&>span]:text-[#98a29d] [&>b]:text-[19px] [&>b]:text-[#22342c]"><span>Sessions</span><b>{stats.total}</b></div><div className="rounded-[9px] border border-[#eef2ef] bg-[#fbfcfb] px-3 py-[10px] [&>span]:mb-1 [&>span]:block [&>span]:text-[8px] [&>span]:uppercase [&>span]:tracking-[.7px] [&>span]:text-[#98a29d] [&>b]:text-[19px] [&>b]:text-[#1b5947]"><span>Present</span><b>{stats.present}</b></div><div className="rounded-[9px] border border-[#eef2ef] bg-[#fbfcfb] px-3 py-[10px] [&>span]:mb-1 [&>span]:block [&>span]:text-[8px] [&>span]:uppercase [&>span]:tracking-[.7px] [&>span]:text-[#98a29d] [&>b]:text-[19px] [&>b]:text-[#a9514d]"><span>Absent</span><b>{stats.absent}</b></div><div className="rounded-[9px] border border-[#eef2ef] bg-[#fbfcfb] px-3 py-[10px] [&>span]:mb-1 [&>span]:block [&>span]:text-[8px] [&>span]:uppercase [&>span]:tracking-[.7px] [&>span]:text-[#98a29d] [&>b]:text-[19px] [&>b]:text-[#22342c]"><span>Excused</span><b>{stats.excused}</b></div><div className="rounded-[9px] border border-[#eef2ef] bg-[#fbfcfb] px-3 py-[10px] [&>span]:mb-1 [&>span]:block [&>span]:text-[8px] [&>span]:uppercase [&>span]:tracking-[.7px] [&>span]:text-[#98a29d] [&>b]:text-[19px] [&>b]:text-[#b28b53]"><span>Pending</span><b>{stats.pending}</b></div></div>{dayRows.length?<div className="min-w-[690px] max-[650px]:overflow-auto"><div className="grid h-[38px] grid-cols-[64px_1.25fr_1fr_1.05fr_1.05fr_86px] items-center gap-[10px] bg-[#fcfdfc] px-[18px] text-[8px] tracking-[.7px] text-[#a3aca7] max-[650px]:min-w-[570px]"><span>TIME</span><span>STUDENT</span><span>TEACHER</span><span>STUDENT MARK</span><span>TEACHER MARK</span><span>STATUS</span></div>{dayRows.map(r=><div className="grid h-[53px] grid-cols-[64px_1.25fr_1fr_1.05fr_1.05fr_86px] items-center gap-[10px] border-t border-[#f0f3f1] px-[18px] text-[10px] text-[#647068] [&>b]:font-semibold [&>b]:text-[#445149] max-[650px]:min-w-[570px]" key={r.id}><span className="tabular-nums"><TimeTag t={r.time}/></span><b>{sessionName(r)}</b><span>{r.teacher||'Unassigned'}</span><Marks row={r} field="studentMark"/><Marks row={r} field="teacherMark"/><span className={`inline-flex max-w-max items-center whitespace-nowrap rounded-[5px] px-[7px] py-[3px] text-[9px] font-semibold ${r.template?'bg-[#f7f1e5] text-[#9b7640]':statusClass(stateOf(r))}`}>{r.template?'Not created':stateOf(r)}</span></div>)}</div>:<div className="flex flex-col items-center gap-1.5 px-[18px] py-[34px] text-center text-[#8b968f] [&_b]:text-[11px] [&_b]:text-[#46534c] [&>span]:text-[10px] [&>span]:text-[#9ba49f] [&_button]:mt-[5px]"><div className="mb-[11px] grid h-[37px] w-[37px] place-items-center rounded-[11px] border border-[#e9efec] bg-[#fbfcfb] text-[#99aaa1]"><ListChecks size={20}/></div><b>No sessions on {prettyDate(date)}</b><span>Add a session or create the register from the weekly timetable.</span>{templatesOn(date).length>0&&<button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={createDay}><Plus size={14}/> Create sessions</button>}</div>}<div className="flex flex-wrap gap-4 border-t border-[#eef2ef] bg-[#fbfcfb] px-4 py-[10px] text-[9px] text-[#8b968f] [&_span]:inline-flex [&_span]:items-center [&_i]:mr-1 [&_i]:inline-block [&_i]:h-[7px] [&_i]:w-[7px] [&_i]:rounded-full"><span><i style={{background:'#1b7a52'}}/>Present</span><span><i style={{background:'#a9514d'}}/>Absent</span><span><i style={{background:'#9a7328'}}/>Excused</span><span><i style={{background:'#b28b53'}}/>Pending</span><span>Use P / A / E to mark quickly. Each row saves instantly.</span></div></>}{view==='Week'&&<div className="grid grid-cols-7 gap-[10px] p-4 max-[1000px]:grid-cols-2">{weekDates.map(d=>{const r=rowsOn(d);const t=tally(r);return <button key={d} className={`flex cursor-pointer flex-col gap-1 rounded-[10px] border border-[#e8eeea] bg-white p-[11px] text-left hover:border-[#b9cdc1] hover:shadow-[0_2px_8px_#174d3f14] [&>span]:text-[8px] [&>span]:uppercase [&>span]:tracking-[.6px] [&>span]:text-[#9aa59f] [&>b]:text-[13px] [&>b]:text-[#22342c] [&>small]:text-[9px] [&>small]:text-[#9aa59f] ${d===todayISO()?'border-[#d9c19a] bg-[#fdf9f2]':''}`} onClick={()=>{setDate(d);setView('Day')}}><span>{new Date(d+'T12:00:00').toLocaleDateString('en',{weekday:'long'})}</span><b>{new Date(d+'T12:00:00').toLocaleDateString('en',{day:'numeric',month:'short'})}</b><div className="mt-[3px] flex gap-2 text-[9px] text-[#7c8982] [&_i]:mr-[3px] [&_i]:inline-block [&_i]:h-[7px] [&_i]:w-[7px] [&_i]:rounded-full"><span><i style={{background:'#1b7a52'}}/>{t.present}</span><span><i style={{background:'#a9514d'}}/>{t.absent}</span><span><i style={{background:'#b28b53'}}/>{t.pending}</span></div><small>{r.length} session{r.length===1?'':'s'}</small></button>})}</div>}{view==='Overdue'&&(overdue.length?<div className="min-w-[690px] max-[650px]:overflow-auto"><div className="grid h-[38px] grid-cols-[104px_1.3fr_1fr_1fr_1fr] items-center gap-[10px] bg-[#fcfdfc] px-[18px] text-[8px] tracking-[.7px] text-[#a3aca7] max-[650px]:min-w-[570px]"><span>DATE</span><span>STUDENT</span><span>TEACHER</span><span>STUDENT MARK</span><span>TEACHER MARK</span></div>{overdue.map(r=><div className="grid h-[53px] grid-cols-[104px_1.3fr_1fr_1fr_1fr] items-center gap-[10px] border-t border-[#f0f3f1] px-[18px] text-[10px] text-[#647068] [&>b]:font-semibold [&>b]:text-[#445149] max-[650px]:min-w-[570px]" key={r.id}><b className="tabular-nums">{prettyDate(r.date)}</b><b>{sessionName(r)}</b><span>{r.teacher||'Unassigned'}</span><Marks row={r} field="studentMark"/><Marks row={r} field="teacherMark"/></div>)}</div>:<div className="flex flex-col items-center gap-1.5 px-[18px] py-[34px] text-center text-[#8b968f] [&_b]:text-[11px] [&_b]:text-[#46534c] [&>span]:text-[10px] [&>span]:text-[#9ba49f] [&_button]:mt-[5px]"><div className="mb-[11px] grid h-[37px] w-[37px] place-items-center rounded-[11px] border border-[#e9efec] bg-[#fbfcfb] text-[#99aaa1]"><CheckCheck size={20}/></div><b>No overdue attendance</b><span>Every past session has been marked. Well done.</span></div>)}</section><div className="flex items-center gap-2 px-[2px] py-[13px] text-[10px] text-[#9ba59f]"><CircleHelp size={16} className="text-[#aeb8b2]"/><span>Sessions are generated from the weekly timetable. Creating a session keeps a dated record for attendance.</span></div></>}
-function Records({table,rows,inviteUser,query,setQuery,filter,setFilter,selected,setSelected,setModal,exportTable,setToast,fileRef,update,deleteRecord}){const cfg=TABLES[table],Icon=cfg.icon;let visible=rows.filter(r=>!query||Object.values(r).some(v=>String(v).toLowerCase().includes(query.toLowerCase()))).filter(r=>filter==='All'||String(r.status||r.outcome||'').toLowerCase()===filter.toLowerCase()||String(r.status||'').toLowerCase().includes(filter.toLowerCase()));const filters=['All',...(table==='students'?['Enrolled','Paused','Withdrawn']:table==='demos'?['Scheduled','Done','Successful','Not joining','Cancelled']:table==='leads'?['New','Demo Booked','Converted']:table==='teachers'?['Active','Inactive']:table==='sessions'?['Pending','Recorded','Present','Absent']:table==='users'?['Active','Disabled']:[])];const selectedRow=selected?rows.find(r=>r.id===selected.id):null;return <><PageTitle eyebrow="ACADEMY OPERATIONS" title={cfg.title} sub={table==='sessions'?'Track every class and record student and teacher attendance.':table==='demos'?'Manage bookings, teacher calls, outcomes, and enrollment handoff.':table==='students'?'One source of truth for enrolled learners and their class details.':`Manage your academy ${cfg.title.toLowerCase()} in one place.`} action={<div className="flex gap-[7px] max-[650px]:gap-1"><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={()=>fileRef.current?.click()}><FileUp size={15}/> Import</button><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={()=>exportTable(table)}><ArrowDownToLine size={15}/> Export</button><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#1b5947] bg-[#1b5947] text-white shadow-[0_2px_4px_#174d3f17] hover:bg-[#164a3b]" onClick={()=>setModal(table==='users'?{type:'invite'}:{type:'record',table})}><Plus size={16}/>{table==='users'?' Invite user':` Add ${cfg.singular}`}</button></div>}/><div className="grid grid-cols-[minmax(0,1fr)_285px] items-start gap-[14px] max-[1150px]:grid-cols-[minmax(0,1fr)_260px] max-[900px]:grid-cols-1"><section className="rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)] min-w-0 overflow-hidden"><div className="flex h-[59px] items-center justify-between gap-[10px] border-b border-[#edf1ef] px-[14px] max-[650px]:h-auto max-[650px]:min-h-[58px] max-[650px]:flex-col max-[650px]:items-start max-[650px]:px-[10px] max-[650px]:py-[9px]"><div className="flex items-center gap-0.5 overflow-auto max-[650px]:w-full [&_button]:h-7 [&_button]:whitespace-nowrap [&_button]:rounded-md [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-[9px] [&_button]:text-[10px] [&_button]:text-[#7e8983] [&_button>span]:ml-[5px] [&_button>span]:text-[#91a099]">{filters.map(f=><button key={f} className={`${filter===f?'bg-[#edf4ef] font-bold text-[#2e674e]':''}`} onClick={()=>setFilter(f)}>{f}{f==='All'&&<span>{rows.length}</span>}</button>)}</div><div className="flex h-[30px] min-w-[180px] items-center gap-1.5 rounded-md border border-[#e9eeeb] px-[7px] text-[#9ca7a1] max-[650px]:h-[29px] max-[650px]:w-full [&_input]:w-[130px] [&_input]:border-0 [&_input]:text-[10px] [&_input]:text-[#37463e] [&_input]:outline-0 max-[650px]:[&_input]:flex-1 [&_button]:w-[23px] [&_button]:border-0 [&_button]:bg-transparent [&_button]:p-0.5 [&_button]:text-[#96a19b]"><Search size={15}/><input placeholder={`Search ${cfg.title.toLowerCase()}…`} value={query} onChange={e=>setQuery(e.target.value)}/><button onClick={()=>setToast('Filters ready') }><Filter size={15}/></button></div></div><div className="min-h-[280px] overflow-auto"><table className="w-full border-collapse whitespace-nowrap max-[650px]:min-w-[660px] [&_th]:h-[37px] [&_th]:border-b [&_th]:border-[#edf1ef] [&_th]:bg-[#fcfdfc] [&_th]:px-[11px] [&_th]:text-left [&_th]:text-[8px] [&_th]:font-bold [&_th]:tracking-[.7px] [&_th]:text-[#a3aca7] [&_td]:h-[52px] [&_td]:border-b [&_td]:border-[#f0f3f1] [&_td]:px-[11px] [&_td]:text-[10px] [&_td]:text-[#59665f] [&_tbody_tr]:cursor-pointer [&_tbody_tr:hover]:bg-[#fbfcfb] [&_th:first-child]:w-[35px] [&_th:first-child]:pl-[15px] [&_td:first-child]:w-[35px] [&_td:first-child]:pl-[15px] [&_th:last-child]:w-[38px] [&_th:last-child]:pr-2 [&_td:last-child]:w-[38px] [&_td:last-child]:pr-2 [&_input]:h-[13px] [&_input]:w-[13px] [&_input]:accent-[#27634f]"><thead><tr><th><input type="checkbox"/></th><th>{table==='demos'?'STUDENT':table==='sessions'?'STUDENT':cfg.singular.toUpperCase()}</th>{(table==='students'?['COURSE','TEACHER','JOINED','STATUS']:table==='demos'?['DATE','TIME','TEACHER','STATUS','ENROLLMENT']:table==='leads'?['COURSE','CONTACT','SOURCE','STATUS']:table==='teachers'?['STAFF ID','SUBJECTS','ZOOM ACCOUNT','STATUS']:table==='sessions'?['DATE','TIME','TEACHER','STUDENT MARK','TEACHER MARK']:table==='slots'?['TEACHER','DAY','TIME','STATUS']:table==='zoom'?['TYPE','ACCOUNT EMAIL','MEETING LINK','STATUS']:['EMAIL','ROLE','STATUS']).map(c=><th key={c}>{c}</th>)}<th/></tr></thead><tbody>{visible.map(row=><tr key={row.id} className={`${selected?.id===row.id?'bg-[#f2f7f3]':''}`} onClick={()=>setSelected(row)}><td><input type="checkbox" onClick={e=>e.stopPropagation()}/></td><td><div className="flex min-w-[115px] items-center gap-2 [&_b]:block [&_b]:max-w-[130px] [&_b]:overflow-hidden [&_b]:text-ellipsis [&_b]:text-[10px] [&_b]:font-semibold [&_b]:text-[#39463f] [&_small]:mt-[3px] [&_small]:block [&_small]:max-w-[130px] [&_small]:overflow-hidden [&_small]:text-ellipsis [&_small]:text-[8px] [&_small]:text-[#a4ada8]"><div className="grid h-[26px] w-[26px] flex-none place-items-center rounded-full bg-[#e9efe9] text-[10px] font-bold text-[#3b604c]">{(row.name||row.person||'?')[0]?.toUpperCase()}</div><div><b>{row.name||row.person}</b><small>{row.id}</small></div></div></td>{(table==='students'?[row.course,row.teacher,prettyDate(row.joined),row.status]:table==='demos'?[prettyDate(row.date),<TimeTag t={row.time}/>,row.teacher||'Unassigned',row.status||'Scheduled',row.enrollment||'—']:table==='leads'?[row.course,row.contact,row.source,row.status]:table==='teachers'?[row.id,row.subjects,row.zoom,row.status]:table==='sessions'?[prettyDate(row.date),<TimeTag t={row.time}/>,row.teacher||'—',row.studentMark||'Pending',row.teacherMark||'Pending']:table==='slots'?[row.teacher,row.weekday,<TimeTag t={row.time}/>,row.status]:table==='zoom'?[row.type,row.id,row.meeting,row.status]:[row.email,row.role,row.status]).map((v,i)=><td key={i}>{i===(table==='students'?3:table==='demos'?3:table==='leads'?3:table==='teachers'?3:table==='users'?2:-1)?<span className={`inline-flex max-w-max items-center whitespace-nowrap rounded-[5px] px-[7px] py-[3px] text-[9px] font-semibold ${statusClass(v)}`}>{v||'—'}</span>:<span className={String(v||'').includes('Pending')?'text-[#a9b1ad]':''}>{v||'—'}</span>}</td>)}<td><button className="grid h-[26px] w-[26px] place-items-center rounded-[5px] border-0 bg-transparent text-[#9aa49f] hover:bg-[#f3f6f4]" onClick={e=>{e.stopPropagation();setSelected(row)}}><MoreHorizontal size={17}/></button></td></tr>)}</tbody></table>{visible.length===0&&<div className="flex h-[270px] flex-col items-center justify-center [&_b]:text-[11px] [&_b]:text-[#46534c] [&>span]:my-[5px] [&>span]:mb-[13px] [&>span]:text-[10px] [&>span]:text-[#9ba49f]"><div className="mb-[11px] grid h-[37px] w-[37px] place-items-center rounded-[11px] border border-[#e9efec] bg-[#fbfcfb] text-[#99aaa1]"><Icon size={20}/></div><b>No {cfg.title.toLowerCase()} found</b><span>{rows.length?'Try a different search or filter.':'Add your first record, or import your existing spreadsheet.'}</span>{!rows.length&&<button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={()=>setModal({type:'record',table})}><Plus size={14}/> Add {cfg.singular}</button>}</div>}</div><div className="flex h-[42px] items-center justify-between border-t border-[#eff2f0] px-[14px] text-[9px] text-[#9ba49f] [&_b]:text-[#66736c] [&>div]:flex [&>div]:gap-1 [&_button]:grid [&_button]:h-[23px] [&_button]:w-[23px] [&_button]:place-items-center [&_button]:rounded-[5px] [&_button]:border [&_button]:border-[#e7ece9] [&_button]:bg-white [&_button]:text-[#7f8b84] [&_button:disabled]:text-[#c4ccc7]"><span>Showing <b>{visible.length}</b> of <b>{rows.length}</b> records</span><div><button disabled><ChevronLeft size={15}/></button><button className="bg-[#edf4ef]! border-[#dce9e0]! text-[#30684e]!">1</button><button disabled><ChevronRight size={15}/></button></div></div></section>{selectedRow&&<RecordDetail table={table} row={selectedRow} setModal={setModal} deleteRecord={deleteRecord} setToast={setToast} update={update} records={rows} onClose={()=>setSelected(null)}/>}</div></>}
-function statusClass(s){s=String(s||'').toLowerCase();return s.includes('enroll')||s==='active'||s==='paid'||s==='present'||s==='recorded'?'bg-[#eaf4ee] text-[#397355]':s.includes('pending')||s==='scheduled'||s==='demo booked'?'bg-[#f7f1e5] text-[#9b7640]':s.includes('not joining')||s==='absent'||s==='disabled'||s==='withdrawn'||s==='inactive'||s==='cancelled'?'bg-[#f9eceb] text-[#a75c56]':'bg-[#f1f4f2] text-[#78827c]'}
-function prettyDate(x){if(!x)return'—';let d=new Date(x+'T12:00:00');return isNaN(d)?x:d.toLocaleDateString('en',{month:'short',day:'numeric',year:'numeric'})}
-function RecordDetail({table,row,setModal,deleteRecord,setToast,update,records,onClose}){return <aside className="sticky top-[78px] max-h-[calc(100vh-100px)] overflow-auto rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)] max-[900px]:relative max-[900px]:top-auto max-[900px]:order-[-1] max-[900px]:max-h-none"><div className="flex h-[43px] items-center justify-between border-b border-[#eff2f0] px-[13px] text-[8px] font-bold tracking-[1px] text-[#a1aaa6]"><span>RECORD DETAILS</span><button className="relative grid h-[30px] w-[30px] place-items-center rounded-[7px] border-0 bg-transparent text-[#78847e] hover:bg-[#f4f7f5]" onClick={onClose}><X size={17}/></button></div><div className="px-[13px] pb-[13px] pt-[18px] text-center [&_h2]:m-[0_0_4px] [&_h2]:font-display [&_h2]:text-[13px] [&>span]:text-[9px] [&>span]:text-[#9ca6a0]"><div className="mx-auto mb-[9px] grid h-[45px] w-[45px] place-items-center rounded-full bg-[#e9f1eb] text-[17px] font-bold text-[#477258]">{(row.name||row.person||'?')[0]?.toUpperCase()}</div><h2>{row.name||row.person}</h2><span>{row.id} · {TABLES[table].singular}</span></div><div className="flex items-center justify-center gap-3 border-b border-[#f0f3f1] pb-[14px]"><span className={`inline-flex max-w-max items-center whitespace-nowrap rounded-[5px] px-[7px] py-[3px] text-[9px] font-semibold ${statusClass(row.status)}`}>{row.status||'Active'}</span><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8] h-[26px] px-2 text-[9px]" onClick={()=>setModal({type:'record',table,record:row})}>Edit record</button></div>{table==='sessions'&&<div className=""><b>Quick attendance</b>{[['studentMark','Student'],['teacherMark','Teacher']].map(([key,label])=><div key={key}><span>{label}</span><select value={row[key]||''} onChange={e=>{const value=e.target.value;update('sessions',records.map(s=>s.id===row.id?{...s,[key]:value,status:'Recorded'}:s));setToast(`${label} attendance marked ${value}`)}}><option value="">Select mark</option>{['Present','Absent','Excused'].map(v=><option key={v}>{v}</option>)}</select></div>)}</div>}<div className="px-[14px] py-[3px] [&>div]:border-b [&>div]:border-[#f1f3f2] [&>div]:py-2 [&_span]:mb-1 [&_span]:block [&_span]:text-[8px] [&_span]:text-[#9da7a1] [&_b]:block [&_b]:text-[10px] [&_b]:font-semibold [&_b]:text-[#49564f] [&_b]:[overflow-wrap:anywhere]">{TABLES[table].fields.map(([key,label])=>row[key]?<div key={key}><span>{label}</span><b>{key==='joined'||key==='date'||key==='created'?prettyDate(row[key]):key==='time'||key==='end'?<TimeTag t={row[key]}/>:row[key]}</b></div>:null)}</div>{table==='demos'&&<div className="mx-[13px] my-2 rounded-[7px] border border-[#edf1ed] bg-[#fafbf9] p-[10px] [&>b]:text-[9px] [&>p]:text-[8px] [&>p]:leading-[1.5] [&>p]:text-[#909a94]"><b>Teacher backup sequence</b><p>Contact the next teacher only if the previous teacher is unavailable or has not replied.</p>{[1,2,3].map(n=><div key={n} className="flex items-center gap-2 border-t border-[#eef1ef] py-[7px] [&>span]:grid [&>span]:h-[19px] [&>span]:w-[19px] [&>span]:place-items-center [&>span]:rounded-full [&>span]:bg-[#edf2ee] [&>span]:text-[9px] [&>span]:text-[#657d6d] [&>div]:flex-1 [&_b]:block [&_b]:text-[8px] [&_small]:mt-[2px] [&_small]:block [&_small]:text-[8px] [&_small]:text-[#9ba49f] [&_svg]:text-[#468363]"><span>{n}</span><div><b>{row[`backup${n}`]||`Teacher ${n} not assigned`}</b><small>{row[`response${n}`]||'Awaiting response'}</small></div>{row[`response${n}`]==='Confirmed'&&<Check size={15}/>}</div>)}</div>}{table==='demos'&&['Successful','Done'].includes(row.status)&&<button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#1b5947] bg-[#1b5947] text-white shadow-[0_2px_4px_#174d3f17] hover:bg-[#164a3b] mx-auto mb-0.5 mt-[11px] flex h-[29px] text-[9px]" onClick={()=>setModal({type:'record',table:'students',record:{name:row.name,course:row.course,joined:todayISO(),status:'Enrolled',contact:row.contact}})}><GraduationCap size={14}/> Enroll this student</button>}<button className="mx-auto mb-[15px] mt-3 block border-0 bg-transparent text-[9px] text-[#b86b66]" onClick={()=>deleteRecord(table,row)}>Delete record</button></aside>}
-function Modal({modal,setModal,saveRecord,data,importSheet,update,setToast,inviteUser}){const [values,setValues]=useState(modal.record?{...modal.record,_existing:modal.record.id}:{});const [table,setTable]=useState(modal.table||'demos');const [sheet,setSheet]=useState('');const [mode,setMode]=useState('append');const cfg=TABLES[table];const close=()=>setModal(null);function change(k,v){setValues(x=>({...x,[k]:v}))}if(modal.type==='quick-add')return <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(19,36,29,.3)] p-[18px] backdrop-blur-[2px] max-[650px]:p-2" onMouseDown={close}><div className="max-h-[94vh] w-[min(470px,100%)] overflow-auto rounded-xl border border-[#e6ece8] bg-white shadow-[0_18px_60px_#1c32283a] max-[650px]:max-h-[96vh] max-[650px]:rounded-[10px]" onMouseDown={e=>e.stopPropagation()}><div className="flex items-start justify-between border-b border-[#eff2f0] px-[21px] pb-4 pt-[19px] max-[650px]:p-[15px] [&_h2]:m-[6px_0_4px] [&_h2]:font-display [&_h2]:text-[17px] [&_h2]:tracking-[-0.4px] max-[650px]:[&_h2]:text-[15px] [&_p]:m-0 [&_p]:text-[10px] [&_p]:text-[#929c96] [&>button]:-mt-1"><div><span className="text-[9px] font-bold tracking-[1.3px] text-[#a2aaa6]">QUICK ACTION</span><h2>What would you like to add?</h2></div><button className="relative grid h-[30px] w-[30px] place-items-center rounded-[7px] border-0 bg-transparent text-[#78847e] hover:bg-[#f4f7f5]" onClick={close}><X size={18}/></button></div><div className="px-[15px] pb-4 pt-2 [&_button]:flex [&_button]:h-[61px] [&_button]:w-full [&_button]:items-center [&_button]:gap-[11px] [&_button]:border-0 [&_button]:border-b [&_button]:border-[#eff2f0] [&_button]:bg-white [&_button]:px-[7px] [&_button]:text-left [&_button:last-child]:border-b-0 [&_button>span]:grid [&_button>span]:h-8 [&_button>span]:w-8 [&_button>span]:place-items-center [&_button>span]:rounded-lg [&_button>span]:bg-[#eef5f0] [&_button>span]:text-[#44775d] [&_button>div]:flex-1 [&_b]:block [&_b]:text-[10px] [&_small]:mt-1 [&_small]:block [&_small]:text-[9px] [&_small]:text-[#99a39d] [&_button>svg]:text-[#aab4ae]">{[['leads','Add a lead','Capture a potential student',Users],['demos','Book a demo','Schedule a trial and teacher calls',Video],['students','Enroll a student','Add a learner to the roster',GraduationCap],['sessions','Add class booking','Put a session on the schedule',CalendarDays]].map(([t,title,sub,I])=><button key={t} onClick={()=>setModal({type:'record',table:t})}><span><I size={18}/></span><div><b>{title}</b><small>{sub}</small></div><ChevronRight size={16}/></button>)}</div></div></div>;
- if(modal.type==='record')return <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(19,36,29,.3)] p-[18px] backdrop-blur-[2px] max-[650px]:p-2" onMouseDown={close}><form className="max-h-[94vh] w-[min(600px,100%)] overflow-auto rounded-xl border border-[#e6ece8] bg-white shadow-[0_18px_60px_#1c32283a] max-[650px]:max-h-[96vh] max-[650px]:rounded-[10px]" onSubmit={e=>{e.preventDefault();saveRecord(table,values)}} onMouseDown={e=>e.stopPropagation()}><div className="flex items-start justify-between border-b border-[#eff2f0] px-[21px] pb-4 pt-[19px] max-[650px]:p-[15px] [&_h2]:m-[6px_0_4px] [&_h2]:font-display [&_h2]:text-[17px] [&_h2]:tracking-[-0.4px] max-[650px]:[&_h2]:text-[15px] [&_p]:m-0 [&_p]:text-[10px] [&_p]:text-[#929c96] [&>button]:-mt-1"><div><span className="text-[9px] font-bold tracking-[1.3px] text-[#a2aaa6]">{values._existing?'UPDATE RECORD':'NEW RECORD'}</span><h2>{values._existing?'Edit':'Add'} {cfg.singular}</h2><p>Fill in the details below. You can update them any time.</p></div><button type="button" className="relative grid h-[30px] w-[30px] place-items-center rounded-[7px] border-0 bg-transparent text-[#78847e] hover:bg-[#f4f7f5]" onClick={close}><X size={18}/></button></div><div className="grid grid-cols-2 gap-3 px-[21px] pb-[3px] pt-4 max-[650px]:gap-[9px] max-[650px]:px-[14px] [&_label]:text-[9px] [&_label]:font-semibold [&_label]:text-[#69766f] max-[650px]:[&_label]:text-[8px] [&_input]:mt-[5px] [&_input]:block [&_input]:h-[34px] [&_input]:w-full [&_input]:rounded-md [&_input]:border [&_input]:border-[#e4ebe7] [&_input]:bg-white [&_input]:px-[9px] [&_input]:text-[10px] [&_input]:text-[#4f5b54] [&_input]:outline-0 [&_select]:mt-[5px] [&_select]:block [&_select]:h-[34px] [&_select]:w-full [&_select]:rounded-md [&_select]:border [&_select]:border-[#e4ebe7] [&_select]:bg-white [&_select]:px-[9px] [&_select]:text-[10px] [&_select]:text-[#4f5b54] [&_select]:outline-0 [&_textarea]:h-auto [&_textarea]:resize-y [&_textarea]:py-2 [&_input:focus]:border-[#8fb29c] [&_select:focus]:border-[#8fb29c] [&_textarea:focus]:border-[#8fb29c]">{cfg.fields.map(([key,label,type,required])=><label key={key} className={type==='textarea'?'col-span-full':''}>{label}{type==='select'?<select required={required} value={values[key]||''} onChange={e=>change(key,e.target.value)}><option value="">Select…</option>{type==='select'&&label==='Status'&&null}{(type==='select'?(TABLES[table].fields.find(f=>f[0]===key)?.[3]||'').split('|'):[]).map(x=><option key={x}>{x}</option>)}</select>:type==='textarea'?<textarea rows="3" value={values[key]||''} onChange={e=>change(key,e.target.value)} placeholder="Add notes…"/>:<input type={type} required={required} value={values[key]||''} onChange={e=>change(key,e.target.value)} placeholder={type==='time'?'HH:MM':''}/>}{type==='time'&&values[key]?<TimeTag t={values[key]}/>:null}</label>)}</div>{table==='demos'&&<div className="mx-[21px] mt-[11px] flex items-start gap-[7px] rounded-md bg-[#f8faf8] p-[9px] text-[9px] leading-[1.45] text-[#8a968e] max-[650px]:mx-[14px] [&_svg]:flex-none"><CircleHelp size={15}/> Teacher 1 is called first. Contact backups only when earlier choices cannot take the demo.</div>}{table==='sessions'&&<div className="mx-[21px] mt-[11px] flex items-start gap-[7px] rounded-md bg-[#f8faf8] p-[9px] text-[9px] leading-[1.45] text-[#8a968e] max-[650px]:mx-[14px] [&_svg]:flex-none"><CircleHelp size={15}/> Save a booking first, then record both attendance marks from the Attendance page.</div>}<div className="flex justify-end gap-2 px-[21px] pb-[19px] pt-4 max-[650px]:px-[14px] max-[650px]:pb-[15px] max-[650px]:pt-3"><button type="button" className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={close}>Cancel</button><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#1b5947] bg-[#1b5947] text-white shadow-[0_2px_4px_#174d3f17] hover:bg-[#164a3b]"><Check size={15}/> Save {cfg.singular}</button></div></form></div>;
- if(modal.type==='invite')return <InviteModal close={close} inviteUser={inviteUser}/>;
- if(modal.type==='import'){const sheets=Object.keys(modal.parsed);return <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(19,36,29,.3)] p-[18px] backdrop-blur-[2px] max-[650px]:p-2" onMouseDown={close}><div className="max-h-[94vh] w-[min(510px,100%)] overflow-auto rounded-xl border border-[#e6ece8] bg-white pb-[3px] shadow-[0_18px_60px_#1c32283a] max-[650px]:max-h-[96vh] max-[650px]:rounded-[10px]" onMouseDown={e=>e.stopPropagation()}><div className="flex items-start justify-between border-b border-[#eff2f0] px-[21px] pb-4 pt-[19px] max-[650px]:p-[15px] [&_h2]:m-[6px_0_4px] [&_h2]:font-display [&_h2]:text-[17px] [&_h2]:tracking-[-0.4px] max-[650px]:[&_h2]:text-[15px] [&_p]:m-0 [&_p]:text-[10px] [&_p]:text-[#929c96] [&>button]:-mt-1"><div><span className="text-[9px] font-bold tracking-[1.3px] text-[#a2aaa6]">IMPORT DATA</span><h2>Bring your records into the desk</h2><p>{modal.file} · {sheets.length} sheets detected</p></div><button className="relative grid h-[30px] w-[30px] place-items-center rounded-[7px] border-0 bg-transparent text-[#78847e] hover:bg-[#f4f7f5]" onClick={close}><X size={18}/></button></div><div className="flex gap-5 px-[21px] pb-[9px] pt-[14px] [&_div]:flex [&_div]:items-center [&_div]:gap-1.5 [&_div]:text-[9px] [&_div]:text-[#929d96] [&_b]:grid [&_b]:h-[18px] [&_b]:w-[18px] [&_b]:place-items-center [&_b]:rounded-full [&_b]:bg-[#eaf3ed] [&_b]:text-[9px] [&_b]:text-[#387456]"><div><b>1</b><span>Select sheet</span></div><div><b>2</b><span>Choose records</span></div><div><b>3</b><span>Import</span></div></div><label className="m-[9px_21px] block text-[9px] font-semibold text-[#69766f] [&_select]:mt-[5px] [&_select]:block [&_select]:h-[34px] [&_select]:w-full [&_select]:rounded-md [&_select]:border [&_select]:border-[#e5ebe7] [&_select]:bg-white [&_select]:px-[9px] [&_select]:text-[10px] [&_select]:text-[#536159] [&_select]:outline-0 [&_select:focus]:border-[#98b8a5]">Worksheet<select value={sheet} onChange={e=>setSheet(e.target.value)}><option value="">Choose a worksheet…</option>{sheets.map(s=><option key={s}>{s}</option>)}</select></label><label className="m-[9px_21px] block text-[9px] font-semibold text-[#69766f] [&_select]:mt-[5px] [&_select]:block [&_select]:h-[34px] [&_select]:w-full [&_select]:rounded-md [&_select]:border [&_select]:border-[#e5ebe7] [&_select]:bg-white [&_select]:px-[9px] [&_select]:text-[10px] [&_select]:text-[#536159] [&_select]:outline-0 [&_select:focus]:border-[#98b8a5]">Import as<select value={table} onChange={e=>setTable(e.target.value)}>{entityKeys.filter(x=>x!=='users').map(t=><option value={t} key={t}>{TABLES[t].title}</option>)}</select></label><div className="mx-[21px] my-3 min-h-[58px] rounded-[7px] border border-[#edf1ee] bg-[#f8faf8] p-3 [&_b]:block [&_b]:text-[9px] [&_b]:text-[#526058] [&>span]:mt-[5px] [&>span]:block [&>span]:text-[9px] [&>span]:leading-[1.45] [&>span]:text-[#929d96]">{sheet? <><b>{modal.parsed[sheet].length} rows detected</b><span>Column names will be matched to {TABLES[table].title.toLowerCase()} fields where possible. Unknown columns are skipped.</span><div className="mt-[9px] flex gap-[5px] overflow-hidden [&_span]:whitespace-nowrap [&_span]:rounded-[4px] [&_span]:border [&_span]:border-[#e6ece8] [&_span]:bg-white [&_span]:px-1.5 [&_span]:py-1 [&_span]:text-[8px] [&_span]:text-[#66736b]">{Object.keys(modal.parsed[sheet][0]||{}).slice(0,6).map(k=><span key={k}>{k}</span>)}</div></>:<span>Select a worksheet to preview its data.</span>}</div><label className="mx-[21px] my-2 flex items-center gap-[7px] text-[9px] text-[#75817a] [&_input]:accent-[#24654c]"><input type="radio" checked={mode==='append'} onChange={()=>setMode('append')}/> Add rows to existing records</label><label className="mx-[21px] my-2 flex items-center gap-[7px] text-[9px] text-[#75817a] [&_input]:accent-[#24654c]"><input type="radio" checked={mode==='replace'} onChange={()=>setMode('replace')}/> Replace all {TABLES[table].title.toLowerCase()} records</label><div className="flex justify-end gap-2 px-[21px] pb-[19px] pt-4 max-[650px]:px-[14px] max-[650px]:pb-[15px] max-[650px]:pt-3"><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={close}>Cancel</button><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#1b5947] bg-[#1b5947] text-white shadow-[0_2px_4px_#174d3f17] hover:bg-[#164a3b]" disabled={!sheet} onClick={()=>importSheet(sheet,table,mode)}><FileUp size={15}/> Import records</button></div></div></div>}
- return null}
-function InviteModal({close,inviteUser}){const [name,setName]=useState('');const [email,setEmail]=useState('');const [role,setRole]=useState('Manager');const [busy,setBusy]=useState(false);return <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(19,36,29,.3)] p-[18px] backdrop-blur-[2px] max-[650px]:p-2" onMouseDown={close}><form className="max-h-[94vh] w-[min(600px,100%)] overflow-auto rounded-xl border border-[#e6ece8] bg-white shadow-[0_18px_60px_#1c32283a] max-[650px]:max-h-[96vh] max-[650px]:rounded-[10px]" onSubmit={async e=>{e.preventDefault();setBusy(true);await inviteUser({name,email,role});setBusy(false);close()}} onMouseDown={e=>e.stopPropagation()}><div className="flex items-start justify-between border-b border-[#eff2f0] px-[21px] pb-4 pt-[19px] max-[650px]:p-[15px] [&_h2]:m-[6px_0_4px] [&_h2]:font-display [&_h2]:text-[17px] [&_h2]:tracking-[-0.4px] max-[650px]:[&_h2]:text-[15px] [&_p]:m-0 [&_p]:text-[10px] [&_p]:text-[#929c96] [&>button]:-mt-1"><div><span className="text-[9px] font-bold tracking-[1.3px] text-[#a2aaa6]">TEAM ACCESS</span><h2>Invite a team member</h2><p>They will receive a Supabase invitation to set up their login.</p></div><button type="button" className="relative grid h-[30px] w-[30px] place-items-center rounded-[7px] border-0 bg-transparent text-[#78847e] hover:bg-[#f4f7f5]" onClick={close}><X size={18}/></button></div><div className="px-[21px] pt-[13px] [&_label]:m-[10px_0] [&_label]:block [&_label]:text-[9px] [&_label]:text-[#69766f] [&_input]:mt-[5px] [&_input]:block [&_input]:h-[34px] [&_input]:w-full [&_input]:rounded-md [&_input]:border [&_input]:border-[#e5ebe7] [&_input]:bg-white [&_input]:px-[9px] [&_input]:text-[10px] [&_input]:text-[#536159] [&_input]:outline-0 [&_select]:mt-[5px] [&_select]:block [&_select]:h-[34px] [&_select]:w-full [&_select]:rounded-md [&_select]:border [&_select]:border-[#e5ebe7] [&_select]:bg-white [&_select]:px-[9px] [&_select]:text-[10px] [&_select]:text-[#536159] [&_select]:outline-0 [&_input:focus]:border-[#98b8a5] [&_select:focus]:border-[#98b8a5]"><label>Full name<input required value={name} onChange={e=>setName(e.target.value)}/></label><label>Email address<input required type="email" value={email} onChange={e=>setEmail(e.target.value)}/></label><label>Role<select value={role} onChange={e=>setRole(e.target.value)}><option>Manager</option><option>Attendance</option><option>Admin</option></select></label><div className="my-[11px] flex items-start gap-[7px] rounded-md bg-[#f8faf8] p-[9px] text-[9px] leading-[1.45] text-[#929d96] [&_svg]:flex-none [&_svg]:text-[#89a18e]"><Shield size={15}/> Supabase must be connected and the invite function deployed. Public sign-up remains off.</div></div><div className="flex justify-end gap-2 px-[21px] pb-[19px] pt-4 max-[650px]:px-[14px] max-[650px]:pb-[15px] max-[650px]:pt-3"><button type="button" className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={close}>Cancel</button><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#1b5947] bg-[#1b5947] text-white shadow-[0_2px_4px_#174d3f17] hover:bg-[#164a3b]" disabled={busy}>{busy?<LoaderCircle className="animate-[spin_1.3s_linear_infinite]" size={15}/>:<Send size={14}/>} Send invitation</button></div></form></div>}
-function LoginScreen({email,setEmail,password,setPassword,busy,setBusy,error,onLogin,onPreview}){return <div className="grid min-h-screen place-items-center bg-pale px-5 py-10"><div className="w-full max-w-[400px] rounded-2xl border border-line bg-white p-8 shadow-[0_30px_70px_-30px_rgba(23,77,63,0.3)]"><div className="flex items-center gap-3"><img src="/Hedayat-favicon.png" alt="SYB Hedayat" className="h-11 w-11 object-contain"/><div className="leading-tight"><div className="text-[10px] font-bold tracking-[1.5px] text-muted">SYB HEDAYAT</div><div className="text-[13px] font-semibold text-ink">Academy Desk</div></div></div><h1 className="mt-7 font-display text-[26px] font-extrabold tracking-tight text-ink">Welcome back</h1><p className="mt-1.5 text-[13px] leading-relaxed text-muted">Sign in with an account assigned by your administrator.</p><form className="mt-6 space-y-4" onSubmit={e=>{e.preventDefault();onLogin()}}><label className="block"><span className="text-[11px] font-semibold text-ink">Email address</span><input className="mt-1.5 h-11 w-full rounded-lg border border-line bg-pale px-3 text-[13px] text-ink outline-none transition focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint" type="email" autoComplete="username" value={email} onChange={e=>setEmail(e.target.value)} required/></label><label className="block"><span className="text-[11px] font-semibold text-ink">Password</span><input className="mt-1.5 h-11 w-full rounded-lg border border-line bg-pale px-3 text-[13px] text-ink outline-none transition focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint" type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/></label>{error&&<div className="rounded-lg border border-danger/20 bg-danger/10 px-3 py-2 text-[11px] font-medium text-danger">{error}</div>}<button className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-brand text-[13px] font-semibold text-white shadow-sm transition hover:bg-brand-2 disabled:cursor-not-allowed disabled:opacity-60" disabled={busy}>{busy?<LoaderCircle className="animate-spin" size={16}/>:null} Sign in</button></form>{onPreview&&<button className="mt-4 w-full text-center text-[11px] font-semibold text-brand-2 underline-offset-2 hover:underline" onClick={onPreview}>Continue without signing in (preview only)</button>}<p className="mt-6 border-t border-line pt-4 text-center text-[10px] leading-relaxed text-muted">New accounts are created by your administrator. Public sign-up is disabled.</p></div></div>}
-function SettingsPage({data,store,fileRef}){const supabaseReady=Boolean(CONFIG.supabaseUrl&&CONFIG.supabaseAnonKey);const aiReady=Boolean(CONFIG.zenmuxKey&&CONFIG.zenmuxModels.length);return <><PageTitle eyebrow="PREFERENCES" title="Settings" sub="Check your connections, manage your team, and keep a backup."/><div className="grid grid-cols-2 gap-[14px] max-[900px]:gap-[10px] max-[650px]:grid-cols-1"><section className="rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)] p-[18px] max-[650px]:p-[14px]"><div className="mb-4 flex items-center gap-[10px] [&_h2]:m-0 [&_h2]:font-display [&_h2]:text-[12px] [&_p]:m-0 [&_p]:mt-1 [&_p]:text-[9px] [&_p]:text-[#9ba49f]"><div className="grid h-8 w-8 place-items-center rounded-lg bg-[#eaf4ed] text-[#428061]"><Database size={18}/></div><div><h2>Data and sync</h2><p>Supabase powers shared records across your team.</p></div></div><div className="mt-3 flex items-center gap-[7px] text-[9px] text-[#8a9690] [&_i]:h-1.5 [&_i]:w-1.5 [&_i]:rounded-full [&_i]:bg-[#c4a566]"><i className={store.mode==='cloud'?'bg-[#64a77a]':''}/><span>{store.mode==='cloud'?'Connected to shared cloud database':supabaseReady?'Supabase configured · sign in to sync':'Using this browser only'}</span></div><div className="my-[11px] flex items-start gap-[7px] rounded-md bg-[#f8faf8] p-[9px] text-[9px] leading-[1.45] text-[#929d96] [&_svg]:flex-none [&_svg]:text-[#89a18e]"><Shield size={15}/> The project URL and publishable key come from environment variables (VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY), not from this page. Use the public anon key only, never the service role key.</div></section>
- <section className="rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)] p-[18px] max-[650px]:p-[14px]"><div className="mb-4 flex items-center gap-[10px] [&_h2]:m-0 [&_h2]:font-display [&_h2]:text-[12px] [&_p]:m-0 [&_p]:mt-1 [&_p]:text-[9px] [&_p]:text-[#9ba49f]"><div className="grid h-8 w-8 place-items-center rounded-lg bg-[#f1eef7] text-[#82739e]"><Sparkles size={18}/></div><div><h2>Academy AI · ZenMux</h2><p>Free models run the assistant, tried in order when one is busy.</p></div></div><div className="mt-3 flex items-center gap-[7px] text-[9px] text-[#8a9690] [&_i]:h-1.5 [&_i]:w-1.5 [&_i]:rounded-full [&_i]:bg-[#c4a566]"><i className={aiReady?'bg-[#64a77a]':''}/><span>{aiReady?`Assistant ready · ${CONFIG.zenmuxModels.length} free model${CONFIG.zenmuxModels.length===1?'':'s'} configured`:'Assistant not configured'}</span></div><div className="my-[11px] flex items-start gap-[7px] rounded-md bg-[#f8faf8] p-[9px] text-[9px] leading-[1.45] text-[#929d96] [&_svg]:flex-none [&_svg]:text-[#89a18e]"><Shield size={15}/> Set VITE_ZENMUX_API_KEY, VITE_ZENMUX_BASE_URL and VITE_ZENMUX_MODELS in .env.local or the build environment. The key is never entered or saved on this page.</div></section>
- <section className="rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)] p-[18px] max-[650px]:p-[14px]"><div className="mb-4 flex items-center gap-[10px] [&_h2]:m-0 [&_h2]:font-display [&_h2]:text-[12px] [&_p]:m-0 [&_p]:mt-1 [&_p]:text-[9px] [&_p]:text-[#9ba49f]"><div className="grid h-8 w-8 place-items-center rounded-lg bg-[#f8f1e4] text-[#a7864b]"><Users size={18}/></div><div><h2>Team access</h2><p>No public sign-up. You control who can access academy records.</p></div></div><div className="flex items-center gap-[9px] rounded-[7px] border border-[#edf1ee] p-[11px] [&>div:nth-child(2)]:flex-1 [&_b]:block [&_b]:text-[10px] [&_span]:mt-1 [&_span]:block [&_span]:text-[8px] [&_span]:text-[#9ba59f] [&_button]:h-[27px] [&_button]:text-[9px]"><div className="grid h-[30px] w-[30px] place-items-center rounded-full bg-[#e9efe9] text-xs font-bold text-[#3b604c]">A</div><div><b>Admin</b><span>Primary administrator · always active</span></div><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={()=>{location.hash='user-management'}}>Manage users</button></div><div className="my-[11px] flex items-start gap-[7px] rounded-md bg-[#f8faf8] p-[9px] text-[9px] leading-[1.45] text-[#929d96] [&_svg]:flex-none [&_svg]:text-[#89a18e]"><Shield size={15}/> For shared cloud mode, create each team login manually in Supabase Authentication, then add their role in User management. Public registration stays disabled.</div></section>
- <section className="rounded-[10px] border border-line bg-white shadow-[0_2px_10px_rgba(20,46,37,.04)] p-[18px] max-[650px]:p-[14px]"><div className="mb-4 flex items-center gap-[10px] [&_h2]:m-0 [&_h2]:font-display [&_h2]:text-[12px] [&_p]:m-0 [&_p]:mt-1 [&_p]:text-[9px] [&_p]:text-[#9ba49f]"><div className="grid h-8 w-8 place-items-center rounded-lg bg-[#edf2f2] text-[#627f79]"><ArrowDownToLine size={18}/></div><div><h2>Backup & portability</h2><p>Download a full backup or import spreadsheet records.</p></div></div><div className="flex gap-2 max-[650px]:flex-col"><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={()=>{const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`syb-academy-backup-${todayISO()}.json`;a.click();URL.revokeObjectURL(a.href)}}><Download size={15}/> Download full backup</button><button className="inline-flex h-[34px] items-center justify-center gap-[7px] whitespace-nowrap rounded-[7px] px-3 text-[11px] font-semibold border border-[#e1e8e4] bg-white text-[#53615a] hover:border-[#ccd8d1] hover:bg-[#f6f9f7] [&_svg]:[stroke-width:1.8]" onClick={()=>fileRef.current?.click()}><FileUp size={15}/> Import spreadsheet</button></div><p className="mt-3 text-[9px] leading-[1.5] text-[#9ba49f]">Records in local workspace are saved in this browser. Export backups regularly while using local mode.</p></section></div></>}
-createRoot(document.getElementById('root')).render(<App/>);
+
+function App() {
+  const [store, setStore] = useState(readStore);
+  const [data, setData] = useState(store.data);
+  const [page, setPage] = useState('Overview');
+  const [scheduleTab, setScheduleTab] = useState('Daily');
+  const [selected, setSelected] = useState(null);
+  const [query, setQuery] = useState('');
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [filter, setFilter] = useState('All');
+  const [modal, setModal] = useState(null);
+  const [toast, setToast] = useState('');
+  const [mobileMenu, setMobileMenu] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  // AI State
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chat, setChat] = useState([INITIAL_CHAT_MESSAGE]);
+  const [chatText, setChatText] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [pendingAction, setPendingAction] = useState(null);
+  const [lastAppliedUndo, setLastAppliedUndo] = useState(null);
+  const aiAbortRef = useRef(null);
+
+  // Cloud / Auth State
+  const fileRef = useRef(null);
+  const [sync, setSync] = useState('Local workspace');
+  const [backend, setBackend] = useState(null);
+  const [authState, setAuthState] = useState({ ready: false, user: null, error: '' });
+  const [cloudLoaded, setCloudLoaded] = useState(false);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [previewMode, setPreviewMode] = useState(false);
+  const lastSavedAtRef = useRef(0);
+  const skipNextUploadRef = useRef(false);
+
+  // Persist locally on every data update
+  useEffect(() => {
+    try {
+      localStorage.setItem('syb_academy_v1', JSON.stringify({ data, mode: store.mode }));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [data, store.mode]);
+
+  // Initialize Supabase Auth & Load Cloud State
+  useEffect(() => {
+    const url = CONFIG.supabaseUrl;
+    const anon = CONFIG.supabaseAnonKey;
+    if (!url || !anon) {
+      setAuthState({ ready: true, user: null, error: '' });
+      setCloudLoaded(true);
+      return undefined;
+    }
+
+    const client = createClient(url, anon);
+    setBackend(client);
+
+    const loadCloud = async (user) => {
+      if (!user) {
+        setStore((s) => ({ ...s, mode: 'local' }));
+        setSync('Local workspace');
+        setCloudLoaded(true);
+        return;
+      }
+
+      setCloudLoaded(false);
+      const { data: record, error } = await client
+        .from('academy_state')
+        .select('payload')
+        .eq('id', 'main')
+        .maybeSingle();
+
+      const payload = !error ? record?.payload : null;
+      if (payload && (payload.version || 1) >= DATA_VERSION) {
+        const hydrated = hydrateAndRepairData(payload);
+        skipNextUploadRef.current = true;
+        setData(hydrated);
+        localStorage.setItem('syb_academy_v1', JSON.stringify({ data: hydrated, mode: 'cloud' }));
+        setSync('Cloud synced');
+        setToast('Loaded shared cloud workspace');
+      } else {
+        let initial = hydrateAndRepairData(seed);
+        try {
+          const saved = JSON.parse(localStorage.getItem('syb_academy_v1'))?.data;
+          if (saved && (saved.version || 1) >= DATA_VERSION) {
+            initial = hydrateAndRepairData(saved);
+          }
+        } catch {
+          // Keep seed
+        }
+        skipNextUploadRef.current = true;
+        setData(initial);
+        const { error: uploadError } = await client
+          .from('academy_state')
+          .upsert({ id: 'main', payload: initial, updated_at: new Date().toISOString() });
+        if (uploadError) {
+          setSync('Sync issue');
+          setToast(`Signed in, but could not upload data: ${uploadError.message}`);
+        } else {
+          setSync('Cloud synced');
+          setToast('Academy data uploaded to cloud');
+        }
+      }
+      setStore((s) => ({ ...s, mode: 'cloud' }));
+      setCloudLoaded(true);
+    };
+
+    client.auth.getSession().then(({ data: sessionData }) => {
+      const user = sessionData.session?.user || null;
+      setAuthState({ ready: true, user, error: '' });
+      loadCloud(user);
+    });
+
+    const { data: sub } = client.auth.onAuthStateChange((event, session) => {
+      const user = session?.user || null;
+      setAuthState((s) => ({ ...s, ready: true, user }));
+      if (event === 'SIGNED_IN' || !user) loadCloud(user);
+    });
+
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  // Debounced Cloud Save
+  useEffect(() => {
+    if (!backend || !authState.user || !cloudLoaded) return undefined;
+    if (skipNextUploadRef.current) {
+      skipNextUploadRef.current = false;
+      return undefined;
+    }
+
+    setSync('Syncing…');
+    const timer = setTimeout(async () => {
+      lastSavedAtRef.current = Date.now();
+      const { error } = await backend
+        .from('academy_state')
+        .upsert({ id: 'main', payload: data, updated_at: new Date().toISOString() });
+      if (error) {
+        setSync('Sync issue');
+        setToast(error.message);
+      } else {
+        setSync('Cloud synced');
+      }
+    }, 650);
+
+    return () => clearTimeout(timer);
+  }, [data, backend, authState.user, cloudLoaded]);
+
+  // Supabase Realtime Multi-User Listener
+  useEffect(() => {
+    if (!backend || !authState.user || !cloudLoaded) return undefined;
+    const channel = backend
+      .channel('academy_state_live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'academy_state', filter: 'id=eq.main' },
+        (payload) => {
+          if (Date.now() - lastSavedAtRef.current < 2000) return;
+          const remote = payload?.new?.payload;
+          if (remote && (remote.version || 1) >= DATA_VERSION) {
+            skipNextUploadRef.current = true;
+            setData(hydrateAndRepairData(remote));
+            setSync('Cloud synced');
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      backend.removeChannel(channel);
+    };
+  }, [backend, authState.user, cloudLoaded]);
+
+  // Toast auto-dismiss
+  useEffect(() => {
+    if (!toast) return undefined;
+    const t = setTimeout(() => setToast(''), 3000);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Global keyboard shortcuts (Cmd/Ctrl+K search, Cmd/Ctrl+J AI)
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((x) => !x);
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setChatOpen((x) => !x);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const activeTable = useMemo(() => {
+    if (page === 'Attendance' || page === 'Schedule') return null;
+    return Object.entries(TABLES).find(([, cfg]) => cfg.title === page)?.[0] || null;
+  }, [page]);
+
+  const nav = useMemo(
+    () => [
+      [
+        'Workspace',
+        [
+          ['Overview', LayoutDashboard],
+          ['Schedule', CalendarDays],
+          ['Attendance', ListChecks],
+        ],
+      ],
+      [
+        'Operations',
+        [
+          ['Leads', Users],
+          ['Demos', Video],
+          ['Students', GraduationCap],
+        ],
+      ],
+      [
+        'People & Setup',
+        [
+          ['Teachers', BookOpen],
+          ['Zoom accounts', Video],
+          ['User management', Shield],
+          ['Settings', Settings],
+        ],
+      ],
+    ],
+    []
+  );
+
+  const pendingCount = useMemo(() => getPendingAttendance(data).length, [data]);
+  const overdueCount = useMemo(() => getOverdueSessions(data).length, [data]);
+  const unassignedDemosCount = useMemo(
+    () => (data.demos || []).filter((x) => x.status === 'Scheduled' && !x.teacher).length,
+    [data.demos]
+  );
+  const incompleteStudentsCount = useMemo(
+    () => (data.students || []).filter((x) => x.status === 'Enrolled' && (!x.teacher || !x.time)).length,
+    [data.students]
+  );
+  const notifCount = overdueCount + unassignedDemosCount + incompleteStudentsCount;
+
+  const dateLabel = useMemo(
+    () =>
+      new Date(`${todayISO()}T12:00:00`).toLocaleDateString('en', {
+        weekday: 'long',
+        month: 'long',
+        day: 'numeric',
+      }),
+    []
+  );
+
+  function go(p, options = {}) {
+    setPage(p);
+    if (options.scheduleTab) setScheduleTab(options.scheduleTab);
+    setSelected(options.selected || null);
+    setFilter('All');
+    setQuery('');
+    setMobileMenu(false);
+    setNotifOpen(false);
+    const slug = p.toLowerCase().replaceAll(' ', '-');
+    if (location.hash !== `#${slug}`) history.replaceState(null, '', `#${slug}`);
+  }
+
+  // Hash routing (including legacy schedule hashes)
+  useEffect(() => {
+    const known = [
+      'Overview',
+      'Schedule',
+      'Attendance',
+      'Leads',
+      'Demos',
+      'Students',
+      'Teachers',
+      'Zoom accounts',
+      'User management',
+      'Settings',
+    ];
+    const applyHash = () => {
+      const raw = location.hash.slice(1).toLowerCase();
+      if (!raw) return;
+      if (raw === 'daily-schedule') return go('Schedule', { scheduleTab: 'Daily' });
+      if (raw === 'weekly-schedule') return go('Schedule', { scheduleTab: 'Weekly' });
+      if (raw === 'class-schedule') return go('Schedule', { scheduleTab: 'Slots' });
+      const titleCase = raw
+        .split('-')
+        .map((x) => (x[0] ? x[0].toUpperCase() + x.slice(1) : ''))
+        .join(' ');
+      const map = {
+        'Zoom Accounts': 'Zoom accounts',
+        'User Management': 'User management',
+      };
+      const target = map[titleCase] || titleCase;
+      if (known.includes(target)) go(target);
+    };
+    window.addEventListener('hashchange', applyHash);
+    applyHash();
+    return () => window.removeEventListener('hashchange', applyHash);
+  }, []);
+
+  // --- Synced Data Handlers ---
+  function saveRecord(table, record) {
+    const res = upsertRecord(data, table, record);
+    if (!res.ok) {
+      setToast(res.error);
+      return false;
+    }
+    setData(res.data);
+    setModal(null);
+    setSelected(res.record);
+    setToast(record._existing ? 'Changes saved & synced' : `${TABLES[table].singular} added & synced`);
+    return true;
+  }
+
+  function handleDeleteRecord(table, row) {
+    setData((prev) => deleteRecordSynced(prev, table, row));
+    setSelected(null);
+    setToast('Record removed & linked references cleaned');
+  }
+
+  function handleBulkDelete(table, ids) {
+    let working = data;
+    for (const idVal of ids) {
+      const row = (working[table] || []).find((r) => r.id === idVal);
+      if (row) working = deleteRecordSynced(working, table, row);
+    }
+    setData(working);
+    setSelected(null);
+    setToast(`Deleted ${ids.length} record${ids.length === 1 ? '' : 's'}`);
+  }
+
+  function handleMarkAttendance(row, field, value) {
+    const res = markSessionAttendance(data, row, field, value);
+    setData(res.data);
+    setToast(`${row.name || 'Student'} · ${field === 'studentMark' ? 'student' : 'teacher'} marked ${value}`);
+  }
+
+  function handleMarkAllPresent(date, teacherName) {
+    const res = markAllPresentForDate(data, date, teacherName);
+    setData(res.data);
+    setToast(`${res.updatedCount} session${res.updatedCount === 1 ? '' : 's'} marked present`);
+  }
+
+  function handleCreateDaySessions(date) {
+    const res = createSessionsForDate(data, date);
+    if (!res.createdCount) {
+      setToast('All active timetable sessions for this day are already created');
+      return;
+    }
+    setData(res.data);
+    setToast(`${res.createdCount} session${res.createdCount === 1 ? '' : 's'} created for ${prettyDate(date)}`);
+  }
+
+  function handleCreateSingleSession(templateRow, date) {
+    const res = markSessionAttendance(data, { ...templateRow, date }, 'notes', '');
+    setData(res.data);
+    setToast(`Created attendance session for ${templateRow.name}`);
+  }
+
+  function handleEnrollFromDemo(demoRow) {
+    const res = enrollStudentFromDemo(data, demoRow.id);
+    if (!res.ok) {
+      setToast(res.error);
+      return;
+    }
+    setData(res.data);
+    setToast(`${demoRow.name} enrolled & synced! Complete class days/time if needed.`);
+    setModal({ type: 'record', table: 'students', record: res.student });
+  }
+
+  function handleConvertLeadToDemo(leadRow) {
+    const res = convertLeadToDemo(data, leadRow.id);
+    if (!res.ok) {
+      setToast(res.error);
+      return;
+    }
+    setData(res.data);
+    setToast(`Demo created for ${leadRow.name} and lead marked Demo Booked`);
+    setModal({ type: 'record', table: 'demos', record: res.record });
+  }
+
+  // --- Spreadsheet Import / Export ---
+  function handleImportFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const wb = XLSX.read(e.target.result, { type: 'array', cellDates: true });
+        const parsed = {};
+        const known = new Set([
+          'name',
+          'student',
+          'studentname',
+          'demoid',
+          'leadid',
+          'teacher',
+          'classteacher',
+          'courseteacher',
+          'course',
+          'coursedays',
+          'joindate',
+          'joined',
+          'contactnumber',
+          'contact',
+          'email',
+          'status',
+          'demodate',
+          'date',
+          'demotime',
+          'time',
+          'startpkt',
+          'starttime',
+          'demooutcome',
+          'source',
+          'staffid',
+          'personid',
+          'weekday',
+          'studentmark',
+          'teachermark',
+          'zoomaccount',
+          'zoomemail',
+        ]);
+        wb.SheetNames.forEach((n) => {
+          const raw = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '' });
+          let headerAt = 0;
+          let scoreMax = -1;
+          for (let ri = 0; ri < Math.min(8, raw.length); ri++) {
+            const score = raw[ri].reduce((acc, v) => acc + (known.has(normalize(v)) ? 1 : 0), 0);
+            if (score > scoreMax) {
+              scoreMax = score;
+              headerAt = ri;
+            }
+          }
+          const rows = XLSX.utils.sheet_to_json(wb.Sheets[n], { defval: '', range: headerAt });
+          if (rows.length && scoreMax > 1) parsed[n] = rows;
+        });
+        setModal({ type: 'import', parsed, file: file.name, table: activeTable || 'students' });
+      } catch {
+        setToast('Could not read that spreadsheet file');
+      }
+    };
+    reader.readAsArrayBuffer(file);
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  function exportRows(table, rowsToExport) {
+    const ws = XLSX.utils.json_to_sheet(rowsToExport);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, TABLES[table].title.slice(0, 31));
+    XLSX.writeFile(wb, `SYB-${table}-${todayISO()}.xlsx`);
+  }
+
+  // --- Invite User ---
+  async function inviteUser(person) {
+    if (!backend || !authState.user) {
+      setToast('Connect Supabase and sign in before inviting team users');
+      return;
+    }
+    const { data: sessionData } = await backend.auth.getSession();
+    const token = sessionData.session?.access_token;
+    if (!token) {
+      setToast('Sign in again to invite users');
+      return;
+    }
+    try {
+      const response = await fetch('/api/invite', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(person),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setToast(result.error || 'Could not send invitation');
+        return;
+      }
+      setData((prev) => ({
+        ...prev,
+        users: [{ ...result, id: result.id }, ...(prev.users || []).filter((u) => u.email !== result.email)],
+      }));
+      setToast(`Invitation sent to ${result.email}`);
+    } catch {
+      setToast('Invite endpoint unavailable. Check Cloudflare Pages secrets.');
+    }
+  }
+
+  // --- AI Chat Engine ---
+  async function runChatTurn(historyMessages) {
+    const startedAt = Date.now();
+    const assistantStub = {
+      role: 'assistant',
+      content: '',
+      reasoning: '',
+      model: '',
+      pending: true,
+      startedAt,
+      firstTokenAt: null,
+      thinkingMs: null,
+      elapsedMs: null,
+    };
+
+    setChat([...historyMessages, assistantStub]);
+    setAiBusy(true);
+    setPendingAction(null);
+    setLastAppliedUndo(null);
+
+    const ctl = new AbortController();
+    aiAbortRef.current = ctl;
+
+    const patchLast = (patch) =>
+      setChat((prev) => {
+        const next = [...prev];
+        for (let i = next.length - 1; i >= 0; i--) {
+          if (next[i].role === 'assistant' && next[i].pending) {
+            next[i] = { ...next[i], ...patch };
+            break;
+          }
+        }
+        return next;
+      });
+
+    let firstTokenAt = null;
+    try {
+      const res = await streamAiResponse({
+        messages: historyMessages,
+        data,
+        context: { page, selected, selectedTable: activeTable },
+        signal: ctl.signal,
+        onMeta: ({ model }) => {
+          patchLast({ model });
+        },
+        onReasoning: (reasoningText) => {
+          patchLast({ reasoning: reasoningText });
+        },
+        onContent: (contentText) => {
+          if (!firstTokenAt) firstTokenAt = Date.now();
+          patchLast({
+            content: contentText,
+            firstTokenAt,
+            thinkingMs: firstTokenAt - startedAt,
+          });
+        },
+      });
+
+      const finishedAt = Date.now();
+      const { visibleText, action } = stripStreamingActionBlock(res.content);
+
+      if (action) {
+        setPendingAction(action);
+      }
+
+      patchLast({
+        content:
+          visibleText ||
+          (action
+            ? 'I prepared the requested database changes below. Please review and confirm to apply them.'
+            : res.content),
+        reasoning: res.reasoning,
+        model: res.model,
+        pending: false,
+        error: false,
+        elapsedMs: finishedAt - startedAt,
+        thinkingMs: (firstTokenAt || finishedAt) - startedAt,
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        const stoppedAt = Date.now();
+        patchLast({
+          pending: false,
+          elapsedMs: stoppedAt - startedAt,
+          content: '(Response stopped by user)',
+        });
+      } else {
+        const msg = String(err?.message || '');
+        if (/not configured|ZENMUX_API_KEY/i.test(msg)) {
+          const lastUser = [...historyMessages].reverse().find((m) => m.role === 'user');
+          patchLast({
+            content: localFallbackAssistant(lastUser?.content || '', data),
+            reasoning: '',
+            pending: false,
+            error: false,
+            elapsedMs: Date.now() - startedAt,
+          });
+        } else {
+          patchLast({
+            content: msg || 'Could not reach Academy AI. Please try again.',
+            reasoning: '',
+            pending: false,
+            error: true,
+            elapsedMs: Date.now() - startedAt,
+          });
+        }
+      }
+    } finally {
+      aiAbortRef.current = null;
+      setAiBusy(false);
+    }
+  }
+
+  function sendChat(overrideText) {
+    const text = String(overrideText ?? chatText).trim();
+    if (!text || aiBusy) return;
+    const nextHistory = [...chat, { role: 'user', content: text }];
+    if (overrideText === undefined) setChatText('');
+    runChatTurn(nextHistory);
+  }
+
+  function askPrompt(prompt) {
+    setChatOpen(true);
+    setTimeout(() => sendChat(prompt), 60);
+  }
+
+  function stopChat() {
+    aiAbortRef.current?.abort();
+  }
+
+  function resetChat() {
+    if (aiBusy) return;
+    setChat([INITIAL_CHAT_MESSAGE]);
+    setPendingAction(null);
+    setLastAppliedUndo(null);
+  }
+
+  function regenerateLast() {
+    if (aiBusy) return;
+    const idx = [...chat].reverse().findIndex((m) => m.role === 'user');
+    if (idx < 0) return;
+    const realIdx = chat.length - 1 - idx;
+    runChatTurn(chat.slice(0, realIdx + 1));
+  }
+
+  function confirmPendingAiAction() {
+    if (!pendingAction) return;
+    const snapshotBefore = data;
+    const result = executeAiAction(pendingAction, data);
+    if (!result.ok) {
+      setToast(result.summary);
+      setChat((c) => [...c, { role: 'assistant', content: result.summary, error: true }]);
+      setPendingAction(null);
+      return;
+    }
+    setData(result.data);
+    setLastAppliedUndo(snapshotBefore);
+    setPendingAction(null);
+    setToast(result.summary);
+    setChat((c) => [...c, { role: 'assistant', content: `Done — ${result.summary}` }]);
+  }
+
+  function undoLastAiAction() {
+    if (!lastAppliedUndo) return;
+    setData(lastAppliedUndo);
+    setLastAppliedUndo(null);
+    setToast('Reverted last AI database change');
+  }
+
+  // --- Global Search ---
+  const searchResults = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    if (!q) return [];
+    const out = [];
+    for (const t of ['students', 'demos', 'leads', 'teachers', 'slots']) {
+      for (const r of data[t] || []) {
+        if (Object.values(r).some((v) => String(v || '').toLowerCase().includes(q))) {
+          out.push({ table: t, row: r });
+        }
+      }
+    }
+    return out.slice(0, 10);
+  }, [globalQuery, data]);
+
+  // Auth loading / login screens
+  if (!authState.ready) {
+    return (
+      <div className="flex min-h-screen items-center justify-center gap-2.5 bg-pale text-xs text-muted">
+        <LoaderCircle className="animate-spin text-brand" size={18} /> Connecting to your workspace…
+      </div>
+    );
+  }
+
+  if (backend && !authState.user && !previewMode) {
+    return (
+      <LoginScreen
+        email={loginEmail}
+        setEmail={setLoginEmail}
+        password={loginPassword}
+        setPassword={setLoginPassword}
+        busy={loginBusy}
+        error={authState.error}
+        onPreview={() => setPreviewMode(true)}
+        onLogin={async () => {
+          setLoginBusy(true);
+          const { error } = await backend.auth.signInWithPassword({
+            email: loginEmail,
+            password: loginPassword,
+          });
+          setLoginBusy(false);
+          if (error) setAuthState((s) => ({ ...s, error: error.message }));
+          else {
+            setAuthState((s) => ({ ...s, error: '' }));
+            setToast('Signed in');
+          }
+        }}
+      />
+    );
+  }
+
+  const userDisplayName =
+    authState.user?.user_metadata?.display_name ||
+    authState.user?.email?.split('@')[0] ||
+    'Admin';
+
+  return (
+    <div className="min-h-screen bg-pale text-ink">
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".xlsx,.xls,.csv"
+        hidden
+        onChange={(e) => handleImportFile(e.target.files?.[0])}
+      />
+
+      {/* Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-white px-3.5 pb-3 pt-4 transition-transform duration-200 lg:translate-x-0 ${
+          mobileMenu ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
+        }`}
+      >
+        <div className="mb-5 flex items-center gap-3 px-2">
+          <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-brand font-display text-lg font-extrabold text-white">
+            S
+          </div>
+          <div className="min-w-0">
+            <strong className="block truncate font-display text-sm font-bold text-ink">
+              SYB Hedayat
+            </strong>
+            <span className="block text-[9px] font-bold tracking-[1.6px] text-muted">
+              ACADEMY DESK
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileMenu(false)}
+            className="ml-auto grid size-8 place-items-center rounded-lg text-muted hover:bg-pale hover:text-ink lg:hidden"
+            aria-label="Close menu"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <nav className="min-h-0 flex-1 space-y-5 overflow-y-auto [scrollbar-width:none]">
+          {nav.map(([section, items]) => (
+            <div key={section}>
+              <div className="mb-1.5 px-2.5 text-[10px] font-bold uppercase tracking-widest text-muted">
+                {section}
+              </div>
+              <div className="space-y-0.5">
+                {items.map(([label, Icon]) => {
+                  const active = page === label;
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => go(label)}
+                      className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium transition ${
+                        active
+                          ? 'bg-mint font-bold text-brand'
+                          : 'text-ink/75 hover:bg-pale hover:text-ink'
+                      }`}
+                    >
+                      <Icon size={16} className={active ? 'text-brand' : 'text-muted'} />
+                      <span className="flex-1 truncate">{label}</span>
+                      {label === 'Attendance' && pendingCount > 0 && (
+                        <span className="rounded-full bg-[#f8f1e5] px-2 py-0.5 text-[10px] font-bold text-gold">
+                          {pendingCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        <div className="mt-3 shrink-0 space-y-2.5 pt-2">
+          <div className="flex items-center gap-2.5 rounded-xl border border-line bg-pale p-2.5">
+            <div
+              className={`size-2 shrink-0 rounded-full ${
+                sync === 'Cloud synced'
+                  ? 'bg-[#3b8063] ring-4 ring-mint'
+                  : sync === 'Sync issue'
+                    ? 'bg-danger ring-4 ring-danger/15'
+                    : 'bg-gold ring-4 ring-[#f8f1e5]'
+              }`}
+            />
+            <div className="min-w-0">
+              <b className="block truncate text-[11px] font-semibold text-ink">{sync}</b>
+              <span className="block truncate text-[10px] text-muted">
+                {sync === 'Cloud synced' ? 'Live multi-user sync' : 'Saved on this device'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 border-t border-line px-1 pt-2.5">
+            <div className="grid size-8 shrink-0 place-items-center rounded-full bg-mint text-xs font-bold text-brand">
+              {userDisplayName[0]?.toUpperCase()}
+            </div>
+            <div className="min-w-0 flex-1">
+              <b className="block truncate text-xs font-semibold text-ink">{userDisplayName}</b>
+              <span className="block truncate text-[10px] text-muted">
+                {authState.user?.email || 'Local Admin'}
+              </span>
+            </div>
+            {authState.user ? (
+              <button
+                type="button"
+                title="Sign out"
+                onClick={() => backend?.auth.signOut()}
+                className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-pale hover:text-danger"
+              >
+                <LogOut size={15} />
+              </button>
+            ) : backend ? (
+              <button
+                type="button"
+                title="Sign in"
+                onClick={() => setPreviewMode(false)}
+                className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-pale hover:text-brand"
+              >
+                <LogIn size={15} />
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </aside>
+
+      {mobileMenu && (
+        <div
+          className="fixed inset-0 z-20 bg-ink/30 backdrop-blur-[1px] lg:hidden"
+          onClick={() => setMobileMenu(false)}
+        />
+      )}
+
+      {/* Main Content */}
+      <main className="min-h-screen lg:ml-60">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-10 flex h-14 items-center justify-between border-b border-line bg-white/95 px-4 backdrop-blur-xs sm:h-16 sm:px-7">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileMenu(true)}
+              className="grid size-8 place-items-center rounded-lg text-ink hover:bg-pale lg:hidden"
+              aria-label="Open menu"
+            >
+              <Menu size={19} />
+            </button>
+            <div className="flex items-center gap-1.5 text-xs text-muted">
+              <span className="hidden sm:inline">SYB Hedayat</span>
+              <ChevronRight size={14} className="hidden text-muted sm:inline" />
+              <b className="truncate font-semibold text-ink">{page}</b>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              className="flex h-9 items-center gap-2 rounded-lg border border-line bg-pale px-2.5 text-xs text-muted transition hover:border-brand/30 hover:text-ink sm:w-52"
+            >
+              <Search size={15} />
+              <span className="hidden flex-1 text-left sm:inline">Search anything…</span>
+              <kbd className="hidden rounded border border-line bg-white px-1.5 py-0.5 text-[10px] text-muted sm:inline">
+                ⌘K
+              </kbd>
+            </button>
+
+            <button
+              type="button"
+              title="Copy direct page link"
+              onClick={() => {
+                const url = `${location.origin}${location.pathname}#${page.toLowerCase().replaceAll(' ', '-')}`;
+                navigator.clipboard?.writeText(url);
+                setToast('Direct page link copied');
+              }}
+              className="grid size-9 place-items-center rounded-lg text-muted transition hover:bg-pale hover:text-ink"
+            >
+              <Link size={17} />
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                title="Notifications"
+                onClick={() => setNotifOpen((o) => !o)}
+                className="relative grid size-9 place-items-center rounded-lg text-muted transition hover:bg-pale hover:text-ink"
+              >
+                <Bell size={17} />
+                {notifCount > 0 && (
+                  <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-gold ring-2 ring-white" />
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="absolute right-0 top-11 z-40 w-72 rounded-xl border border-line bg-white p-2 shadow-xl">
+                  <div className="border-b border-line px-2.5 py-2 text-xs font-bold text-ink">
+                    Notifications ({notifCount})
+                  </div>
+                  <div className="divide-y divide-line">
+                    <button
+                      type="button"
+                      onClick={() => go('Attendance')}
+                      className="flex w-full items-center justify-between px-2.5 py-2.5 text-left text-xs hover:bg-pale"
+                    >
+                      <span>Overdue attendance marks</span>
+                      <b className="text-gold">{overdueCount}</b>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => go('Demos')}
+                      className="flex w-full items-center justify-between px-2.5 py-2.5 text-left text-xs hover:bg-pale"
+                    >
+                      <span>Demos needing confirmed teacher</span>
+                      <b className="text-brand">{unassignedDemosCount}</b>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => go('Students')}
+                      className="flex w-full items-center justify-between px-2.5 py-2.5 text-left text-xs hover:bg-pale"
+                    >
+                      <span>Enrolled students missing time/teacher</span>
+                      <b className="text-danger">{incompleteStudentsCount}</b>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Global Search Modal */}
+        {searchOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-start justify-center bg-ink/35 px-4 pt-16 backdrop-blur-[2px]"
+            onMouseDown={() => setSearchOpen(false)}
+          >
+            <div
+              className="w-full max-w-lg overflow-hidden rounded-2xl border border-line bg-white shadow-2xl"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
+                <Search size={17} className="text-muted" />
+                <input
+                  autoFocus
+                  value={globalQuery}
+                  onChange={(e) => setGlobalQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Escape' && setSearchOpen(false)}
+                  placeholder="Search students, demos, leads, teachers, slots…"
+                  className="flex-1 border-0 bg-transparent text-sm text-ink outline-0 placeholder:text-muted"
+                />
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen(false)}
+                  className="rounded-md border border-line px-2 py-0.5 text-[10px] font-semibold text-muted"
+                >
+                  Esc
+                </button>
+              </div>
+              <div className="max-h-80 divide-y divide-line overflow-y-auto">
+                {globalQuery.trim() && searchResults.length === 0 && (
+                  <div className="p-6 text-center text-xs text-muted">No matching records found.</div>
+                )}
+                {searchResults.map(({ table, row }) => (
+                  <button
+                    key={`${table}-${row.id}`}
+                    type="button"
+                    onClick={() => {
+                      if (table === 'slots') {
+                        go('Schedule', { scheduleTab: 'Slots' });
+                      } else {
+                        go(TABLES[table].title, { selected: row });
+                      }
+                      setGlobalQuery('');
+                      setSearchOpen(false);
+                    }}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-pale"
+                  >
+                    <span className="rounded-md bg-mint px-2 py-0.5 text-[10px] font-bold text-brand">
+                      {TABLES[table].title}
+                    </span>
+                    <b className="flex-1 truncate text-xs font-semibold text-ink">
+                      {row.name || row.studentName || row.person}
+                    </b>
+                    <small className="text-[11px] text-muted">
+                      {row.id} · {row.course || row.weekday || row.status || ''}
+                    </small>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Active Page Body */}
+        <div className="mx-auto max-w-[1440px] px-4 pb-24 pt-5 sm:px-7 sm:pt-7">
+          {previewMode && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gold/30 bg-[#fbf7ec] px-4 py-2.5 text-xs text-[#755d34]">
+              <span>
+                Preview mode: changes stay in this browser until you sign in.
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewMode(false)}
+                className="rounded-lg border border-gold/30 bg-white px-3 py-1 text-[11px] font-semibold text-[#755d34]"
+              >
+                Sign in to sync
+              </button>
+            </div>
+          )}
+
+          {page === 'Overview' && (
+            <OverviewPage
+              dateLabel={dateLabel}
+              userName={userDisplayName}
+              data={data}
+              go={go}
+              setModal={setModal}
+              askPrompt={askPrompt}
+              onQuickMark={handleMarkAttendance}
+            />
+          )}
+
+          {page === 'Schedule' && (
+            <SchedulePage
+              data={data}
+              initialTab={scheduleTab}
+              go={go}
+              setModal={setModal}
+              onQuickMark={handleMarkAttendance}
+              onCreateSessionFromTemplate={handleCreateSingleSession}
+              onDeleteSlot={(slot) => handleDeleteRecord('slots', slot)}
+              exportTable={(t) => exportRows(t, data[t])}
+              fileRef={fileRef}
+              askPrompt={askPrompt}
+            />
+          )}
+
+          {page === 'Attendance' && (
+            <AttendancePage
+              data={data}
+              onMark={handleMarkAttendance}
+              onMarkAllPresent={handleMarkAllPresent}
+              onCreateDay={handleCreateDaySessions}
+              setModal={setModal}
+              askPrompt={askPrompt}
+            />
+          )}
+
+          {activeTable && (
+            <RecordsPage
+              table={activeTable}
+              data={data}
+              rows={data[activeTable] || []}
+              query={query}
+              setQuery={setQuery}
+              filter={filter}
+              setFilter={setFilter}
+              selected={selected}
+              setSelected={setSelected}
+              setModal={setModal}
+              exportTable={(t) => exportRows(t, data[t])}
+              exportRows={exportRows}
+              fileRef={fileRef}
+              onDelete={handleDeleteRecord}
+              onBulkDelete={handleBulkDelete}
+              onEnrollFromDemo={handleEnrollFromDemo}
+              onConvertLeadToDemo={handleConvertLeadToDemo}
+              onQuickSessionMark={handleMarkAttendance}
+              askPrompt={askPrompt}
+            />
+          )}
+
+          {page === 'Settings' && (
+            <SettingsPage
+              data={data}
+              store={store}
+              authState={authState}
+              syncStatus={sync}
+              fileRef={fileRef}
+              go={go}
+              onRunSyncFix={() => {
+                const audit = auditAndRepairDatabase(data);
+                setData(audit.repairedData);
+                setToast(`Synced database & repaired ${audit.autoFixableCount} issue(s)`);
+              }}
+              onForceCloudSync={async () => {
+                if (!backend || !authState.user) return;
+                setSync('Syncing…');
+                lastSavedAtRef.current = Date.now();
+                const { error } = await backend
+                  .from('academy_state')
+                  .upsert({ id: 'main', payload: data, updated_at: new Date().toISOString() });
+                if (error) {
+                  setSync('Sync issue');
+                  setToast(error.message);
+                } else {
+                  setSync('Cloud synced');
+                  setToast('Cloud sync complete');
+                }
+              }}
+              onRestoreBackup={(parsed) => {
+                if (!parsed || !Array.isArray(parsed.students)) {
+                  setToast('Invalid backup file');
+                  return;
+                }
+                setData(hydrateAndRepairData(parsed));
+                setToast('Backup restored and synced');
+              }}
+              onSignOut={() => backend?.auth.signOut()}
+              onEnterLogin={() => setPreviewMode(false)}
+            />
+          )}
+        </div>
+      </main>
+
+      {/* Floating Ask Academy AI Button */}
+      {!chatOpen && (
+        <button
+          type="button"
+          onClick={() => setChatOpen(true)}
+          className="fixed bottom-4 right-4 z-30 flex h-11 items-center gap-2 rounded-2xl border border-brand/20 bg-white px-4 text-xs font-bold text-brand shadow-lg transition hover:border-brand/40 hover:bg-mint sm:bottom-5 sm:right-5"
+        >
+          <Sparkles size={17} />
+          <span>Ask Academy AI</span>
+          <kbd className="hidden rounded border border-line bg-pale px-1.5 py-0.5 text-[10px] font-medium text-muted sm:inline">
+            ⌘J
+          </kbd>
+        </button>
+      )}
+
+      {/* Claude-Style AI Chat Workspace */}
+      {chatOpen && (
+        <ChatPanel
+          chat={chat}
+          aiBusy={aiBusy}
+          pendingAction={pendingAction}
+          setPendingAction={setPendingAction}
+          onConfirmAction={confirmPendingAiAction}
+          lastAppliedUndo={lastAppliedUndo}
+          onUndoLastAction={undoLastAiAction}
+          chatText={chatText}
+          setChatText={setChatText}
+          sendChat={sendChat}
+          onStop={stopChat}
+          onNewChat={resetChat}
+          onRegenerate={regenerateLast}
+          onClose={() => setChatOpen(false)}
+          data={data}
+          currentPage={page}
+          selectedRecord={selected}
+        />
+      )}
+
+      {/* Modals */}
+      {modal?.type === 'quick-add' && (
+        <QuickAddModal setModal={setModal} onClose={() => setModal(null)} />
+      )}
+      {modal?.type === 'record' && (
+        <RecordFormModal
+          modal={modal}
+          data={data}
+          onSave={saveRecord}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {modal?.type === 'import' && (
+        <ImportModal
+          modal={modal}
+          data={data}
+          onImportDone={(table, nextRows, count) => {
+            setData((prev) => hydrateAndRepairData({ ...prev, [table]: nextRows }));
+            setModal(null);
+            setToast(`${count} ${TABLES[table].title.toLowerCase()} imported & synced`);
+          }}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {modal?.type === 'invite' && (
+        <InviteModal onInvite={inviteUser} onClose={() => setModal(null)} />
+      )}
+
+      <Toast message={toast} />
+    </div>
+  );
+}
+
+function LoginScreen({ email, setEmail, password, setPassword, busy, error, onLogin, onPreview }) {
+  return (
+    <div className="grid min-h-screen place-items-center bg-pale px-5 py-10">
+      <div className="w-full max-w-[400px] rounded-2xl border border-line bg-white p-8 shadow-[0_30px_70px_-30px_rgba(23,77,63,0.3)]">
+        <div className="flex items-center gap-3">
+          <img src="/Hedayat-favicon.png" alt="SYB Hedayat" className="h-11 w-11 object-contain" />
+          <div className="leading-tight">
+            <div className="text-[10px] font-bold tracking-[1.5px] text-muted">SYB HEDAYAT</div>
+            <div className="text-[13px] font-semibold text-ink">Academy Desk</div>
+          </div>
+        </div>
+        <h1 className="mt-7 font-display text-[26px] font-extrabold tracking-tight text-ink">
+          Welcome back
+        </h1>
+        <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
+          Sign in with an account assigned by your administrator.
+        </p>
+        <form
+          className="mt-6 space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onLogin();
+          }}
+        >
+          <label className="block">
+            <span className="text-[11px] font-semibold text-ink">Email address</span>
+            <input
+              className="mt-1.5 h-11 w-full rounded-lg border border-line bg-pale px-3 text-[13px] text-ink outline-none transition focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+              type="email"
+              autoComplete="username"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </label>
+          <label className="block">
+            <span className="text-[11px] font-semibold text-ink">Password</span>
+            <input
+              className="mt-1.5 h-11 w-full rounded-lg border border-line bg-pale px-3 text-[13px] text-ink outline-none transition focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </label>
+          {error && (
+            <div className="rounded-lg border border-danger/20 bg-danger/10 px-3 py-2 text-[11px] font-medium text-danger">
+              {error}
+            </div>
+          )}
+          <button
+            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-brand text-[13px] font-semibold text-white shadow-sm transition hover:bg-brand-2 disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={busy}
+          >
+            {busy ? <LoaderCircle className="animate-spin" size={16} /> : null} Sign in
+          </button>
+        </form>
+        {onPreview && (
+          <button
+            className="mt-4 w-full text-center text-[11px] font-semibold text-brand-2 underline-offset-2 hover:underline"
+            onClick={onPreview}
+          >
+            Continue without signing in (preview only)
+          </button>
+        )}
+        <p className="mt-6 border-t border-line pt-4 text-center text-[10px] leading-relaxed text-muted">
+          New accounts are created by your administrator. Public sign-up is disabled.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')).render(<App />);

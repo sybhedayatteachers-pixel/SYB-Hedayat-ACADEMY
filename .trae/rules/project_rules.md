@@ -1,0 +1,100 @@
+---
+description: Enforce all project rules and user-defined system requirements from AGENTS.md
+alwaysApply: true
+---
+
+<!-- AUTO-SYNCED FROM AGENTS.md — Do not edit directly. Update AGENTS.md and run `npm run sync:rules`. -->
+
+# SYB Hedayat Academy Desk — Master Rules & System Requirements
+
+## 0. Mandatory AI Operating Contract (Read First)
+
+- **Single Source of Truth**: `AGENTS.md` is the authoritative specification for all project rules, coding standards, and user-defined system requirements across **every AI assistant** (Antigravity, Claude Code, Cursor, Codex, GitHub Copilot, Gemini CLI, OpenCode, Trae, Devin, Windsurf, etc.).
+- **Strict Adherence**: Every rule and requirement in this document is **mandatory** during all development, refactoring, UI changes, and bug fixes.
+- **Immutability Until Changed by User**: Never silently ignore, weaken, bypass, or delete any requirement. Every rule remains in effect indefinitely until the user explicitly instructs a change.
+- **Conflict Handling**: If a new user request conflicts with an existing rule in `AGENTS.md`, stop and notify the user before proceeding, asking whether to update the rule or follow the existing one.
+- **Living Document Maintenance & Automatic Multi-AI Sync**: Whenever the user asks to add, edit, or remove a rule or requirement, update `AGENTS.md` directly in the appropriate section (adding subsections as needed), keep entries concise and testable, append a dated entry to **Section 8 (Change Log)**, and **immediately run `npm run sync:rules`** (without waiting for the user to ask) so every AI tool's rule file stays 100% synced:
+  - `AGENTS.md` — Master file (Antigravity, Devin, OpenCode, Codex, Windsurf)
+  - `CLAUDE.md` — Claude Code (full synced copy)
+  - `GEMINI.md` — Gemini CLI (full synced copy)
+  - `.github/copilot-instructions.md` — GitHub Copilot (full synced copy)
+  - `.cursor/rules/project-rules.mdc` — Cursor (`alwaysApply: true` + full synced copy)
+  - `.trae/rules/project_rules.md` — Trae IDE (`alwaysApply: true` + full synced copy)
+  - `opencode.json` — OpenCode config (`instructions` referencing `AGENTS.md` and any split `docs/rules/*.md` files)
+  If `npm run sync:rules` cannot be run in an environment, update all listed target files directly so they remain identical to `AGENTS.md`.
+- **Size Management**: Keep `AGENTS.md` under **15 KB** so it always fits cleanly inside **Devin's 16 KiB** auto-load limit as well as Antigravity's 24 KB limit. If it approaches 15 KB, split detailed domain specs into `docs/rules/<topic>.md`, reference them from `AGENTS.md` with a mandatory instruction to read them before editing related code, and run `npm run sync:rules` so `opencode.json` includes them automatically.
+- **Proactive Engineering Care**: While implementing user requirements, also take care of data validation, edge cases (loading, empty, and error states), auth/security hygiene, responsive behavior, avoiding regressions in existing features, and verifying the build (`npm run build`) after code changes.
+
+---
+
+## 1. Project Baseline & Tech Stack
+
+- **Application**: `syb-hedayat-academy-desk` (React + Vite SPA)
+- **Frontend**: React 18 (`react`, `react-dom` `^18.3.1`), Vite 6 (`vite` `^6.0.7`, `@vitejs/plugin-react` `^4.3.4`)
+- **Styling**: Tailwind CSS v4 (`tailwindcss`, `@tailwindcss/vite` `^4.3.5`)
+- **Backend / Database / Auth**: Supabase (`@supabase/supabase-js` `^2.57.0`)
+- **Icons**: Lucide React (`lucide-react` `^0.468.0`)
+- **Spreadsheets**: SheetJS (`xlsx` `^0.18.5`)
+
+---
+
+## 2. System Vision & Core Requirements
+
+_(No custom system requirements added yet. Add entries here whenever the user defines how the system should work.)_
+
+---
+
+## 3. Modules, Features & Business Logic
+
+_(No module-specific requirements added yet. Add subsections per module/workflow as the user specifies them.)_
+
+---
+
+## 4. Roles, Permissions & Security
+
+- Never commit secrets, API keys, service-role tokens, or `.env.local` values into source code or version control.
+- Respect authentication boundaries and Supabase Row-Level Security (RLS) policies; never bypass access or permission checks in client code.
+
+_(Add user-defined role, access control, and permission requirements here.)_
+
+---
+
+## 5. Database & Data Integrity Rules
+
+_(No custom schema, naming, validation, or data-flow rules added yet. Add entries here as the user defines them.)_
+
+---
+
+## 6. UI / UX & Design Rules
+
+### 6.1 Styling: Tailwind CSS v4 only
+
+- Style everything with **Tailwind CSS v4 utility classes**. This includes new pages, components, and one-off tweaks.
+- **No custom CSS.** Do not add classes, selectors, or rules to `src/style.css` or any other stylesheet, and do not create new stylesheets.
+- `src/style.css` may only contain: the Google Fonts import, `@import "tailwindcss"`, the `@theme` design tokens, and a minimal `@layer base` (e.g. a body default). Component/element styling belongs in JSX classNames.
+- Prefer the theme tokens defined in `@theme` over hard-coded hex values:
+  `bg-brand`, `bg-brand-2`, `bg-mint`, `border-line`, `text-muted`, `text-ink`, `bg-pale`, `text-gold`, `text-danger`, `font-display`.
+- Use built-in utilities and variants instead of hand-written CSS: `hover:`, `focus:`, `disabled:`, `sm:`, `md:`, `max-[650px]:`, etc.
+- Avoid arbitrary values (`text-[13px]`, `bg-[#123456]`) when a token or standard utility already covers the need.
+- Inline `style` is only allowed for values that must be computed at runtime (e.g. dynamic widths or data-driven colors).
+- The sign-in page (`function LoginScreen` in `src/main.jsx`) is the reference implementation of this style.
+
+### 6.2 Layout, UX & Interaction Rules
+
+_(No custom layout or interaction rules added yet. Add user-defined UI/UX requirements here.)_
+
+---
+
+## 7. Engineering, Code Quality & Verification Standards
+
+- Preserve existing working functionality unless explicitly asked to change or remove it.
+- Handle loading, empty, and error states gracefully across all UI flows and async operations.
+- Keep code modular, readable, and consistent with existing project patterns; avoid duplicating logic.
+- Run `npm run build` after code changes to verify there are no syntax or build errors before reporting completion.
+
+---
+
+## 8. Change Log
+
+- **2026-12-11**: Initialized master rules & system requirements structure in `AGENTS.md`, preserved existing Tailwind CSS v4 styling rules, and added cross-AI bridge pointer files (`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/project-rules.mdc`).
+- **2026-12-11**: Added support for OpenCode (`opencode.json`), Trae (`.trae/rules/project_rules.md`), and Devin (`AGENTS.md` 15 KB size cap), switched all AI rule files to full auto-synced copies via `scripts/sync-rules.mjs` (`npm run sync:rules`), and made automatic syncing mandatory on every rule change.

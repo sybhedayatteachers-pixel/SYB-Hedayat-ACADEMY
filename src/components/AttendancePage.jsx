@@ -1,0 +1,577 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CheckCheck,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  ListChecks,
+  Plus,
+  Search,
+  Sparkles,
+} from 'lucide-react';
+import { normalize, prettyDate, shiftDate, todayISO } from '../lib/constants.js';
+import {
+  getDaySessions,
+  getOverdueSessions,
+  getStudentSummary,
+  sessionStudentName,
+} from '../lib/syncEngine.js';
+import { Badge, Button, Card, EmptyState, PageHeader, TimeTag } from './ui.jsx';
+
+export function AttendancePage({
+  data,
+  onMark,
+  onMarkAllPresent,
+  onCreateDay,
+  setModal,
+  askPrompt,
+}) {
+  const today = todayISO();
+  const [date, setDate] = useState(today);
+  const [view, setView] = useState('Day');
+  const [search, setSearch] = useState('');
+  const [teacherFilter, setTeacherFilter] = useState('All');
+
+  const teacherOptions = useMemo(() => {
+    const set = new Set((data.teachers || []).map((t) => t.name).filter(Boolean));
+    for (const s of data.sessions || []) if (s.teacher) set.add(s.teacher);
+    return ['All', ...Array.from(set).sort()];
+  }, [data.teachers, data.sessions]);
+
+  const weekStartOf = (d) => {
+    const t = new Date(`${d}T12:00:00`);
+    t.setDate(t.getDate() - ((t.getDay() + 6) % 7));
+    return t.toLocaleDateString('en-CA');
+  };
+
+  const weekDates = useMemo(
+    () => Array.from({ length: 7 }, (_, i) => shiftDate(weekStartOf(date), i)),
+    [date]
+  );
+
+  const stateOf = (r) => r.studentMark || r.teacherMark || 'Pending';
+
+  const tally = (rows) =>
+    rows.reduce(
+      (a, r) => {
+        a.total++;
+        const st = stateOf(r);
+        if (st === 'Present') a.present++;
+        else if (st === 'Absent') a.absent++;
+        else if (st === 'Excused') a.excused++;
+        else a.pending++;
+        return a;
+      },
+      { total: 0, present: 0, absent: 0, excused: 0, pending: 0 }
+    );
+
+  const filterRows = (rows) =>
+    rows
+      .filter((r) => teacherFilter === 'All' || normalize(r.teacher) === normalize(teacherFilter))
+      .filter(
+        (r) =>
+          !search.trim() ||
+          [sessionStudentName(r), r.teacher, r.date].some((v) =>
+            String(v || '').toLowerCase().includes(search.toLowerCase())
+          )
+      );
+
+  const allDayRows = useMemo(() => getDaySessions(date, data), [date, data]);
+  const dayRows = useMemo(() => filterRows(allDayRows), [allDayRows, search, teacherFilter]);
+  const stats = useMemo(() => tally(dayRows), [dayRows]);
+  const templatesCount = useMemo(
+    () => allDayRows.filter((r) => r.template).length,
+    [allDayRows]
+  );
+
+  const overdue = useMemo(
+    () => filterRows(getOverdueSessions(data, today)),
+    [data, today, search, teacherFilter]
+  );
+
+  const studentSummaries = useMemo(
+    () =>
+      (data.students || [])
+        .filter((stu) => teacherFilter === 'All' || normalize(stu.teacher) === normalize(teacherFilter))
+        .filter(
+          (stu) =>
+            !search.trim() ||
+            [stu.name, stu.course, stu.teacher].some((v) =>
+              String(v || '').toLowerCase().includes(search.toLowerCase())
+            )
+        )
+        .map((stu) => ({ student: stu, summary: getStudentSummary(stu, data) })),
+    [data, search, teacherFilter]
+  );
+
+  const MarkButtons = ({ row, field }) => (
+    <div className="inline-flex gap-1">
+      {['Present', 'Absent', 'Excused'].map((v) => {
+        const active = row[field] === v;
+        const activeCls =
+          v === 'Present'
+            ? 'border-brand/50 bg-mint text-brand'
+            : v === 'Absent'
+              ? 'border-danger/50 bg-danger/10 text-danger'
+              : 'border-gold/50 bg-[#fdf4e4] text-gold';
+        return (
+          <button
+            key={v}
+            type="button"
+            title={v}
+            onClick={() => onMark(row, field, v)}
+            className={`h-8 w-8 rounded-lg border text-xs font-bold transition ${
+              active
+                ? activeCls
+                : 'border-line bg-white text-muted hover:border-brand/30 hover:text-ink'
+            }`}
+          >
+            {v[0]}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        eyebrow="OPERATIONS"
+        title="Attendance"
+        sub="Mark student and teacher attendance, clear overdue classes, and track per-student attendance rates."
+        action={
+          <>
+            <Button
+              variant="soft"
+              onClick={() => askPrompt("Summarize today's attendance and overdue sessions")}
+            >
+              <Sparkles size={14} /> AI Summary
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() =>
+                setModal({ type: 'record', table: 'sessions', record: { date, type: 'Class', status: 'Pending' } })
+              }
+            >
+              <Plus size={15} /> Add session
+            </Button>
+          </>
+        }
+      />
+
+      <Card className="overflow-hidden">
+        {/* Controls Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-line bg-pale p-0.5">
+              {[
+                ['Day', 'Day'],
+                ['Week', 'Week'],
+                ['Overdue', `Overdue${overdue.length ? ` (${overdue.length})` : ''}`],
+                ['Students', 'Student summary'],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setView(key)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                    view === key ? 'bg-white text-brand shadow-xs' : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {(view === 'Day' || view === 'Week') && (
+              <div className="flex items-center gap-1 rounded-lg border border-line bg-pale px-1.5 py-1">
+                <button
+                  type="button"
+                  onClick={() => setDate(shiftDate(date, -1))}
+                  className="grid size-7 place-items-center rounded-md text-muted hover:bg-white hover:text-ink"
+                  aria-label="Previous day"
+                >
+                  <ChevronLeft size={15} />
+                </button>
+                <input
+                  type="date"
+                  value={date}
+                  onChange={(e) => setDate(e.target.value || today)}
+                  className="border-0 bg-transparent px-1 text-xs font-medium text-ink outline-0"
+                />
+                <button
+                  type="button"
+                  onClick={() => setDate(shiftDate(date, 1))}
+                  className="grid size-7 place-items-center rounded-md text-muted hover:bg-white hover:text-ink"
+                  aria-label="Next day"
+                >
+                  <ChevronRight size={15} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDate(today)}
+                  className="rounded-md bg-white px-2 py-1 text-[11px] font-semibold text-brand shadow-2xs"
+                >
+                  Today
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex h-8 items-center gap-1.5 rounded-lg border border-line bg-pale px-2.5">
+              <Search size={14} className="text-muted" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search student…"
+                className="w-32 border-0 bg-transparent text-xs text-ink outline-0 placeholder:text-muted sm:w-40"
+              />
+            </div>
+
+            <select
+              value={teacherFilter}
+              onChange={(e) => setTeacherFilter(e.target.value)}
+              className="h-8 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0"
+            >
+              {teacherOptions.map((t) => (
+                <option key={t} value={t}>
+                  {t === 'All' ? 'All teachers' : t}
+                </option>
+              ))}
+            </select>
+
+            {view === 'Day' && templatesCount > 0 && (
+              <Button size="sm" variant="secondary" onClick={() => onCreateDay(date)}>
+                <Plus size={14} /> Create sessions ({templatesCount})
+              </Button>
+            )}
+            {view === 'Day' && dayRows.length > 0 && (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => onMarkAllPresent(date, teacherFilter === 'All' ? '' : teacherFilter)}
+              >
+                <CheckCheck size={14} /> Mark all present
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* 7-day selector strip */}
+        {(view === 'Day' || view === 'Week') && (
+          <div className="grid grid-cols-7 gap-2 overflow-x-auto border-b border-line bg-pale/50 px-4 py-3">
+            {weekDates.map((d) => {
+              const r = getDaySessions(d, data);
+              const t = tally(r);
+              const active = d === date;
+              const isToday = d === today;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => {
+                    setDate(d);
+                    setView('Day');
+                  }}
+                  className={`flex min-w-[54px] flex-col items-center justify-center rounded-xl border px-2 py-2 text-center transition ${
+                    active
+                      ? 'border-brand bg-mint/70 shadow-xs'
+                      : 'border-line bg-white hover:border-brand/30'
+                  }`}
+                >
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+                    {new Date(`${d}T12:00:00`).toLocaleDateString('en', { weekday: 'short' })}
+                  </span>
+                  <b className={`mt-0.5 font-display text-sm font-bold ${isToday ? 'text-gold' : 'text-ink'}`}>
+                    {new Date(`${d}T12:00:00`).getDate()}
+                  </b>
+                  <span className="mt-0.5 text-[10px] font-medium text-brand-2">
+                    {r.length ? `${t.present}/${r.length}` : '—'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* DAY VIEW */}
+        {view === 'Day' && (
+          <>
+            <div className="grid grid-cols-2 gap-2.5 border-b border-line p-4 sm:grid-cols-5">
+              {[
+                ['Sessions', stats.total, 'text-ink'],
+                ['Present', stats.present, 'text-brand'],
+                ['Absent', stats.absent, 'text-danger'],
+                ['Excused', stats.excused, 'text-gold'],
+                ['Pending', stats.pending, 'text-gold'],
+              ].map(([label, val, cls]) => (
+                <div key={label} className="rounded-xl border border-line bg-pale/60 px-3 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-muted">
+                    {label}
+                  </span>
+                  <b className={`mt-1 block font-display text-xl font-bold ${cls}`}>{val}</b>
+                </div>
+              ))}
+            </div>
+
+            {dayRows.length === 0 ? (
+              <EmptyState
+                icon={ListChecks}
+                title={`No sessions on ${prettyDate(date)}`}
+                sub="Add a session manually or adjust your search/teacher filter."
+                action={
+                  templatesCount > 0 ? (
+                    <Button variant="secondary" onClick={() => onCreateDay(date)}>
+                      <Plus size={14} /> Create sessions
+                    </Button>
+                  ) : null
+                }
+              />
+            ) : (
+              <>
+                {/* Mobile Cards */}
+                <div className="divide-y divide-line md:hidden">
+                  {dayRows.map((r) => (
+                    <div key={r.id} className="space-y-3 p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <b className="text-sm font-bold text-ink">{sessionStudentName(r)}</b>
+                          <div className="mt-0.5 text-xs text-muted">
+                            {r.teacher || 'Unassigned'} · <TimeTag t={r.time} compact />
+                          </div>
+                        </div>
+                        <Badge status={r.template ? 'Not created' : stateOf(r)}>
+                          {r.template ? 'Not created' : stateOf(r)}
+                        </Badge>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-semibold text-muted">Student:</span>
+                          <MarkButtons row={r} field="studentMark" />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-semibold text-muted">Teacher:</span>
+                          <MarkButtons row={r} field="teacherMark" />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                        <th className="px-4 py-3">Time</th>
+                        <th className="px-4 py-3">Student</th>
+                        <th className="px-4 py-3">Teacher</th>
+                        <th className="px-4 py-3">Student mark</th>
+                        <th className="px-4 py-3">Teacher mark</th>
+                        <th className="px-4 py-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {dayRows.map((r) => (
+                        <tr key={r.id} className="hover:bg-pale/50">
+                          <td className="px-4 py-3 tabular-nums">
+                            <TimeTag t={r.time} />
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-ink">{sessionStudentName(r)}</td>
+                          <td className="px-4 py-3 text-muted">{r.teacher || 'Unassigned'}</td>
+                          <td className="px-4 py-3">
+                            <MarkButtons row={r} field="studentMark" />
+                          </td>
+                          <td className="px-4 py-3">
+                            <MarkButtons row={r} field="teacherMark" />
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge status={r.template ? 'Not created' : stateOf(r)}>
+                              {r.template ? 'Not created' : stateOf(r)}
+                            </Badge>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+
+            <div className="flex flex-wrap items-center gap-4 border-t border-line bg-pale/60 px-4 py-2.5 text-[11px] text-muted">
+              <span className="inline-flex items-center gap-1.5">
+                <i className="size-2 rounded-full bg-brand" /> Present
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <i className="size-2 rounded-full bg-danger" /> Absent
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <i className="size-2 rounded-full bg-gold" /> Excused / Pending
+              </span>
+              <span className="sm:ml-auto">Click P / A / E to save immediately across all views.</span>
+            </div>
+          </>
+        )}
+
+        {/* WEEK VIEW */}
+        {view === 'Week' && (
+          <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+            {weekDates.map((d) => {
+              const r = filterRows(getDaySessions(d, data));
+              const t = tally(r);
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => {
+                    setDate(d);
+                    setView('Day');
+                  }}
+                  className={`flex flex-col gap-2 rounded-xl border p-3.5 text-left transition hover:border-brand/30 hover:shadow-xs ${
+                    d === today ? 'border-gold/50 bg-[#fdf9f2]' : 'border-line bg-white'
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                    {new Date(`${d}T12:00:00`).toLocaleDateString('en', { weekday: 'long' })}
+                  </span>
+                  <b className="font-display text-base font-bold text-ink">
+                    {new Date(`${d}T12:00:00`).toLocaleDateString('en', {
+                      day: 'numeric',
+                      month: 'short',
+                    })}
+                  </b>
+                  <div className="flex flex-wrap gap-2 text-xs font-medium">
+                    <span className="text-brand">{t.present}P</span>
+                    <span className="text-danger">{t.absent}A</span>
+                    <span className="text-gold">{t.pending} Pending</span>
+                  </div>
+                  <small className="text-[11px] text-muted">
+                    {r.length} session{r.length === 1 ? '' : 's'}
+                  </small>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* OVERDUE VIEW */}
+        {view === 'Overdue' && (
+          <>
+            {overdue.length === 0 ? (
+              <EmptyState
+                icon={CheckCheck}
+                title="No overdue attendance"
+                sub="Every past session has been marked. Great job!"
+              />
+            ) : (
+              <>
+                <div className="divide-y divide-line md:hidden">
+                  {overdue.map((r) => (
+                    <div key={r.id} className="space-y-2.5 p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <b className="text-sm font-bold text-ink">{sessionStudentName(r)}</b>
+                          <div className="mt-0.5 text-xs text-muted">
+                            {prettyDate(r.date)} · {r.teacher || 'Unassigned'}
+                          </div>
+                        </div>
+                        <Badge status="Pending">Overdue</Badge>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-semibold text-muted">Student:</span>
+                          <MarkButtons row={r} field="studentMark" />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-semibold text-muted">Teacher:</span>
+                          <MarkButtons row={r} field="teacherMark" />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                        <th className="px-4 py-3">Date</th>
+                        <th className="px-4 py-3">Student</th>
+                        <th className="px-4 py-3">Teacher</th>
+                        <th className="px-4 py-3">Student mark</th>
+                        <th className="px-4 py-3">Teacher mark</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {overdue.map((r) => (
+                        <tr key={r.id} className="hover:bg-pale/50">
+                          <td className="px-4 py-3 font-semibold tabular-nums text-ink">
+                            {prettyDate(r.date)}
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-ink">{sessionStudentName(r)}</td>
+                          <td className="px-4 py-3 text-muted">{r.teacher || 'Unassigned'}</td>
+                          <td className="px-4 py-3">
+                            <MarkButtons row={r} field="studentMark" />
+                          </td>
+                          <td className="px-4 py-3">
+                            <MarkButtons row={r} field="teacherMark" />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {/* STUDENT SUMMARY VIEW */}
+        {view === 'Students' && (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                  <th className="px-4 py-3">Student</th>
+                  <th className="px-4 py-3">Teacher</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Present</th>
+                  <th className="px-4 py-3">Absent</th>
+                  <th className="px-4 py-3">Excused</th>
+                  <th className="px-4 py-3">Pending</th>
+                  <th className="px-4 py-3">Rate</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {studentSummaries.map(({ student, summary }) => (
+                  <tr key={student.id} className="hover:bg-pale/50">
+                    <td className="px-4 py-3 font-semibold text-ink">{student.name}</td>
+                    <td className="px-4 py-3 text-muted">{student.teacher || '—'}</td>
+                    <td className="px-4 py-3">
+                      <Badge status={student.status}>{student.status}</Badge>
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-brand">{summary.present}</td>
+                    <td className="px-4 py-3 font-semibold text-danger">{summary.absent}</td>
+                    <td className="px-4 py-3 text-gold">{summary.excused}</td>
+                    <td className="px-4 py-3 text-muted">{summary.pendingCount}</td>
+                    <td className="px-4 py-3 font-bold text-ink">
+                      {summary.attendanceRate !== null ? `${summary.attendanceRate}%` : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <div className="flex items-center gap-2 px-1 text-xs text-muted">
+        <CircleHelp size={15} className="shrink-0" />
+        <span>
+          Sessions auto-sync with the weekly timetable and student statuses. Marking a template creates a dated session automatically.
+        </span>
+      </div>
+    </div>
+  );
+}

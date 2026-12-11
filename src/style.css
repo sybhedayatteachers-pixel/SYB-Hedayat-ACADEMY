@@ -16,7 +16,7 @@
 }
 
 @layer base {
-  body { @apply min-w-[360px] bg-pale text-ink; }
+  body { @apply bg-pale text-ink antialiased; }
   button { cursor: pointer; color: inherit; }
   button:disabled { cursor: not-allowed; opacity: .45; }
 }

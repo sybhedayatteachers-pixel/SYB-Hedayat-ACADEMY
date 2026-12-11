@@ -80,22 +80,31 @@ Restart the dev server (stop it and run `npm run dev` again, or edit and save �
 5. Make a small edit (for example add a lead). Reload the page — the record should persist.
 6. Check **Table Editor → academy_state** in Supabase; the `payload` JSON should contain your data.
 
-## 9. Team invitations (deploy only)
+## 9. Cloudflare Pages deployment, AI & Team invitations
 
-The `/api/invite` endpoint is a Cloudflare Pages Function. It runs only on Cloudflare Pages - not on a Worker that serves static assets only - and it does not run under `npm run dev`.
+Both `/api/ai` (Academy AI streaming proxy) and `/api/invite` (team invitations) are **Cloudflare Pages Functions** in `functions/api/`. Under `npm run dev`, Vite automatically proxies `/api/ai` using `.env.local`, while in production Cloudflare Pages runs `functions/api/ai.js` server-side so your ZenMux API key stays secret and free of browser CORS errors.
 
-Note: the app's `VITE_*` values are **build-time** variables. Set them where the build runs (for example Cloudflare Workers Builds → Settings → Build → Variables and secrets, or a local `.env.local`). The runtime "Variables and secrets" section of a static-assets-only Worker rejects entries by design; that message is expected.
+Note: `VITE_*` values are **build-time** variables for the frontend bundle, whereas `ZENMUX_API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` are **runtime** variables for Cloudflare Pages Functions.
 
-1. Push/deploy the repo to **Cloudflare Pages**.
+1. Push/deploy the repo to **Cloudflare Pages** (not a static-assets-only Worker without Functions).
    - Build command: `npm run build`
    - Output directory: `dist`
-2. In the Cloudflare Pages project, go to **Settings → Variables and Secrets** and add:
-   - `SUPABASE_URL` – same project URL
-   - `SUPABASE_ANON_KEY` – public anon key
-   - `SUPABASE_SERVICE_ROLE_KEY` – service role key (**secret**, never in Vite/browser)
-3. Redeploy.
-4. Only an active **Admin** in `academy_members` can invite users from **User management**.
-5. Each invited person accepts the Supabase email and sets a password.
+2. In the Cloudflare Pages project, go to **Settings → Variables and Secrets** (for both Production and Preview if needed) and add:
+   - **Frontend build variables**:
+     - `VITE_SUPABASE_URL` – your Supabase project URL
+     - `VITE_SUPABASE_ANON_KEY` – your Supabase public anon/publishable key
+   - **AI Assistant (Cloudflare Pages Function `/api/ai`)**:
+     - `ZENMUX_API_KEY` – your ZenMux API key (**Secret**, server-side only)
+     - `ZENMUX_BASE_URL` – `https://zenmux.ai/api/v1` (optional, defaults to this)
+     - `ZENMUX_MODELS` – `inclusionai/lingsante-3.1-air-vl,z-ai/glm-4.7-flash-free,z-ai/glm-4.6v-flash-free,sapiens-ai/agnes-2.5-flash` (optional)
+   - **Team Invitations (Cloudflare Pages Function `/api/invite`)**:
+     - `SUPABASE_URL` – same Supabase project URL
+     - `SUPABASE_ANON_KEY` – public anon key
+     - `SUPABASE_SERVICE_ROLE_KEY` – service role key (**Secret**, never in `VITE_*`)
+3. **Redeploy** the latest deployment so the new Variables and Secrets take effect.
+4. Open **Settings → Academy AI (Cloudflare Pages)** in the app and click **Test AI connection** to verify `/api/ai` is live.
+5. Only an active **Admin** in `academy_members` can invite users from **User management**.
+6. Each invited person accepts the Supabase email and sets a password.
 
 ## Troubleshooting
 
@@ -113,8 +122,8 @@ Note: the app's `VITE_*` values are **build-time** variables. Set them where the
 ## Security notes
 
 - Every `VITE_*` value is embedded in the browser bundle. Only public keys belong there.
-- The `service_role` key bypasses RLS — keep it only in Cloudflare secrets.
-- The ZenMux API key is also exposed in the browser bundle. For production, move AI calls to a server-side proxy and rotate the key.
+- The `service_role` key bypasses RLS — keep it only in Cloudflare secrets (`SUPABASE_SERVICE_ROLE_KEY`).
+- The ZenMux API key runs server-side via `functions/api/ai.js` when set as `ZENMUX_API_KEY` in Cloudflare Pages secrets (never use `VITE_ZENMUX_API_KEY` in production).
 
 ## 10. Imported academy data
 

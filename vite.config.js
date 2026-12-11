@@ -1,7 +1,77 @@
-import {defineConfig} from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { onRequestGet, onRequestOptions, onRequestPost } from './functions/api/ai.js';
+
+function localAiProxyPlugin() {
+  let envVars = {};
+  return {
+    name: 'local-ai-proxy',
+    configResolved(config) {
+      envVars = loadEnv(config.mode, config.root, '');
+    },
+    configureServer(server) {
+      server.middlewares.use('/api/ai', async (req, res, next) => {
+        try {
+          const method = (req.method || 'GET').toUpperCase();
+          const url = new URL(req.url || '/', 'http://localhost');
+          const abortController = new AbortController();
+          res.on('close', () => {
+            if (!res.writableEnded) abortController.abort();
+          });
+
+          let response;
+          if (method === 'OPTIONS') {
+            response = await onRequestOptions();
+          } else if (method === 'GET') {
+            response = await onRequestGet({ env: envVars });
+          } else if (method === 'POST') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const rawBody = Buffer.concat(chunks).toString('utf8');
+            const webReq = new Request(url.toString(), {
+              method: 'POST',
+              headers: { 'content-type': req.headers['content-type'] || 'application/json' },
+              body: rawBody,
+              signal: abortController.signal,
+            });
+            response = await onRequestPost({ request: webReq, env: envVars });
+          } else {
+            return next();
+          }
+
+          res.statusCode = response.status;
+          response.headers.forEach((value, key) => {
+            res.setHeader(key, value);
+          });
+          if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+          if (!response.body) {
+            res.end();
+            return;
+          }
+
+          const reader = response.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            res.write(Buffer.from(value));
+          }
+          res.end();
+        } catch (err) {
+          if (!res.headersSent) {
+            res.statusCode = 500;
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify({ error: err?.message || 'Local AI proxy error' }));
+          } else {
+            res.end();
+          }
+        }
+      });
+    },
+  };
+}
 
 export default defineConfig({
-  plugins:[react(),tailwindcss()],
+  plugins: [react(), tailwindcss(), localAiProxyPlugin()],
 });

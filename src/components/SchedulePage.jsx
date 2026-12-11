@@ -1,0 +1,516 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowDownToLine,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  FileUp,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { WEEKDAYS, prettyDate, shiftDate, todayISO } from '../lib/constants.js';
+import { getDaySessions } from '../lib/syncEngine.js';
+import { Badge, Button, Card, EmptyState, PageHeader, TimeTag } from './ui.jsx';
+
+export function SchedulePage({
+  data,
+  initialTab = 'Daily',
+  go,
+  setModal,
+  onQuickMark,
+  onCreateSessionFromTemplate,
+  onDeleteSlot,
+  exportTable,
+  fileRef,
+  askPrompt,
+}) {
+  const today = todayISO();
+  const [tab, setTab] = useState(initialTab);
+  const [date, setDate] = useState(today);
+  const [kindFilter, setKindFilter] = useState('All');
+  const [teacherFilter, setTeacherFilter] = useState('All');
+  const [slotQuery, setSlotQuery] = useState('');
+
+  React.useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
+
+  const teacherNames = useMemo(() => {
+    const names = new Set((data.teachers || []).map((t) => t.name).filter(Boolean));
+    for (const sl of data.slots || []) if (sl.teacher) names.add(sl.teacher);
+    return ['All', ...Array.from(names).sort()];
+  }, [data.teachers, data.slots]);
+
+  const dailyItems = useMemo(() => {
+    const classes = getDaySessions(date, data).map((x) => ({ ...x, kind: 'Class' }));
+    const demos = (data.demos || [])
+      .filter((x) => x.date === date && x.status !== 'Cancelled')
+      .map((x) => ({ ...x, kind: 'Demo' }));
+
+    return [...classes, ...demos]
+      .filter((item) => kindFilter === 'All' || item.kind === kindFilter)
+      .filter((item) => teacherFilter === 'All' || item.teacher === teacherFilter)
+      .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+  }, [date, data, kindFilter, teacherFilter]);
+
+  const weeklySlots = useMemo(
+    () =>
+      (data.slots || [])
+        .filter((x) => x.status !== 'Paused')
+        .filter((x) => teacherFilter === 'All' || x.teacher === teacherFilter)
+        .filter(
+          (x) =>
+            !slotQuery.trim() ||
+            [x.studentName, x.teacher, x.weekday, x.time].some((v) =>
+              String(v || '').toLowerCase().includes(slotQuery.toLowerCase())
+            )
+        ),
+    [data.slots, teacherFilter, slotQuery]
+  );
+
+  const allSlots = useMemo(
+    () =>
+      (data.slots || [])
+        .filter((x) => teacherFilter === 'All' || x.teacher === teacherFilter)
+        .filter(
+          (x) =>
+            !slotQuery.trim() ||
+            [x.studentName, x.teacher, x.weekday, x.status, x.time].some((v) =>
+              String(v || '').toLowerCase().includes(slotQuery.toLowerCase())
+            )
+        ),
+    [data.slots, teacherFilter, slotQuery]
+  );
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        eyebrow="OPERATIONS"
+        title="Schedule & Timetable"
+        sub="Unified daily agenda, weekly repeating timetable, and class slots synced with students & attendance."
+        action={
+          <>
+            <Button
+              variant="soft"
+              onClick={() => askPrompt('Check today and weekly schedule for teacher conflicts or gaps')}
+            >
+              <Sparkles size={14} /> AI Conflict Check
+            </Button>
+            {tab === 'Slots' && (
+              <>
+                <Button variant="secondary" onClick={() => fileRef.current?.click()}>
+                  <FileUp size={14} /> Import
+                </Button>
+                <Button variant="secondary" onClick={() => exportTable('slots')}>
+                  <ArrowDownToLine size={14} /> Export
+                </Button>
+              </>
+            )}
+            <Button
+              variant="primary"
+              onClick={() =>
+                setModal(tab === 'Daily' ? { type: 'quick-add' } : { type: 'record', table: 'slots' })
+              }
+            >
+              <Plus size={15} /> {tab === 'Daily' ? 'Add booking' : 'Add class slot'}
+            </Button>
+          </>
+        }
+      />
+
+      <Card className="overflow-hidden">
+        {/* Top Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
+          <div className="inline-flex rounded-lg border border-line bg-pale p-0.5">
+            {[
+              ['Daily', 'Daily schedule'],
+              ['Weekly', 'Weekly timetable'],
+              ['Slots', `All slots (${(data.slots || []).length})`],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTab(key)}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                  tab === key ? 'bg-white text-brand shadow-xs' : 'text-muted hover:text-ink'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {tab === 'Daily' && (
+              <>
+                <div className="flex items-center gap-1 rounded-lg border border-line bg-pale px-1.5 py-1">
+                  <button
+                    type="button"
+                    onClick={() => setDate(shiftDate(date, -1))}
+                    className="grid size-7 place-items-center rounded-md text-muted hover:bg-white hover:text-ink"
+                    aria-label="Previous day"
+                  >
+                    <ChevronLeft size={15} />
+                  </button>
+                  <input
+                    type="date"
+                    value={date}
+                    onChange={(e) => setDate(e.target.value || today)}
+                    className="border-0 bg-transparent px-1 text-xs font-medium text-ink outline-0"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setDate(shiftDate(date, 1))}
+                    className="grid size-7 place-items-center rounded-md text-muted hover:bg-white hover:text-ink"
+                    aria-label="Next day"
+                  >
+                    <ChevronRight size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDate(today)}
+                    className="rounded-md bg-white px-2 py-1 text-[11px] font-semibold text-brand shadow-2xs"
+                  >
+                    Today
+                  </button>
+                </div>
+
+                <div className="inline-flex rounded-lg border border-line bg-pale p-0.5">
+                  {['All', 'Class', 'Demo'].map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setKindFilter(k)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                        kindFilter === k ? 'bg-white text-brand shadow-2xs' : 'text-muted'
+                      }`}
+                    >
+                      {k}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {tab !== 'Daily' && (
+              <div className="flex h-8 items-center gap-1.5 rounded-lg border border-line bg-pale px-2.5">
+                <Search size={14} className="text-muted" />
+                <input
+                  value={slotQuery}
+                  onChange={(e) => setSlotQuery(e.target.value)}
+                  placeholder="Filter student or weekday…"
+                  className="w-36 border-0 bg-transparent text-xs text-ink outline-0 placeholder:text-muted sm:w-44"
+                />
+              </div>
+            )}
+
+            <select
+              value={teacherFilter}
+              onChange={(e) => setTeacherFilter(e.target.value)}
+              className="h-8 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0 focus:border-brand-2"
+            >
+              {teacherNames.map((t) => (
+                <option key={t} value={t}>
+                  {t === 'All' ? 'All teachers' : t}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* DAILY VIEW */}
+        {tab === 'Daily' && (
+          <>
+            {dailyItems.length === 0 ? (
+              <EmptyState
+                icon={CalendarDays}
+                title={`Nothing scheduled for ${prettyDate(date)}`}
+                sub="Add a class booking, book a demo, or change the teacher filter."
+                action={
+                  <Button variant="secondary" onClick={() => setModal({ type: 'quick-add' })}>
+                    <Plus size={14} /> Add booking
+                  </Button>
+                }
+              />
+            ) : (
+              <>
+                {/* Mobile Cards */}
+                <div className="divide-y divide-line md:hidden">
+                  {dailyItems.map((x) => (
+                    <div key={x.id} className="flex flex-col gap-2.5 p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <b className="text-sm font-bold text-ink">{x.name || '—'}</b>
+                            <Badge status={x.kind === 'Demo' ? 'Scheduled' : 'Active'}>{x.kind}</Badge>
+                          </div>
+                          <div className="mt-1 text-xs text-muted">
+                            Teacher: {x.teacher || 'Unassigned'}
+                          </div>
+                        </div>
+                        <TimeTag t={x.time} />
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <Badge status={x.studentMark || x.status}>{x.studentMark || x.status || 'Scheduled'}</Badge>
+                        {x.template ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => onCreateSessionFromTemplate(x, date)}
+                          >
+                            <Plus size={13} /> Create session
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => go(x.kind === 'Demo' ? 'Demos' : 'Attendance')}
+                          >
+                            Open <ChevronRight size={14} />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                        <th className="px-4 py-3">Time</th>
+                        <th className="px-4 py-3">Type</th>
+                        <th className="px-4 py-3">Student</th>
+                        <th className="px-4 py-3">Teacher</th>
+                        <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {dailyItems.map((x) => (
+                        <tr key={x.id} className="hover:bg-pale/50">
+                          <td className="px-4 py-3 tabular-nums">
+                            <TimeTag t={x.time} />
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge status={x.kind === 'Demo' ? 'Scheduled' : 'Active'}>{x.kind}</Badge>
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-ink">{x.name || '—'}</td>
+                          <td className="px-4 py-3 text-muted">{x.teacher || 'Unassigned'}</td>
+                          <td className="px-4 py-3">
+                            <Badge status={x.studentMark || x.status}>
+                              {x.studentMark || x.status || 'Scheduled'}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              {x.kind === 'Class' && onQuickMark && (
+                                <>
+                                  {['Present', 'Absent', 'Excused'].map((v) => (
+                                    <button
+                                      key={v}
+                                      type="button"
+                                      title={`Mark ${v}`}
+                                      onClick={() => onQuickMark(x, 'studentMark', v)}
+                                      className={`h-7 w-7 rounded-md border text-[11px] font-bold transition ${
+                                        x.studentMark === v
+                                          ? 'border-brand/40 bg-mint text-brand'
+                                          : 'border-line bg-white text-muted hover:text-ink'
+                                      }`}
+                                    >
+                                      {v[0]}
+                                    </button>
+                                  ))}
+                                </>
+                              )}
+                              {x.template ? (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => onCreateSessionFromTemplate(x, date)}
+                                >
+                                  <Plus size={13} /> Create
+                                </Button>
+                              ) : (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => go(x.kind === 'Demo' ? 'Demos' : 'Attendance')}
+                                >
+                                  Open <ChevronRight size={14} />
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {/* WEEKLY TIMETABLE VIEW */}
+        {tab === 'Weekly' && (
+          <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+            {WEEKDAYS.map((day) => {
+              const daySlots = weeklySlots
+                .filter((x) => x.weekday === day)
+                .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+              return (
+                <div
+                  key={day}
+                  className="flex min-h-[170px] flex-col overflow-hidden rounded-xl border border-line bg-pale/40"
+                >
+                  <div className="flex items-center justify-between border-b border-line bg-white px-3.5 py-2.5">
+                    <b className="font-display text-xs font-bold text-ink">{day}</b>
+                    <span className="rounded-md bg-pale px-2 py-0.5 text-[11px] font-semibold text-muted">
+                      {daySlots.length}
+                    </span>
+                  </div>
+                  <div className="flex-1 divide-y divide-line p-2">
+                    {daySlots.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-muted">No classes</div>
+                    ) : (
+                      daySlots.map((slot) => (
+                        <button
+                          key={slot.id}
+                          type="button"
+                          onClick={() => setModal({ type: 'record', table: 'slots', record: slot })}
+                          className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2.5 text-left transition hover:bg-white"
+                        >
+                          <span className="mt-1 h-7 w-1 shrink-0 rounded-full bg-brand-2" />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11px] font-semibold text-brand">
+                              <TimeTag t={slot.time} empty="Time not set" compact />
+                            </div>
+                            <b className="mt-0.5 block truncate text-xs font-semibold text-ink">
+                              {slot.studentName}
+                            </b>
+                            <small className="block truncate text-[11px] text-muted">
+                              {slot.teacher || 'No teacher'}
+                            </small>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* ALL SLOTS MANAGEMENT VIEW */}
+        {tab === 'Slots' && (
+          <>
+            {allSlots.length === 0 ? (
+              <EmptyState
+                icon={CalendarDays}
+                title="No class slots match"
+                sub="Add a weekly class slot or clear your search filter."
+                action={
+                  <Button variant="primary" onClick={() => setModal({ type: 'record', table: 'slots' })}>
+                    <Plus size={14} /> Add class slot
+                  </Button>
+                }
+              />
+            ) : (
+              <>
+                <div className="divide-y divide-line md:hidden">
+                  {allSlots.map((slot) => (
+                    <div key={slot.id} className="flex items-center justify-between gap-3 p-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <b className="truncate text-sm font-bold text-ink">{slot.studentName}</b>
+                          <Badge status={slot.status}>{slot.status}</Badge>
+                        </div>
+                        <div className="mt-1 text-xs text-muted">
+                          {slot.weekday} · <TimeTag t={slot.time} compact /> · {slot.teacher || 'Unassigned'}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 gap-1">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setModal({ type: 'record', table: 'slots', record: slot })}
+                        >
+                          Edit
+                        </Button>
+                        <Button size="sm" variant="danger" onClick={() => onDeleteSlot(slot)}>
+                          <Trash2 size={13} />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                        <th className="px-4 py-3">Student</th>
+                        <th className="px-4 py-3">Teacher</th>
+                        <th className="px-4 py-3">Weekday</th>
+                        <th className="px-4 py-3">Time</th>
+                        <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {allSlots.map((slot) => (
+                        <tr key={slot.id} className="hover:bg-pale/50">
+                          <td className="px-4 py-3 font-semibold text-ink">
+                            {slot.studentName}
+                            <div className="text-[10px] font-normal text-muted">{slot.id}</div>
+                          </td>
+                          <td className="px-4 py-3 text-ink">{slot.teacher || '—'}</td>
+                          <td className="px-4 py-3 text-ink">{slot.weekday}</td>
+                          <td className="px-4 py-3 tabular-nums">
+                            <TimeTag t={slot.time} />
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge status={slot.status}>{slot.status}</Badge>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() =>
+                                  setModal({ type: 'record', table: 'slots', record: slot })
+                                }
+                              >
+                                Edit
+                              </Button>
+                              <Button size="sm" variant="danger" onClick={() => onDeleteSlot(slot)}>
+                                <Trash2 size={13} />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </Card>
+
+      <div className="flex items-center gap-2 px-1 text-xs text-muted">
+        <CircleHelp size={15} className="shrink-0" />
+        <span>
+          Editing a student&apos;s class days, teacher, or time automatically updates their weekly slots and upcoming pending sessions.
+        </span>
+      </div>
+    </div>
+  );
+}

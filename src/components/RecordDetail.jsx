@@ -1,0 +1,381 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CalendarDays,
+  Check,
+  GraduationCap,
+  Plus,
+  Sparkles,
+  Trash2,
+  Video,
+  X,
+} from 'lucide-react';
+import { TABLES, prettyDate, todayISO } from '../lib/constants.js';
+import { getStudentSummary, getTeacherSummary } from '../lib/syncEngine.js';
+import { Badge, Button, TimeTag } from './ui.jsx';
+
+export function RecordDetail({
+  table,
+  row,
+  data,
+  setModal,
+  onDelete,
+  onEnrollFromDemo,
+  onConvertLeadToDemo,
+  onQuickSessionMark,
+  askPrompt,
+  onClose,
+}) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const studentSummary = useMemo(
+    () => (table === 'students' ? getStudentSummary(row, data) : null),
+    [table, row, data]
+  );
+  const teacherSummary = useMemo(
+    () => (table === 'teachers' ? getTeacherSummary(row, data) : null),
+    [table, row, data]
+  );
+
+  React.useEffect(() => {
+    setConfirmDelete(false);
+  }, [row?.id, table]);
+
+  if (!row) return null;
+  const cfg = TABLES[table];
+  const displayName = row.name || row.person || row.studentName || row.id;
+
+  const content = (
+    <div className="flex h-full flex-col bg-white">
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-line px-4 py-3">
+        <span className="text-[11px] font-bold uppercase tracking-widest text-muted">
+          Record Details
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          className="grid size-8 place-items-center rounded-lg border-0 bg-transparent text-muted transition hover:bg-pale hover:text-ink"
+          aria-label="Close details"
+        >
+          <X size={17} />
+        </button>
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto px-4 py-5">
+        {/* Identity */}
+        <div className="text-center">
+          <div className="mx-auto mb-3 grid size-12 place-items-center rounded-full bg-mint text-lg font-bold text-brand">
+            {String(displayName || '?')[0]?.toUpperCase()}
+          </div>
+          <h2 className="font-display text-base font-bold text-ink">{displayName}</h2>
+          <span className="mt-0.5 block text-xs text-muted">
+            {row.id} · {cfg.singular}
+          </span>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            <Badge status={row.status || 'Active'}>{row.status || 'Active'}</Badge>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setModal({ type: 'record', table, record: row })}
+            >
+              Edit record
+            </Button>
+            {askPrompt && (
+              <Button
+                size="sm"
+                variant="soft"
+                onClick={() =>
+                  askPrompt(`Review ${cfg.singular} "${displayName}" (${row.id}) and check for any schedule, attendance, or sync issues.`)
+                }
+              >
+                <Sparkles size={13} /> Ask AI
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Relational Student View */}
+        {table === 'students' && studentSummary && (
+          <div className="mt-5 space-y-3 rounded-xl border border-line bg-pale/60 p-3.5">
+            <div className="flex items-center justify-between">
+              <b className="text-xs font-bold text-ink">Synced Attendance & Slots</b>
+              {studentSummary.attendanceRate !== null && (
+                <Badge status={studentSummary.attendanceRate >= 80 ? 'Present' : 'Pending'}>
+                  {studentSummary.attendanceRate}% rate
+                </Badge>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg border border-line bg-white py-2">
+                <b className="block font-display text-sm text-brand">{studentSummary.present}</b>
+                <span className="text-[10px] text-muted">Present</span>
+              </div>
+              <div className="rounded-lg border border-line bg-white py-2">
+                <b className="block font-display text-sm text-danger">{studentSummary.absent}</b>
+                <span className="text-[10px] text-muted">Absent</span>
+              </div>
+              <div className="rounded-lg border border-line bg-white py-2">
+                <b className="block font-display text-sm text-gold">{studentSummary.pendingCount}</b>
+                <span className="text-[10px] text-muted">Pending</span>
+              </div>
+            </div>
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-muted">
+                  Weekly Slots ({studentSummary.slots.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setModal({
+                      type: 'record',
+                      table: 'slots',
+                      record: {
+                        studentId: row.id,
+                        studentName: row.name,
+                        teacher: row.teacher || '',
+                        time: row.time || '',
+                        status: 'Active',
+                        from: todayISO(),
+                      },
+                    })
+                  }
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-2 hover:text-brand"
+                >
+                  <Plus size={12} /> Add slot
+                </button>
+              </div>
+              {studentSummary.slots.length === 0 ? (
+                <p className="text-xs text-muted">No weekly class slots assigned yet.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {studentSummary.slots.map((sl) => (
+                    <div
+                      key={sl.id}
+                      className="flex items-center justify-between rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs"
+                    >
+                      <div>
+                        <b className="font-semibold text-ink">{sl.weekday}</b>
+                        <span className="ml-2 text-muted">{sl.teacher || 'No teacher'}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <TimeTag t={sl.time} compact />
+                        <Badge status={sl.status}>{sl.status}</Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Relational Teacher View */}
+        {table === 'teachers' && teacherSummary && (
+          <div className="mt-5 space-y-3 rounded-xl border border-line bg-pale/60 p-3.5">
+            <b className="block text-xs font-bold text-ink">Synced Workload</b>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg border border-line bg-white py-2">
+                <b className="block font-display text-sm text-brand">
+                  {teacherSummary.students.length}
+                </b>
+                <span className="text-[10px] text-muted">Students</span>
+              </div>
+              <div className="rounded-lg border border-line bg-white py-2">
+                <b className="block font-display text-sm text-ink">{teacherSummary.slots.length}</b>
+                <span className="text-[10px] text-muted">Weekly slots</span>
+              </div>
+              <div className="rounded-lg border border-line bg-white py-2">
+                <b className="block font-display text-sm text-gold">
+                  {teacherSummary.todaySessions.length}
+                </b>
+                <span className="text-[10px] text-muted">Today</span>
+              </div>
+            </div>
+            {teacherSummary.students.length > 0 && (
+              <div>
+                <span className="mb-1.5 block text-[11px] font-semibold text-muted">
+                  Assigned Students
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {teacherSummary.students.map((st) => (
+                    <span
+                      key={st.id}
+                      className="rounded-md border border-line bg-white px-2 py-1 text-[11px] font-medium text-ink"
+                    >
+                      {st.name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Session Quick Marks */}
+        {table === 'sessions' && onQuickSessionMark && (
+          <div className="mt-5 space-y-2.5 rounded-xl border border-line bg-pale/60 p-3.5">
+            <b className="block text-xs font-bold text-ink">Quick Attendance</b>
+            {[
+              ['studentMark', 'Student mark'],
+              ['teacherMark', 'Teacher mark'],
+            ].map(([key, label]) => (
+              <div key={key} className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted">{label}</span>
+                <select
+                  value={row[key] || ''}
+                  onChange={(e) => onQuickSessionMark(row, key, e.target.value)}
+                  className="h-8 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0"
+                >
+                  <option value="">Select mark</option>
+                  {['Present', 'Absent', 'Excused'].map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Field List */}
+        <div className="mt-5 divide-y divide-line">
+          {cfg.fields.map(([key, label]) =>
+            row[key] ? (
+              <div key={key} className="py-2.5">
+                <span className="block text-[11px] font-medium text-muted">{label}</span>
+                <b className="mt-0.5 block break-words text-xs font-semibold text-ink">
+                  {key === 'joined' || key === 'date' || key === 'created' || key === 'followup' ? (
+                    prettyDate(row[key])
+                  ) : key === 'time' || key === 'end' ? (
+                    <TimeTag t={row[key]} />
+                  ) : (
+                    row[key]
+                  )}
+                </b>
+              </div>
+            ) : null
+          )}
+        </div>
+
+        {/* Demo Backup Sequence + Enroll Action */}
+        {table === 'demos' && (
+          <div className="mt-5 space-y-3 rounded-xl border border-line bg-pale/60 p-3.5">
+            <div>
+              <b className="block text-xs font-bold text-ink">Teacher backup sequence</b>
+              <p className="mt-0.5 text-[11px] text-muted">
+                Contact the next backup only if the previous teacher cannot take the demo.
+              </p>
+            </div>
+            <div className="divide-y divide-line">
+              {[1, 2, 3].map((n) => (
+                <div key={n} className="flex items-center gap-2.5 py-2">
+                  <span className="grid size-6 shrink-0 place-items-center rounded-full bg-mint text-[11px] font-bold text-brand">
+                    {n}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <b className="block truncate text-xs font-semibold text-ink">
+                      {row[`backup${n}`] || `Teacher ${n} not assigned`}
+                    </b>
+                    <small className="block text-[11px] text-muted">
+                      {row[`response${n}`] || 'Awaiting response'}
+                    </small>
+                  </div>
+                  {row[`response${n}`] === 'Confirmed' && (
+                    <Check size={15} className="shrink-0 text-brand" />
+                  )}
+                </div>
+              ))}
+            </div>
+            {row.enrollment !== 'Enrolled' && onEnrollFromDemo && (
+              <Button
+                variant="primary"
+                className="w-full"
+                onClick={() => onEnrollFromDemo(row)}
+              >
+                <GraduationCap size={15} /> Enroll student & sync lead
+              </Button>
+            )}
+          </div>
+        )}
+
+        {/* Lead -> Book Demo Action */}
+        {table === 'leads' && row.status !== 'Converted' && onConvertLeadToDemo && (
+          <div className="mt-5">
+            <Button
+              variant="primary"
+              className="w-full"
+              onClick={() => onConvertLeadToDemo(row)}
+            >
+              <Video size={15} /> Book demo from this lead
+            </Button>
+          </div>
+        )}
+
+        {/* Delete with Confirmation */}
+        <div className="mt-6 border-t border-line pt-4">
+          {!confirmDelete ? (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              className="mx-auto flex items-center gap-1.5 text-xs font-semibold text-danger hover:underline"
+            >
+              <Trash2 size={14} /> Delete {cfg.singular}
+            </button>
+          ) : (
+            <div className="rounded-xl border border-danger/25 bg-danger/5 p-3 text-center">
+              <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-danger">
+                <AlertTriangle size={14} /> Confirm delete?
+              </div>
+              <p className="mt-1 text-[11px] text-muted">
+                {table === 'students'
+                  ? 'Removes weekly slots and future pending sessions (past attendance stays intact).'
+                  : 'This removes the record and cleans up linked references.'}
+              </p>
+              <div className="mt-2.5 flex justify-center gap-2">
+                <Button size="sm" variant="secondary" onClick={() => setConfirmDelete(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => {
+                    setConfirmDelete(false);
+                    onDelete(table, row);
+                  }}
+                >
+                  Yes, delete
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      {/* Desktop Sticky Sidebar Panel */}
+      <aside className="sticky top-20 hidden max-h-[calc(100vh-100px)] overflow-hidden rounded-xl border border-line bg-white shadow-[0_2px_12px_rgba(23,77,63,0.05)] xl:block">
+        {content}
+      </aside>
+
+      {/* Mobile / Tablet Slide-Over Drawer */}
+      <div
+        className="fixed inset-0 z-40 flex justify-end bg-ink/35 backdrop-blur-[1px] xl:hidden"
+        onMouseDown={onClose}
+      >
+        <div
+          className="h-full w-full max-w-[380px] overflow-hidden shadow-2xl"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {content}
+        </div>
+      </div>
+    </>
+  );
+}
