@@ -94,7 +94,7 @@ export function RecordDetail({
   const displayName = row.name || row.person || row.studentName || row.id;
 
   const content = (
-    <div className="flex h-full flex-col bg-white">
+    <div className="flex h-full min-h-0 flex-col bg-white">
       {/* Header */}
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[11px] font-bold uppercase tracking-widest text-muted">
@@ -111,7 +111,7 @@ export function RecordDetail({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto px-4 py-5">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5">
         {/* Identity */}
         <div className="text-center">
           <div className="mx-auto mb-3 grid size-12 place-items-center rounded-full bg-mint text-lg font-bold text-brand">
@@ -121,12 +121,15 @@ export function RecordDetail({
           <span className="mt-0.5 block text-xs text-muted">
             {row.id} · {cfg.singular}
           </span>
-          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-            <Badge status={row.status || 'Active'}>{row.status || 'Active'}</Badge>
+          <div className="mt-3 flex flex-col items-stretch gap-2">
+            <div className="flex justify-center">
+              <Badge status={row.status || 'Active'}>{row.status || 'Active'}</Badge>
+            </div>
             {canModifyThisRecord && (
               <Button
                 size="sm"
                 variant="secondary"
+                className="w-full"
                 onClick={() => setModal({ type: 'record', table, record: row })}
               >
                 Edit
@@ -136,6 +139,7 @@ export function RecordDetail({
               <Button
                 size="sm"
                 variant="soft"
+                className="w-full"
                 onClick={() =>
                   askPrompt(`Review ${cfg.singular} "${displayName}" (${row.id}) for fee status, attendance, schedule, and pending follow-ups.`)
                 }
@@ -147,6 +151,7 @@ export function RecordDetail({
               <Button
                 size="sm"
                 variant="secondary"
+                className="w-full"
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(String(row.email));
@@ -165,6 +170,7 @@ export function RecordDetail({
               <Button
                 size="sm"
                 variant="secondary"
+                className="w-full"
                 onClick={async () => {
                   const text = buildPaymentShareText({
                     studentName: row.name,
@@ -190,6 +196,7 @@ export function RecordDetail({
               <Button
                 size="sm"
                 variant="secondary"
+                className="w-full"
                 title="Copy complete demo details formatted for WhatsApp or any app"
                 onClick={async () => {
                   const ok = await copyFormattedContent(buildDemoShareContent(row));
@@ -207,6 +214,7 @@ export function RecordDetail({
               <Button
                 size="sm"
                 variant="soft"
+                className="w-full"
                 onClick={() => onOpenStudentCalendar(row)}
               >
                 <CalendarDays size={13} /> Attendance Calendar
@@ -216,6 +224,7 @@ export function RecordDetail({
               <Button
                 size="sm"
                 variant="soft"
+                className="w-full"
                 onClick={() => onMoveToFollowUp({ studentId: row.id, name: row.name })}
               >
                 <PhoneCall size={13} /> Move to Follow-ups
@@ -225,6 +234,7 @@ export function RecordDetail({
               <Button
                 size="sm"
                 variant="primary"
+                className="w-full"
                 onClick={() =>
                   setModal({
                     type: 'record',
@@ -239,6 +249,7 @@ export function RecordDetail({
             <Button
               size="sm"
               variant="ghost"
+              className="w-full"
               onClick={() =>
                 setModal({
                   type: 'record',
@@ -267,6 +278,7 @@ export function RecordDetail({
             <Button
               size="sm"
               variant="ghost"
+              className="w-full"
               onClick={() =>
                 setModal({
                   type: 'record',
@@ -348,7 +360,7 @@ export function RecordDetail({
         {/* Relational Student View */}
         {table === 'students' && studentSummary && (
           <div className="mt-5 space-y-3 rounded-xl border border-line bg-pale/60 p-3.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <b className="text-xs font-bold text-ink">Attendance &amp; Class Schedule</b>
               {studentSummary.attendanceRate !== null && (
                 <Badge status={studentSummary.attendanceRate >= 80 ? 'Present' : 'Pending'}>
@@ -371,7 +383,7 @@ export function RecordDetail({
               </div>
             </div>
             <div>
-              <div className="mb-1.5 flex items-center justify-between">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                 <span className="text-[11px] font-semibold text-muted">
                   Weekly Classes ({studentSummary.slots.length})
                 </span>
@@ -403,15 +415,15 @@ export function RecordDetail({
                   {studentSummary.slots.map((sl) => (
                     <div
                       key={sl.id}
-                      className="flex items-center justify-between rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs"
+                      className="rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs"
                     >
-                      <div>
-                        <b className="font-semibold text-ink">{sl.weekday}</b>
-                        <span className="ml-2 text-muted">{sl.teacher || 'No teacher'}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <TimeTag t={sl.time} compact />
+                      <div className="flex items-center justify-between gap-2">
+                        <b className="min-w-0 truncate font-semibold text-ink">{sl.weekday}</b>
                         <Badge status={sl.status}>{sl.status}</Badge>
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-muted">
+                        <span className="min-w-0 truncate">{sl.teacher || 'No teacher'}</span>
+                        <TimeTag t={sl.time} compact />
                       </div>
                     </div>
                   ))}
@@ -689,7 +701,7 @@ export function RecordDetail({
   return (
     <>
       {/* Desktop Sticky Sidebar Panel */}
-      <aside className="sticky top-20 hidden max-h-[calc(100vh-100px)] overflow-hidden rounded-xl border border-line bg-white shadow-[0_2px_12px_rgba(23,77,63,0.05)] xl:block">
+      <aside className="sticky top-20 hidden h-[calc(100vh-100px)] overflow-hidden rounded-xl border border-line bg-white shadow-[0_2px_12px_rgba(23,77,63,0.05)] xl:block">
         {content}
       </aside>
 

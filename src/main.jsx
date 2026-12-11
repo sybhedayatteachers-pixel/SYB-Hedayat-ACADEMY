@@ -71,7 +71,6 @@ import {
   upsertRecord,
 } from './lib/syncEngine.js';
 import {
-  buildThinkingSteps,
   executeAiAction,
   localFallbackAssistant,
   streamAiResponse,
@@ -1110,7 +1109,6 @@ function App() {
   async function runChatTurn(historyMessages, conversationId = activeChatId) {
     const startedAt = Date.now();
     const lastUser = [...historyMessages].reverse().find((m) => m.role === 'user');
-    const baseSteps = buildThinkingSteps(lastUser?.content || '', data, { page, selected });
     const finalizeSteps = (steps = []) =>
       steps.map((s) => ({
         ...s,
@@ -1123,10 +1121,7 @@ function App() {
       role: 'assistant',
       content: '',
       reasoning: '',
-      thinkingSteps: [
-        ...baseSteps,
-        { id: 'analyze', label: 'Thinking through your request…', status: 'active' },
-      ],
+      thinkingSteps: [{ id: 'request', label: 'Sent your request to the assistant', status: 'active' }],
       phase: 'thinking',
       pending: true,
       startedAt,
@@ -1175,7 +1170,11 @@ function App() {
         onStatus: ({ phase: streamPhase, attempt }) => {
           if (streamPhase === 'retrying') {
             updateLastAssistant((cur) => {
-              const prevSteps = (cur.thinkingSteps || []).filter((s) => s.id !== 'analyze');
+              const prevSteps = (cur.thinkingSteps || []).map((s) => ({
+                ...s,
+                status: 'done',
+                label: s.label.replace(/…$/, ''),
+              }));
               return {
                 reasoning: '',
                 phase: 'thinking',
@@ -1184,9 +1183,8 @@ function App() {
                   {
                     id: `retry-${attempt}`,
                     label: 'Primary line busy — switched automatically',
-                    status: 'done',
+                    status: 'active',
                   },
-                  { id: 'analyze', label: 'Thinking through your request…', status: 'active' },
                 ],
               };
             });
@@ -1196,8 +1194,8 @@ function App() {
           updateLastAssistant((cur) => ({
             reasoning: reasoningText,
             thinkingSteps: (cur.thinkingSteps || []).map((s) =>
-              s.id === 'analyze'
-                ? { ...s, label: 'Thinking through the details…', status: 'active' }
+              s.status === 'active'
+                ? { ...s, status: 'done', label: s.label.replace(/…$/, '') }
                 : s
             ),
           }));
@@ -1210,7 +1208,7 @@ function App() {
           }
           updateLastAssistant((cur) => {
             let steps = (cur.thinkingSteps || []).map((s) =>
-              s.id === 'analyze'
+              s.status === 'active'
                 ? { ...s, status: 'done', label: s.label.replace(/…$/, '') }
                 : s
             );
