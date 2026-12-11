@@ -12,15 +12,14 @@ import {
   GraduationCap,
   ListChecks,
   Plus,
-  RefreshCw,
   Sparkles,
   Users,
   Video,
 } from 'lucide-react';
 import { getGreetingPKT, pktClock, prettyDate, shiftDate, todayISO } from '../lib/constants.js';
 import {
-  auditAndRepairDatabase,
   getAutoOperationalTasks,
+  getDayActivity,
   getDaySessions,
   getOverdueSessions,
   getPendingAttendance,
@@ -80,10 +79,8 @@ export function OverviewPage({
     [openTasks]
   );
 
-  const eventsToday = useMemo(
-    () => (data.events || []).filter((e) => e.date === today && e.status !== 'Cancelled'),
-    [data.events, today]
-  );
+  const todayActivity = useMemo(() => getDayActivity(today, data), [data, today]);
+  const eventsToday = todayActivity.events;
   const upcomingEvents = useMemo(
     () =>
       (data.events || [])
@@ -101,7 +98,6 @@ export function OverviewPage({
     () => enrolledStudents.filter((x) => !x.teacher || !x.time),
     [enrolledStudents]
   );
-  const syncAudit = useMemo(() => auditAndRepairDatabase(data), [data]);
 
   // Health & Funnel metrics
   const totalLeads = (data.leads || []).length;
@@ -129,8 +125,7 @@ export function OverviewPage({
     pendingList.length +
     unassignedDemos.length +
     incompleteStudents.length +
-    reviewSlotsCount +
-    syncAudit.autoFixableCount;
+    reviewSlotsCount;
 
   const pct = (part, total) => (total > 0 ? Math.min(100, Math.round((part / total) * 100)) : 0);
 
@@ -146,12 +141,12 @@ export function OverviewPage({
             {greeting}, {userName || 'Admin'} <span className="text-gold">✦</span>
           </h1>
           <p className="mt-1 text-xs text-muted sm:text-[13px]">
-            Unified command center — tasks, events, demos, timetables, and attendance synced live from your academy data.
+            Your daily overview of classes, demos, tasks, and student attendance.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="soft" onClick={() => askPrompt("Give me today's full academy briefing including urgent tasks and upcoming events")}>
-            <Sparkles size={15} /> AI Briefing
+            <Sparkles size={15} /> Daily Summary
           </Button>
           <Button
             variant="secondary"
@@ -196,15 +191,15 @@ export function OverviewPage({
         <StatCard
           label="Open tasks"
           value={openTasks.length}
-          delta={`${urgentTasksCount} urgent/high · ${autoAlerts.length} alerts`}
+          delta={`${urgentTasksCount} urgent or high · ${autoAlerts.length} reminders`}
           icon={CheckSquare}
           tint="gold"
           onClick={() => go('Tasks')}
         />
         <StatCard
-          label="Events (7 days)"
-          value={upcomingEvents.length}
-          delta={upcomingEvents[0]?.title || 'Academy calendar'}
+          label="Events today"
+          value={todayActivity.total}
+          delta={`${todayActivity.classes.length} classes · ${todayActivity.demos.length} demos${todayActivity.events.length ? ` · ${todayActivity.events.length} events` : ''}`}
           icon={CalendarRange}
           tint="blue"
           onClick={() => go('Events')}
@@ -220,7 +215,7 @@ export function OverviewPage({
         <StatCard
           label="Classes today"
           value={sessionsToday.length}
-          delta={`${activeSlotsCount} active weekly slots`}
+          delta={`${activeSlotsCount} weekly classes`}
           icon={CalendarDays}
           tint="mint"
           onClick={() => go('Schedule')}
@@ -241,7 +236,7 @@ export function OverviewPage({
         <div className="space-y-4">
           <Card className="flex flex-col">
             <CardHeader
-              title="Today's unified timeline"
+              title="Today's Schedule"
               sub={`${dateLabel} · Classes, demos & academy events (PKT)`}
               action={
                 <button
@@ -410,7 +405,7 @@ export function OverviewPage({
           <Card>
             <CardHeader
               title="Priority tasks"
-              sub={`${openTasks.length} open · ${autoAlerts.length} auto-detected ops alerts`}
+              sub={`${openTasks.length} open · ${autoAlerts.length} pending follow-ups`}
               action={
                 <button
                   type="button"
@@ -423,7 +418,7 @@ export function OverviewPage({
             />
             {openTasks.length === 0 ? (
               <div className="p-5 text-center text-xs text-muted">
-                All manual tasks are completed! Check live alerts in Tasks.
+                All tasks are completed! Check Reminders in Tasks.
               </div>
             ) : (
               <div className="divide-y divide-line px-4 sm:px-5">
@@ -509,7 +504,7 @@ export function OverviewPage({
                 {
                   icon: ListChecks,
                   title: 'Mark attendance',
-                  sub: 'Open daily register & overdue sessions',
+                  sub: 'Open daily attendance & unmarked classes',
                   onClick: () => go('Attendance'),
                 },
               ].map((item) => {
@@ -539,39 +534,39 @@ export function OverviewPage({
         </div>
       </div>
 
-      {/* Academy Funnel & Operational Health */}
+      {/* Academy Summary */}
       <Card>
         <CardHeader
-          title="Academy pipeline & operational health"
-          sub="Live metrics synced across Leads, Demos, Enrollment, Timetable & Attendance"
+          title="Academy Summary"
+          sub="Admissions, fees, weekly classes, and attendance overview"
         />
         <div className="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
           {[
             {
-              label: 'Lead conversion',
+              label: 'Admissions Progress',
               value: `${convertedLeads} / ${totalLeads}`,
-              sub: `${totalDemos} demos logged · ${enrolledStudents.length} enrolled`,
+              sub: `${(data.intake || []).length} intake · ${totalDemos} demos · ${enrolledStudents.length} enrolled`,
               percent: pct(convertedLeads, totalLeads),
               barCls: 'bg-brand',
             },
             {
-              label: 'Month-1 payments',
+              label: 'First-Month Fees',
               value: `${paidStudentsCount} / ${enrolledStudents.length}`,
-              sub: `${enrolledStudents.length - paidStudentsCount} awaiting verification`,
+              sub: `${enrolledStudents.length - paidStudentsCount} awaiting payment`,
               percent: pct(paidStudentsCount, enrolledStudents.length),
               barCls: 'bg-gold',
             },
             {
-              label: 'Timetable readiness',
+              label: 'Timetable Setup',
               value: `${activeSlotsCount} / ${totalSlotsRelevant}`,
-              sub: `${reviewSlotsCount} slots in Review status`,
+              sub: `${reviewSlotsCount} classes needing confirmation`,
               percent: pct(activeSlotsCount, totalSlotsRelevant),
               barCls: 'bg-brand-2',
             },
             {
-              label: 'Attendance reviewed',
+              label: 'Attendance Checked',
               value: `${reviewedSessionsCount} / ${markedSessionsCount || (data.sessions || []).length}`,
-              sub: `${pendingList.length} pending marks across register`,
+              sub: `${pendingList.length} classes pending attendance`,
               percent: pct(reviewedSessionsCount, Math.max(1, markedSessionsCount)),
               barCls: 'bg-brand',
             },
@@ -597,7 +592,7 @@ export function OverviewPage({
       <Card>
         <CardHeader
           title="Needs attention"
-          sub="Live operational & database checks"
+          sub="Items needing admin action today"
           action={<Badge status={attentionCount ? 'Pending' : 'Active'}>{attentionCount} items</Badge>}
         />
         <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -628,9 +623,9 @@ export function OverviewPage({
             </div>
             <div className="min-w-0 flex-1">
               <b className="block text-xs font-semibold text-ink">
-                {reviewSlotsCount} slots in Review
+                {reviewSlotsCount} classes to confirm
               </b>
-              <span className="mt-0.5 block text-[11px] text-muted">Confirm weekday & time</span>
+              <span className="mt-0.5 block text-[11px] text-muted">Confirm day & time</span>
             </div>
             <ArrowRight size={15} className="shrink-0 text-muted" />
           </button>
@@ -654,24 +649,24 @@ export function OverviewPage({
 
           <button
             type="button"
-            onClick={() => go('Settings')}
+            onClick={() => go('Demos')}
             className="flex items-center gap-3 rounded-xl border border-line bg-pale/60 p-3 text-left transition hover:border-brand/30 hover:bg-white"
           >
             <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-[#edf2f2] text-brand-2">
-              <RefreshCw size={17} />
+              <Video size={17} />
             </div>
             <div className="min-w-0 flex-1">
               <b className="block text-xs font-semibold text-ink">
-                {syncAudit.autoFixableCount} sync fixes ready
+                {unassignedDemos.length} demos need a teacher
               </b>
-              <span className="mt-0.5 block text-[11px] text-muted">Inspect database audit</span>
+              <span className="mt-0.5 block text-[11px] text-muted">Assign a teacher</span>
             </div>
             <ArrowRight size={15} className="shrink-0 text-muted" />
           </button>
         </div>
       </Card>
 
-      {/* AI Launchpad */}
+      {/* Assistant Banner */}
       <div className="flex flex-col gap-3 rounded-2xl border border-brand/15 bg-mint/60 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-3 sm:items-center">
           <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-white text-brand shadow-xs">
@@ -679,10 +674,10 @@ export function OverviewPage({
           </div>
           <div>
             <b className="block font-display text-sm font-bold text-ink">
-              Academy AI Operations Assistant
+              SYB Assistant
             </b>
             <p className="mt-0.5 text-xs text-ink/75">
-              Ask questions, prioritize tasks & events, generate reports, mark attendance, or update any table safely.
+              Ask about pending fees, follow-ups, class schedules, attendance, or add new bookings.
             </p>
           </div>
         </div>
@@ -704,9 +699,9 @@ export function OverviewPage({
           <Button
             variant="primary"
             size="sm"
-            onClick={() => askPrompt('Which students have pending attendance, review slots, or due payments?')}
+            onClick={() => askPrompt('Which students have pending attendance, unconfirmed classes, or due fees?')}
           >
-            Ask AI <ArrowRight size={14} />
+            Ask Assistant <ArrowRight size={14} />
           </Button>
         </div>
       </div>

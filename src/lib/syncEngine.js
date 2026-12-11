@@ -4,7 +4,9 @@ import {
   WEEKDAYS,
   genId,
   normalize,
+  pad2,
   parseWeekdays,
+  shiftDate,
   todayISO,
 } from './constants.js';
 
@@ -17,6 +19,7 @@ const cloneTask = (t) => ({
 
 const cloneData = (d) => ({
   version: Math.max(Number(d?.version) || 1, DATA_VERSION),
+  intake: Array.isArray(d?.intake) ? d.intake.map((x) => ({ ...x })) : [],
   students: Array.isArray(d?.students) ? d.students.map((x) => ({ ...x })) : [],
   demos: Array.isArray(d?.demos) ? d.demos.map((x) => ({ ...x })) : [],
   leads: Array.isArray(d?.leads) ? d.leads.map((x) => ({ ...x })) : [],
@@ -184,7 +187,51 @@ export function hydrateAndRepairData(raw) {
     allDay: Boolean(ev.allDay),
   }));
 
+  // Compute live needsAttention for intake records
+  next.intake = next.intake.map((row) => ({
+    ...row,
+    needsAttention: computeIntakeAttention(row, next),
+  }));
+
   return next;
+}
+
+export function computeIntakeAttention(row, data) {
+  if (!row) return '';
+  if (row.rosterStatus !== 'Enrolled') {
+    return /verify identity/i.test(row.needsAttention || '') ? row.needsAttention : '';
+  }
+  const flags = [];
+  if (row.payment !== 'Paid' && row.payment !== 'Free') flags.push('Verify payment');
+  if (!row.teacher) flags.push('Assign class teacher');
+  const hasActiveSlot = (data?.slots || []).some(
+    (sl) =>
+      sl.status === 'Active' &&
+      (sl.studentId === row.id || normalize(sl.studentName) === normalize(row.name))
+  );
+  if (!hasActiveSlot) flags.push('Set weekly timetable');
+  return flags.join(' · ');
+}
+
+export function getAttendanceHeadlineCounts(data, refDate = todayISO()) {
+  const sessions = (data?.sessions || []).filter((s) => !s.cancelled);
+  const presentCount = sessions.filter((s) => s.studentMark === 'Present').length;
+  const pendingCount = sessions.filter((s) => isSessionPending(s, refDate)).length;
+  const heldCount = sessions.filter((s) => s.teacherMark === 'Present').length;
+  const openTasksCount = (data?.tasks || []).filter((t) => t.status !== 'Done').length;
+  const upcomingEventsCount = (data?.events || []).filter(
+    (e) => e.status !== 'Cancelled' && (!e.date || e.date >= refDate)
+  ).length;
+  const autoAlertsCount = getAutoOperationalTasks(data, refDate).length;
+  return {
+    presentCount,
+    pendingCount,
+    heldCount,
+    openTasksCount,
+    upcomingEventsCount,
+    autoAlertsCount,
+    totalActionableCount: openTasksCount + upcomingEventsCount + autoAlertsCount,
+  };
 }
 
 export function recurringFor(date, data) {
@@ -439,15 +486,15 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
     if (stuSlots.length === 0) {
       alerts.push({
         id: `AUTO-SLOT-${stu.id}`,
-        title: `Create weekly timetable for ${stu.name}`,
-        detail: `Enrolled student has 0 weekly timetable slots (${stu.plan || stu.days || 'plan TBD'}).`,
+        title: `Set up weekly classes for ${stu.name}`,
+        detail: `Enrolled student has no weekly classes scheduled yet (${stu.plan || stu.days || 'plan TBD'}).`,
         category: 'Timetable',
         priority: 'High',
         linkedTable: 'students',
         linkedId: stu.id,
         linkedName: stu.name,
         targetPage: 'Schedule',
-        actionLabel: 'Open timetable',
+        actionLabel: 'Open schedule',
       });
     }
   }
@@ -463,7 +510,7 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
     const missingTime = slList.some((x) => !x.time || !x.teacher);
     alerts.push({
       id: `AUTO-REV-${normalize(stuName)}`,
-      title: `Review ${slList.length} timetable slot${slList.length > 1 ? 's' : ''} for ${stuName}`,
+      title: `Confirm ${slList.length} weekly class${slList.length > 1 ? 'es' : ''} for ${stuName}`,
       detail: missingTime
         ? `${slList.map((x) => x.weekday).join(', ')} — missing teacher or PKT start time.`
         : `${slList.map((x) => x.weekday).join(', ')} (${slList[0].time} PKT) awaiting confirmation.`,
@@ -473,7 +520,7 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
       linkedId: slList[0].id,
       linkedName: stuName,
       targetPage: 'Schedule',
-      actionLabel: 'Review slots',
+      actionLabel: 'Confirm classes',
     });
   }
 
@@ -513,15 +560,15 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
   if (overdue.length > 0) {
     alerts.push({
       id: 'AUTO-ATT-OVERDUE',
-      title: `Clear ${overdue.length} overdue attendance session${overdue.length === 1 ? '' : 's'}`,
-      detail: `Oldest pending session: ${overdue[overdue.length - 1]?.name} (${overdue[overdue.length - 1]?.date}).`,
+      title: `Mark ${overdue.length} unmarked past class${overdue.length === 1 ? '' : 'es'}`,
+      detail: `Oldest unmarked class: ${overdue[overdue.length - 1]?.name} (${overdue[overdue.length - 1]?.date}).`,
       category: 'Attendance',
       priority: overdue.length >= 10 ? 'Urgent' : 'High',
       linkedTable: 'sessions',
       linkedId: overdue[0]?.id || '',
       linkedName: overdue[0]?.name || '',
       targetPage: 'Attendance',
-      actionLabel: 'Mark overdue',
+      actionLabel: 'Mark attendance',
     });
   }
 
@@ -531,7 +578,7 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
   if (unreviewed.length > 0) {
     alerts.push({
       id: 'AUTO-ATT-REVIEW',
-      title: `Finalize Reviewed ✓ on ${unreviewed.length} marked session${unreviewed.length === 1 ? '' : 's'}`,
+      title: `Confirm attendance for ${unreviewed.length} marked class${unreviewed.length === 1 ? '' : 'es'}`,
       detail: unreviewed.map((s) => `${s.name} (${s.date})`).slice(0, 3).join(', '),
       category: 'Attendance',
       priority: 'Medium',
@@ -550,7 +597,7 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
   if (blocked.length > 0) {
     alerts.push({
       id: 'AUTO-SESS-OVERLAP',
-      title: `Resolve ${blocked.length} overlapping session booking${blocked.length === 1 ? '' : 's'}`,
+      title: `Fix ${blocked.length} overlapping class time${blocked.length === 1 ? '' : 's'}`,
       detail: blocked.map((s) => `${s.name} (${s.date} ${s.time || ''})`).slice(0, 3).join(', '),
       category: 'Timetable',
       priority: 'High',
@@ -558,7 +605,7 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
       linkedId: blocked[0]?.id || '',
       linkedName: blocked[0]?.name || '',
       targetPage: 'Attendance',
-      actionLabel: 'Inspect overlaps',
+      actionLabel: 'Check overlaps',
     });
   }
 
@@ -566,14 +613,96 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
   return alerts.sort((a, b) => (rank[a.priority] ?? 9) - (rank[b.priority] ?? 9));
 }
 
+export function getDayActivity(date = todayISO(), data = {}) {
+  const classes = getDaySessions(date, data);
+  const demos = (data?.demos || []).filter((d) => d.date === date && d.status !== 'Cancelled');
+  const events = (data?.events || []).filter((e) => e.date === date && e.status !== 'Cancelled');
+
+  const items = [
+    ...classes.map((s) => ({
+      uid: `cl-${date}-${s.id}`,
+      layer: 'classes',
+      sourceTable: 'sessions',
+      sourceId: s.id,
+      badgeLabel: 'Regular Class',
+      category: 'Regular Class',
+      title: sessionStudentName(s),
+      subtitle: s.teacher ? `Teacher: ${s.teacher}` : 'Teacher unassigned',
+      date,
+      time: s.time || '',
+      end: s.end || '',
+      allDay: !s.time,
+      status: s.studentMark || (s.template ? 'Scheduled' : s.status || 'Scheduled'),
+      teacher: s.teacher || '',
+      student: sessionStudentName(s),
+      link: '',
+      raw: s,
+    })),
+    ...demos.map((dm) => ({
+      uid: `dm-${dm.id}`,
+      layer: 'demos',
+      sourceTable: 'demos',
+      sourceId: dm.id,
+      badgeLabel: 'Demo Class',
+      category: 'Demo Class',
+      title: dm.name,
+      subtitle: [
+        dm.course || 'Trial class',
+        dm.teacher || dm.backup1 ? `Teacher: ${dm.teacher || dm.backup1}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      date,
+      time: dm.time || '',
+      end: dm.end || '',
+      allDay: !dm.time,
+      status: dm.status || 'Scheduled',
+      teacher: dm.teacher || dm.backup1 || '',
+      student: dm.name,
+      link: '',
+      raw: dm,
+    })),
+    ...events.map((ev) => ({
+      uid: `ev-${ev.id}`,
+      layer: 'events',
+      sourceTable: 'events',
+      sourceId: ev.id,
+      badgeLabel: ev.category || 'Academy Event',
+      category: ev.category || 'Academy Event',
+      title: ev.title,
+      subtitle: ev.location || ev.attendees || ev.category || 'Academy Event',
+      date,
+      time: ev.allDay ? '' : ev.time || '',
+      end: ev.allDay ? '' : ev.end || '',
+      allDay: Boolean(ev.allDay),
+      status: ev.status || 'Scheduled',
+      teacher: ev.teacher || '',
+      student: ev.student || '',
+      link: ev.link || '',
+      raw: ev,
+    })),
+  ].sort((a, b) =>
+    a.allDay === b.allDay ? (a.time || '').localeCompare(b.time || '') : a.allDay ? -1 : 1
+  );
+
+  return {
+    date,
+    classes,
+    demos,
+    events,
+    items,
+    total: items.length,
+  };
+}
+
 export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
-  const activeLayers = layers || { events: true, demos: true, classes: false, tasks: true };
+  const activeLayers = layers || { events: true, demos: true, classes: true, tasks: true };
   const inRange = (d) => (!startDate || d >= startDate) && (!endDate || d <= endDate);
   const items = [];
 
   if (activeLayers.events) {
     for (const ev of data?.events || []) {
-      if (!ev.date || !inRange(ev.date)) continue;
+      if (!ev.date || ev.status === 'Cancelled' || !inRange(ev.date)) continue;
       items.push({
         uid: `ev-${ev.id}`,
         layer: 'events',
@@ -604,8 +733,8 @@ export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
         sourceTable: 'demos',
         sourceId: dm.id,
         title: `Demo: ${dm.name}`,
-        subtitle: dm.course || 'Trial session',
-        category: 'Demo',
+        subtitle: dm.course || 'Trial class',
+        category: 'Demo Class',
         date: dm.date,
         time: dm.time || '',
         end: dm.end || '',
@@ -629,7 +758,7 @@ export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
         sourceId: t.id,
         title: `Task: ${t.title}`,
         subtitle: `${t.priority} · ${t.category}`,
-        category: 'Task Deadline',
+        category: 'Task Due',
         date: t.dueDate,
         time: t.dueTime || '',
         end: '',
@@ -646,7 +775,7 @@ export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
   if (activeLayers.classes && startDate && endDate) {
     let cursor = startDate;
     let guard = 0;
-    while (cursor <= endDate && guard < 45) {
+    while (cursor <= endDate && guard < 90) {
       const daySessions = getDaySessions(cursor, data);
       for (const s of daySessions) {
         items.push({
@@ -656,21 +785,19 @@ export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
           sourceId: s.id,
           title: `Class: ${sessionStudentName(s)}`,
           subtitle: s.teacher || 'Teacher unassigned',
-          category: 'Class',
+          category: 'Regular Class',
           date: cursor,
           time: s.time || '',
           end: s.end || '',
           allDay: !s.time,
-          status: s.studentMark || s.status || 'Scheduled',
+          status: s.studentMark || (s.template ? 'Scheduled' : s.status || 'Scheduled'),
           teacher: s.teacher || '',
           student: sessionStudentName(s),
           link: '',
           raw: s,
         });
       }
-      const dt = new Date(`${cursor}T12:00:00`);
-      dt.setDate(dt.getDate() + 1);
-      cursor = dt.toLocaleDateString('en-CA');
+      cursor = shiftDate(cursor, 1);
       guard++;
     }
   }
@@ -845,6 +972,7 @@ export function upsertRecord(data, table, record) {
     next[table] = next[table].map((x) => (x.id === existingId ? saved : x));
   } else {
     const prefixMap = {
+      intake: 'P',
       students: 'P',
       demos: 'D',
       leads: 'L',
@@ -1004,6 +1132,85 @@ export function upsertRecord(data, table, record) {
     });
 
     syncZoomBinding(next, saved.name, 'Student', saved.zoom, saved.link);
+
+    // Sync students -> intake
+    const stuIntakeIdx = next.intake.findIndex(
+      (i) => i.id === saved.id || normalize(i.name) === normalize(saved.name)
+    );
+    const intakePatch = {
+      name: saved.name,
+      course: saved.course || '',
+      teacher: saved.teacher || '',
+      joined: saved.joined || '',
+      payment: saved.payment || 'Due',
+      paymentDate: saved.paymentDate || '',
+      paymentProof: saved.paymentProof || '',
+      paymentProofLabel: saved.paymentProofLabel || '',
+      contact: saved.contact || '',
+      whatsapp: saved.whatsapp || '',
+      email: saved.email || '',
+      plan: saved.plan || '',
+      fee: saved.fee || '',
+      zoom: saved.zoom || '',
+      link: saved.link || '',
+      webAccount: saved.webAccount || '',
+      roll: saved.roll || '',
+      rosterStatus: saved.status === 'Enrolled' ? 'Enrolled' : 'Lead',
+      enrollmentRequest: saved.status === 'Enrolled' ? 'Enrolled' : 'Pending',
+    };
+    if (stuIntakeIdx >= 0) {
+      next.intake[stuIntakeIdx] = {
+        ...next.intake[stuIntakeIdx],
+        ...intakePatch,
+        needsAttention: computeIntakeAttention({ ...next.intake[stuIntakeIdx], ...intakePatch }, next),
+      };
+    } else {
+      next.intake.unshift({
+        id: saved.id,
+        route: 'Direct',
+        ...intakePatch,
+        needsAttention: computeIntakeAttention({ id: saved.id, ...intakePatch }, next),
+      });
+    }
+  }
+
+  if (table === 'intake') {
+    const isEnrolled = saved.rosterStatus === 'Enrolled' || saved.enrollmentRequest === 'Enrolled';
+    saved.needsAttention = computeIntakeAttention(saved, next);
+    if (isEnrolled) {
+      const sIdx = next.students.findIndex(
+        (s) => s.id === saved.id || normalize(s.name) === normalize(saved.name)
+      );
+      const stuPatch = {
+        id: saved.id,
+        name: saved.name,
+        course: saved.course || '',
+        teacher: saved.teacher || '',
+        joined: saved.joined || today,
+        status: 'Enrolled',
+        contact: saved.contact || '',
+        whatsapp: saved.whatsapp || '',
+        email: saved.email || '',
+        parent: saved.parent || '',
+        country: saved.country || '',
+        plan: saved.plan || '',
+        fee: saved.fee || '',
+        payment: saved.payment === 'Paid' ? 'Paid' : saved.payment === 'Free' ? 'Free' : 'Due',
+        paymentDate: saved.paymentDate || '',
+        paymentProof: saved.paymentProof || '',
+        paymentProofLabel: saved.paymentProofLabel || '',
+        zoom: saved.zoom || '',
+        link: saved.link || '',
+        webAccount: saved.webAccount || '',
+        roll: saved.roll || '',
+        notes: saved.notes || '',
+      };
+      if (sIdx >= 0) {
+        next.students[sIdx] = { ...next.students[sIdx], ...stuPatch };
+      } else {
+        next.students.unshift(stuPatch);
+      }
+    }
   }
 
   if (table === 'slots') {

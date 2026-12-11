@@ -9,6 +9,7 @@ import {
   CalendarRange,
   CheckSquare,
   ChevronRight,
+  ClipboardList,
   GraduationCap,
   LayoutDashboard,
   Link,
@@ -17,6 +18,7 @@ import {
   LogIn,
   LogOut,
   Menu,
+  Plus,
   Search,
   Settings,
   Shield,
@@ -38,11 +40,12 @@ import {
 import {
   addTaskChecklistItem,
   approveReviewSlot,
-  auditAndRepairDatabase,
   convertLeadToDemo,
   createSessionsForDate,
   deleteRecordSynced,
   enrollStudentFromDemo,
+  getAttendanceHeadlineCounts,
+  getDayActivity,
   getOverdueSessions,
   getPendingAttendance,
   hydrateAndRepairData,
@@ -85,8 +88,9 @@ function readStore() {
 function App() {
   const [store, setStore] = useState(readStore);
   const [data, setData] = useState(store.data);
-  const [page, setPage] = useState('Overview');
+  const [page, setPage] = useState('Dashboard');
   const [scheduleTab, setScheduleTab] = useState('Daily');
+  const [attendanceDate, setAttendanceDate] = useState(() => todayISO());
   const [selected, setSelected] = useState(null);
   const [query, setQuery] = useState('');
   const [globalQuery, setGlobalQuery] = useState('');
@@ -112,7 +116,7 @@ function App() {
 
   // Cloud / Auth State
   const fileRef = useRef(null);
-  const [sync, setSync] = useState('Local workspace');
+  const [sync, setSync] = useState('Offline mode');
   const [backend, setBackend] = useState(null);
   const [authState, setAuthState] = useState({ ready: false, user: null, error: '' });
   const [cloudLoaded, setCloudLoaded] = useState(false);
@@ -148,7 +152,7 @@ function App() {
     const loadCloud = async (user) => {
       if (!user) {
         setStore((s) => ({ ...s, mode: 'local' }));
-        setSync('Local workspace');
+        setSync('Offline mode');
         setCloudLoaded(true);
         return;
       }
@@ -172,15 +176,15 @@ function App() {
           const { error: migrateError } = await client
             .from('academy_state')
             .upsert({ id: 'main', payload: hydrated, updated_at: new Date().toISOString() });
-          setSync(migrateError ? 'Sync issue' : 'Cloud synced');
+          setSync(migrateError ? 'Could not save' : 'All changes saved');
           setToast(
             migrateError
-              ? `Loaded cloud workspace, but migration save failed: ${migrateError.message}`
-              : 'Loaded & updated shared cloud workspace'
+              ? `Loaded academy data, but saving updates failed: ${migrateError.message}`
+              : 'Academy data loaded and updated'
           );
         } else {
-          setSync('Cloud synced');
-          setToast('Loaded shared cloud workspace');
+          setSync('All changes saved');
+          setToast('Academy data loaded');
         }
       } else {
         let initial = hydrateAndRepairData(seed);
@@ -198,11 +202,11 @@ function App() {
           .from('academy_state')
           .upsert({ id: 'main', payload: initial, updated_at: new Date().toISOString() });
         if (uploadError) {
-          setSync('Sync issue');
-          setToast(`Signed in, but could not upload data: ${uploadError.message}`);
+          setSync('Could not save');
+          setToast(`Signed in, but could not save data: ${uploadError.message}`);
         } else {
-          setSync('Cloud synced');
-          setToast('Academy data uploaded to cloud');
+          setSync('All changes saved');
+          setToast('Academy data saved online');
         }
       }
       setStore((s) => ({ ...s, mode: 'cloud' }));
@@ -232,17 +236,17 @@ function App() {
       return undefined;
     }
 
-    setSync('Syncing…');
+    setSync('Saving…');
     const timer = setTimeout(async () => {
       lastSavedAtRef.current = Date.now();
       const { error } = await backend
         .from('academy_state')
         .upsert({ id: 'main', payload: data, updated_at: new Date().toISOString() });
       if (error) {
-        setSync('Sync issue');
+        setSync('Could not save');
         setToast(error.message);
       } else {
-        setSync('Cloud synced');
+        setSync('All changes saved');
       }
     }, 650);
 
@@ -263,7 +267,7 @@ function App() {
           if (remote && (remote.version || 1) >= 3) {
             skipNextUploadRef.current = true;
             setData(hydrateAndRepairData(remote));
-            setSync('Cloud synced');
+            setSync('All changes saved');
           }
         }
       )
@@ -305,9 +309,9 @@ function App() {
   const nav = useMemo(
     () => [
       [
-        'Workspace',
+        'Daily Work',
         [
-          ['Overview', LayoutDashboard],
+          ['Dashboard', LayoutDashboard],
           ['Tasks', CheckSquare],
           ['Events', CalendarRange],
           ['Schedule', CalendarDays],
@@ -315,19 +319,20 @@ function App() {
         ],
       ],
       [
-        'Operations',
+        'Admissions & Students',
         [
+          ['Enrollment Intake', ClipboardList],
           ['Leads', Users],
           ['Demos', Video],
           ['Students', GraduationCap],
         ],
       ],
       [
-        'People & Setup',
+        'Staff & Settings',
         [
           ['Teachers', BookOpen],
-          ['Zoom accounts', Video],
-          ['User management', Shield],
+          ['Zoom Accounts', Video],
+          ['Staff Access', Shield],
           ['Settings', Settings],
         ],
       ],
@@ -336,7 +341,9 @@ function App() {
   );
 
   const today = todayISO();
-  const pendingCount = useMemo(() => getPendingAttendance(data).length, [data]);
+  const headlineCounts = useMemo(() => getAttendanceHeadlineCounts(data, today), [data, today]);
+  const pendingCount = headlineCounts.pendingCount;
+  const presentCount = headlineCounts.presentCount;
   const overdueCount = useMemo(() => getOverdueSessions(data).length, [data]);
   const openTasksCount = useMemo(
     () => (data.tasks || []).filter((t) => t.status !== 'Done').length,
@@ -347,8 +354,8 @@ function App() {
     [data.tasks, today]
   );
   const todayEventsCount = useMemo(
-    () => (data.events || []).filter((e) => e.date === today && e.status !== 'Cancelled').length,
-    [data.events, today]
+    () => getDayActivity(today, data).total,
+    [data, today]
   );
   const unassignedDemosCount = useMemo(
     () => (data.demos || []).filter((x) => x.status === 'Scheduled' && !x.teacher).length,
@@ -374,6 +381,7 @@ function App() {
   function go(p, options = {}) {
     setPage(p);
     if (options.scheduleTab) setScheduleTab(options.scheduleTab);
+    if (options.date) setAttendanceDate(options.date);
     setSelected(options.selected || null);
     setFilter('All');
     setQuery('');
@@ -386,17 +394,18 @@ function App() {
   // Hash routing (including legacy schedule hashes)
   useEffect(() => {
     const known = [
-      'Overview',
+      'Dashboard',
       'Tasks',
       'Events',
       'Schedule',
       'Attendance',
+      'Enrollment Intake',
       'Leads',
       'Demos',
       'Students',
       'Teachers',
-      'Zoom accounts',
-      'User management',
+      'Zoom Accounts',
+      'Staff Access',
       'Settings',
     ];
     const applyHash = () => {
@@ -410,8 +419,10 @@ function App() {
         .map((x) => (x[0] ? x[0].toUpperCase() + x.slice(1) : ''))
         .join(' ');
       const map = {
-        'Zoom Accounts': 'Zoom accounts',
-        'User Management': 'User management',
+        Overview: 'Dashboard',
+        'Student Intake': 'Enrollment Intake',
+        'Zoom Accounts': 'Zoom Accounts',
+        'User Management': 'Staff Access',
       };
       const target = map[titleCase] || titleCase;
       if (known.includes(target)) go(target);
@@ -421,7 +432,7 @@ function App() {
     return () => window.removeEventListener('hashchange', applyHash);
   }, []);
 
-  // --- Synced Data Handlers ---
+  // --- Data Handlers ---
   function saveRecord(table, record) {
     const res = upsertRecord(data, table, record);
     if (!res.ok) {
@@ -431,14 +442,14 @@ function App() {
     setData(res.data);
     setModal(null);
     setSelected(res.record);
-    setToast(record._existing ? 'Changes saved & synced' : `${TABLES[table].singular} added & synced`);
+    setToast(record._existing ? 'Changes saved' : `Added ${TABLES[table].singular}`);
     return true;
   }
 
   function handleDeleteRecord(table, row) {
     setData((prev) => deleteRecordSynced(prev, table, row));
     setSelected(null);
-    setToast('Record removed & linked references cleaned');
+    setToast('Deleted successfully');
   }
 
   function handleBulkDelete(table, ids) {
@@ -449,7 +460,7 @@ function App() {
     }
     setData(working);
     setSelected(null);
-    setToast(`Deleted ${ids.length} record${ids.length === 1 ? '' : 's'}`);
+    setToast(`Deleted ${ids.length} item${ids.length === 1 ? '' : 's'}`);
   }
 
   function handleMarkAttendance(row, field, value) {
@@ -461,7 +472,7 @@ function App() {
   function handleToggleReviewed(row) {
     const res = toggleSessionReviewed(data, row);
     setData(res.data);
-    setToast(`${row.name || 'Student'} · ${res.session?.reviewed ? 'marked Reviewed ✓' : 'review cleared'}`);
+    setToast(`${row.name || 'Student'} · ${res.session?.reviewed ? 'attendance confirmed ✓' : 'confirmation cleared'}`);
   }
 
   function handleApproveSlot(slot) {
@@ -472,7 +483,7 @@ function App() {
       return;
     }
     setData(res.data);
-    setToast(`Activated ${slot.weekday} slot for ${slot.studentName}`);
+    setToast(`Confirmed ${slot.weekday} class for ${slot.studentName}`);
   }
 
   function handleQuickAddTask(taskInput) {
@@ -508,17 +519,17 @@ function App() {
   function handleCreateDaySessions(date) {
     const res = createSessionsForDate(data, date);
     if (!res.createdCount) {
-      setToast('All active timetable sessions for this day are already created');
+      setToast('All scheduled classes for this day are already in attendance');
       return;
     }
     setData(res.data);
-    setToast(`${res.createdCount} session${res.createdCount === 1 ? '' : 's'} created for ${prettyDate(date)}`);
+    setToast(`Loaded ${res.createdCount} class${res.createdCount === 1 ? '' : 'es'} for ${prettyDate(date)}`);
   }
 
   function handleCreateSingleSession(templateRow, date) {
     const res = markSessionAttendance(data, { ...templateRow, date }, 'notes', '');
     setData(res.data);
-    setToast(`Created attendance session for ${templateRow.name}`);
+    setToast(`Added ${templateRow.name} to attendance`);
   }
 
   function handleEnrollFromDemo(demoRow) {
@@ -528,7 +539,7 @@ function App() {
       return;
     }
     setData(res.data);
-    setToast(`${demoRow.name} enrolled & synced! Complete class days/time if needed.`);
+    setToast(`${demoRow.name} enrolled! Complete class days and time if needed.`);
     setModal({ type: 'record', table: 'students', record: res.student });
   }
 
@@ -619,7 +630,7 @@ function App() {
   // --- Invite User ---
   async function inviteUser(person) {
     if (!backend || !authState.user) {
-      setToast('Connect Supabase and sign in before inviting team users');
+      setToast('Please sign in before inviting staff members');
       return;
     }
     const { data: sessionData } = await backend.auth.getSession();
@@ -730,7 +741,7 @@ function App() {
         content:
           visibleText ||
           (action
-            ? 'I prepared the requested database changes below. Please review and confirm to apply them.'
+            ? 'I prepared the requested updates below. Please review and confirm to apply them.'
             : res.content),
         reasoning: res.reasoning,
         model: res.model,
@@ -828,7 +839,7 @@ function App() {
     if (!lastAppliedUndo) return;
     setData(lastAppliedUndo);
     setLastAppliedUndo(null);
-    setToast('Reverted last AI database change');
+    setToast('Undid last change');
   }
 
   // --- Global Search ---
@@ -836,7 +847,7 @@ function App() {
     const q = globalQuery.trim().toLowerCase();
     if (!q) return [];
     const out = [];
-    for (const t of ['tasks', 'events', 'students', 'demos', 'leads', 'teachers', 'slots']) {
+    for (const t of ['tasks', 'events', 'intake', 'students', 'demos', 'leads', 'teachers', 'slots']) {
       for (const r of data[t] || []) {
         if (Object.values(r).some((v) => String(v || '').toLowerCase().includes(q))) {
           out.push({ table: t, row: r });
@@ -947,6 +958,11 @@ function App() {
                     >
                       <Icon size={16} className={active ? 'text-brand' : 'text-muted'} />
                       <span className="flex-1 truncate">{label}</span>
+                      {label === 'Enrollment Intake' && (data.intake || []).length > 0 && (
+                        <span className="rounded-full bg-pale px-2 py-0.5 text-[10px] font-bold text-muted">
+                          {(data.intake || []).length}
+                        </span>
+                      )}
                       {label === 'Attendance' && pendingCount > 0 && (
                         <span className="rounded-full bg-[#f8f1e5] px-2 py-0.5 text-[10px] font-bold text-gold">
                           {pendingCount}
@@ -974,9 +990,9 @@ function App() {
           <div className="flex items-center gap-2.5 rounded-xl border border-line bg-pale p-2.5">
             <div
               className={`size-2 shrink-0 rounded-full ${
-                sync === 'Cloud synced'
+                sync === 'All changes saved'
                   ? 'bg-[#3b8063] ring-4 ring-mint'
-                  : sync === 'Sync issue'
+                  : sync === 'Could not save'
                     ? 'bg-danger ring-4 ring-danger/15'
                     : 'bg-gold ring-4 ring-[#f8f1e5]'
               }`}
@@ -984,7 +1000,7 @@ function App() {
             <div className="min-w-0">
               <b className="block truncate text-[11px] font-semibold text-ink">{sync}</b>
               <span className="block truncate text-[10px] text-muted">
-                {sync === 'Cloud synced' ? 'Live multi-user sync' : 'Saved on this device'}
+                {sync === 'All changes saved' ? 'Connected online' : 'Saved on this device'}
               </span>
             </div>
           </div>
@@ -996,7 +1012,7 @@ function App() {
             <div className="min-w-0 flex-1">
               <b className="block truncate text-xs font-semibold text-ink">{userDisplayName}</b>
               <span className="block truncate text-[10px] text-muted">
-                {authState.user?.email || 'Local Admin'}
+                {authState.user?.email || 'Administrator'}
               </span>
             </div>
             {authState.user ? (
@@ -1052,11 +1068,36 @@ function App() {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={() => go('Attendance')}
+              className="hidden items-center gap-1.5 rounded-full border border-line bg-pale px-3 py-1.5 text-[11px] font-semibold transition hover:border-brand/30 hover:bg-white md:inline-flex"
+              title="Open Attendance register"
+            >
+              <span className="text-brand">{presentCount} Present</span>
+              <span className="text-muted">·</span>
+              <span className="text-gold">{pendingCount} Pending</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setModal({
+                  type: 'record',
+                  table: 'sessions',
+                  record: { date: today, type: 'Class', status: 'Pending' },
+                })
+              }
+              className="hidden h-8 items-center gap-1.5 rounded-full bg-brand px-3 text-xs font-semibold text-white shadow-xs transition hover:bg-brand-2 sm:inline-flex"
+            >
+              <Plus size={14} /> Add Class
+            </button>
+
+            <button
+              type="button"
               onClick={() => setSearchOpen(true)}
               className="flex h-9 items-center gap-2 rounded-lg border border-line bg-pale px-2.5 text-xs text-muted transition hover:border-brand/30 hover:text-ink sm:w-52"
             >
               <Search size={15} />
-              <span className="hidden flex-1 text-left sm:inline">Search anything…</span>
+              <span className="hidden flex-1 text-left sm:inline">Search students, teachers, demos…</span>
               <kbd className="hidden rounded border border-line bg-white px-1.5 py-0.5 text-[10px] text-muted sm:inline">
                 ⌘K
               </kbd>
@@ -1107,7 +1148,7 @@ function App() {
                       onClick={() => go('Attendance')}
                       className="flex w-full items-center justify-between px-2.5 py-2.5 text-left text-xs hover:bg-pale"
                     >
-                      <span>Overdue attendance marks</span>
+                      <span>Unmarked past classes</span>
                       <b className="text-gold">{overdueCount}</b>
                     </button>
                     <button
@@ -1115,7 +1156,7 @@ function App() {
                       onClick={() => go('Demos')}
                       className="flex w-full items-center justify-between px-2.5 py-2.5 text-left text-xs hover:bg-pale"
                     >
-                      <span>Demos needing confirmed teacher</span>
+                      <span>Demos without a teacher</span>
                       <b className="text-brand">{unassignedDemosCount}</b>
                     </button>
                     <button
@@ -1123,7 +1164,7 @@ function App() {
                       onClick={() => go('Students')}
                       className="flex w-full items-center justify-between px-2.5 py-2.5 text-left text-xs hover:bg-pale"
                     >
-                      <span>Enrolled students missing time/teacher</span>
+                      <span>Students missing class time or teacher</span>
                       <b className="text-danger">{incompleteStudentsCount}</b>
                     </button>
                   </div>
@@ -1163,7 +1204,7 @@ function App() {
               </div>
               <div className="max-h-80 divide-y divide-line overflow-y-auto">
                 {globalQuery.trim() && searchResults.length === 0 && (
-                  <div className="p-6 text-center text-xs text-muted">No matching records found.</div>
+                  <div className="p-6 text-center text-xs text-muted">No matching results found.</div>
                 )}
                 {searchResults.map(({ table, row }) => (
                   <button
@@ -1213,7 +1254,7 @@ function App() {
             </div>
           )}
 
-          {page === 'Overview' && (
+          {page === 'Dashboard' && (
             <OverviewPage
               dateLabel={dateLabel}
               userName={userDisplayName}
@@ -1274,6 +1315,7 @@ function App() {
           {page === 'Attendance' && (
             <AttendancePage
               data={data}
+              initialDate={attendanceDate}
               onMark={handleMarkAttendance}
               onToggleReviewed={handleToggleReviewed}
               onMarkAllPresent={handleMarkAllPresent}
@@ -1315,29 +1357,9 @@ function App() {
               syncStatus={sync}
               fileRef={fileRef}
               go={go}
-              onRunSyncFix={() => {
-                const audit = auditAndRepairDatabase(data);
-                setData(audit.repairedData);
-                setToast(`Synced database & repaired ${audit.autoFixableCount} issue(s)`);
-              }}
               onReloadSeed={() => {
                 setData(hydrateAndRepairData(seed));
-                setToast('Reloaded latest v4 Google Sheet snapshot');
-              }}
-              onForceCloudSync={async () => {
-                if (!backend || !authState.user) return;
-                setSync('Syncing…');
-                lastSavedAtRef.current = Date.now();
-                const { error } = await backend
-                  .from('academy_state')
-                  .upsert({ id: 'main', payload: data, updated_at: new Date().toISOString() });
-                if (error) {
-                  setSync('Sync issue');
-                  setToast(error.message);
-                } else {
-                  setSync('Cloud synced');
-                  setToast('Cloud sync complete');
-                }
+                setToast('Default academy data restored');
               }}
               onRestoreBackup={(parsed) => {
                 if (!parsed || !Array.isArray(parsed.students)) {
@@ -1345,7 +1367,7 @@ function App() {
                   return;
                 }
                 setData(hydrateAndRepairData(parsed));
-                setToast('Backup restored and synced');
+                setToast('Backup restored');
               }}
               onSignOut={() => backend?.auth.signOut()}
               onEnterLogin={() => setPreviewMode(false)}
@@ -1419,7 +1441,7 @@ function App() {
           onImportDone={(table, nextRows, count) => {
             setData((prev) => hydrateAndRepairData({ ...prev, [table]: nextRows }));
             setModal(null);
-            setToast(`${count} ${TABLES[table].title.toLowerCase()} imported & synced`);
+            setToast(`${count} ${TABLES[table].title.toLowerCase()} imported`);
           }}
           onClose={() => setModal(null)}
         />

@@ -27,7 +27,7 @@ import {
   prettyDate,
   todayISO,
 } from '../lib/constants.js';
-import { getAutoOperationalTasks } from '../lib/syncEngine.js';
+import { getAutoOperationalTasks, getDayActivity } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, PageHeader, StatCard, TimeTag } from './ui.jsx';
 
 const PRIORITY_RANK = { Urgent: 0, High: 1, Medium: 2, Low: 3 };
@@ -72,6 +72,7 @@ export function TasksPage({
 
   const tasks = data.tasks || [];
   const autoAlerts = useMemo(() => getAutoOperationalTasks(data, today), [data, today]);
+  const todayEventsCount = useMemo(() => getDayActivity(today, data).total, [data, today]);
 
   const assignees = useMemo(() => {
     const set = new Set(['Admin']);
@@ -188,7 +189,7 @@ export function TasksPage({
     <div className="flex h-full flex-col bg-white">
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[11px] font-bold uppercase tracking-widest text-muted">
-          Task Details · {activeTask.id}
+          Task Details
         </span>
         <button
           type="button"
@@ -233,7 +234,7 @@ export function TasksPage({
         {/* Status Quick Switcher */}
         <div className="rounded-xl border border-line bg-pale/60 p-3">
           <span className="mb-2 block text-[10px] font-bold uppercase tracking-wider text-muted">
-            Move status
+            Status
           </span>
           <div className="grid grid-cols-2 gap-1.5">
             {TASK_STATUSES.map((st) => (
@@ -253,13 +254,13 @@ export function TasksPage({
           </div>
         </div>
 
-        {/* Linked Academy Record */}
+        {/* Linked Academy Item */}
         {(activeTask.linkedName || activeTask.linkedTable) && (
           <div className="rounded-xl border border-brand/15 bg-mint/40 p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <span className="block text-[10px] font-bold uppercase tracking-wider text-brand">
-                  Synced {TABLES[activeTask.linkedTable]?.singular || activeTask.linkedTable || 'record'}
+                  Related {TABLES[activeTask.linkedTable]?.singular || activeTask.linkedTable || 'item'}
                 </span>
                 <b className="mt-0.5 block truncate text-xs font-semibold text-ink">
                   {activeTask.linkedName || activeTask.linkedId}
@@ -282,7 +283,7 @@ export function TasksPage({
         <div className="rounded-xl border border-line bg-pale/50 p-3.5">
           <div className="mb-2 flex items-center justify-between">
             <b className="text-xs font-bold text-ink">
-              Action checklist ({(activeTask.checklist || []).filter((c) => c.done).length}/
+              Checklist ({(activeTask.checklist || []).filter((c) => c.done).length}/
               {(activeTask.checklist || []).length})
             </b>
           </div>
@@ -416,18 +417,33 @@ export function TasksPage({
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="WORKSPACE · OPERATIONS"
-        title="Tasks & Action Queue"
-        sub="Manage academy follow-ups alongside live operational alerts synced from enrollments, demos, timetables, and attendance."
+        eyebrow="DAILY WORK · TASKS & EVENTS"
+        title="Tasks"
+        sub="Track follow-ups, fee reminders, and daily academy tasks."
         action={
           <>
+            <div className="inline-flex rounded-lg border border-line bg-pale p-0.5">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-brand shadow-xs"
+              >
+                <CheckSquare size={13} /> Tasks ({stats.open})
+              </button>
+              <button
+                type="button"
+                onClick={() => go('Events')}
+                className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold text-muted hover:text-ink"
+              >
+                <CalendarPlus size={13} /> Events ({todayEventsCount})
+              </button>
+            </div>
             <Button
               variant="soft"
               onClick={() =>
-                askPrompt('Prioritize my open tasks and live operational alerts for today and suggest the fastest order to resolve them.')
+                askPrompt('Prioritize my open tasks and pending follow-ups for today and suggest what to handle first.')
               }
             >
-              <Sparkles size={14} /> AI Prioritize
+              <Sparkles size={14} /> Prioritize Tasks
             </Button>
             <Button
               variant="primary"
@@ -478,9 +494,9 @@ export function TasksPage({
           onClick={() => setView('List')}
         />
         <StatCard
-          label="Live ops alerts"
+          label="Pending reminders"
           value={stats.alerts}
-          delta="Auto-detected from sheets"
+          delta="Needs follow-up"
           icon={Sparkles}
           tint="blue"
           onClick={() => setView('Alerts')}
@@ -557,9 +573,9 @@ export function TasksPage({
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="inline-flex flex-wrap rounded-lg border border-line bg-pale p-0.5">
                 {[
-                  ['Board', 'Kanban board', Kanban],
-                  ['List', `Task list (${filteredTasks.length})`, LayoutList],
-                  ['Alerts', `Live ops alerts (${filteredAlerts.length})`, AlertTriangle],
+                  ['Board', 'Board View', Kanban],
+                  ['List', `List View (${filteredTasks.length})`, LayoutList],
+                  ['Alerts', `Reminders (${filteredAlerts.length})`, AlertTriangle],
                 ].map(([key, label, Icon]) => (
                   <button
                     key={key}
@@ -607,7 +623,7 @@ export function TasksPage({
                   >
                     {assignees.map((a) => (
                       <option key={a} value={a}>
-                        {a === 'All' ? 'All assignees' : a}
+                        {a === 'All' ? 'Everyone' : a}
                       </option>
                     ))}
                   </select>
@@ -623,7 +639,7 @@ export function TasksPage({
                         : 'border-line bg-white text-muted'
                     }`}
                   >
-                    {showDone ? 'Showing done' : 'Hiding done'}
+                    {showDone ? 'Show completed' : 'Hide completed'}
                   </button>
                 )}
               </div>
@@ -854,8 +870,8 @@ export function TasksPage({
               {filteredAlerts.length === 0 ? (
                 <EmptyState
                   icon={CheckCircle2}
-                  title="All operational checks look clean"
-                  sub="No pending payment verifications, missing teachers, review slots, or overdue sessions match this filter."
+                  title="All caught up"
+                  sub="No pending fee checks, missing teachers, unconfirmed classes, or unmarked attendance."
                 />
               ) : (
                 <div className="divide-y divide-line">

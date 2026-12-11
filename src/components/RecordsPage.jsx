@@ -13,7 +13,7 @@ import {
 import { TABLES, fmtFee, normalize, prettyDate } from '../lib/constants.js';
 import { checkTeacherAvailability } from '../lib/syncEngine.js';
 import { RecordDetail } from './RecordDetail.jsx';
-import { Badge, Button, Card, EmptyState, PageHeader, TimeTag } from './ui.jsx';
+import { Badge, Button, Card, CopyChip, EmptyState, PageHeader, TimeTag } from './ui.jsx';
 
 const PAGE_SIZE = 25;
 
@@ -57,28 +57,30 @@ export function RecordsPage({
   const filters = useMemo(
     () => [
       'All',
-      ...(table === 'students'
-        ? ['Enrolled', 'Paused', 'Withdrawn']
-        : table === 'demos'
-          ? ['Scheduled', 'Done', 'Successful', 'Not joining', 'Cancelled']
-          : table === 'leads'
-            ? ['New', 'Contacted', 'Demo Booked', 'Converted']
-            : table === 'teachers'
-              ? ['Active', 'Inactive']
-              : table === 'sessions'
-                ? ['Pending', 'Recorded', 'Present', 'Absent']
-                : table === 'zoom'
-                  ? ['Assigned', 'Available', 'Inactive']
-                  : table === 'users'
-                    ? ['Active', 'Disabled', 'Invited']
-                    : []),
+      ...(table === 'intake'
+        ? ['Enrolled', 'Lead', 'Needs Attention']
+        : table === 'students'
+          ? ['Enrolled', 'Paused', 'Withdrawn']
+          : table === 'demos'
+            ? ['Pending', 'Past', 'Enrolled', 'Cancelled']
+            : table === 'leads'
+              ? ['New', 'Contacted', 'Demo Booked', 'Converted']
+              : table === 'teachers'
+                ? ['Active', 'Inactive']
+                : table === 'sessions'
+                  ? ['Pending', 'Recorded', 'Present', 'Absent']
+                  : table === 'zoom'
+                    ? ['Assigned', 'Available', 'Active', 'Inactive']
+                    : table === 'users'
+                      ? ['Active', 'Disabled', 'Invited']
+                      : []),
     ],
     [table]
   );
 
   const secondaryOptions = useMemo(() => {
-    if (table === 'students') {
-      return ['All', 'Paid', 'Due', 'Free'];
+    if (table === 'students' || table === 'intake') {
+      return ['All', 'Paid', 'Pending', 'Due', 'Free'];
     }
     if (table === 'demos' || table === 'leads' || table === 'sessions') {
       const teachers = [...new Set(rows.map((r) => r.teacher).filter(Boolean))].sort();
@@ -101,12 +103,30 @@ export function RecordsPage({
       )
       .filter((r) => {
         if (filter === 'All') return true;
+        if (table === 'intake') {
+          if (filter === 'Needs Attention') return Boolean(r.needsAttention);
+          return String(r.rosterStatus || '').toLowerCase() === filter.toLowerCase();
+        }
+        if (table === 'demos') {
+          const cat =
+            r.viewCategory ||
+            (r.status === 'Cancelled'
+              ? 'Cancelled'
+              : r.enrollment === 'Enrolled'
+                ? 'Enrolled'
+                : r.status === 'Scheduled'
+                  ? 'Pending'
+                  : 'Past');
+          return cat.toLowerCase() === filter.toLowerCase();
+        }
         const st = String(r.status || r.outcome || r.studentMark || '').toLowerCase();
         return st === filter.toLowerCase() || st.includes(filter.toLowerCase());
       })
       .filter((r) => {
         if (secondaryFilter === 'All') return true;
-        if (table === 'students') return normalize(r.payment) === normalize(secondaryFilter);
+        if (table === 'students' || table === 'intake') {
+          return normalize(r.payment) === normalize(secondaryFilter);
+        }
         if (table === 'zoom') return normalize(r.type) === normalize(secondaryFilter);
         return normalize(r.teacher) === normalize(secondaryFilter);
       });
@@ -141,25 +161,53 @@ export function RecordsPage({
   };
 
   const columns =
-    table === 'students'
-      ? ['COURSE', 'TEACHER', 'JOINED', 'PAYMENT', 'STATUS']
-      : table === 'demos'
-        ? ['DATE', 'TIME', 'TEACHER', 'STATUS', 'ENROLLMENT']
-        : table === 'leads'
-          ? ['COURSE', 'CONTACT', 'SOURCE', 'STATUS']
-          : table === 'teachers'
-            ? ['STAFF ID', 'SUBJECTS', 'ZOOM ACCOUNT', 'STATUS']
-            : table === 'sessions'
-              ? ['DATE', 'TIME', 'TEACHER', 'STUDENT MARK', 'TEACHER MARK']
-              : table === 'zoom'
-                ? ['TYPE', 'ACCOUNT EMAIL', 'MEETING LINK', 'STATUS']
-                : ['EMAIL', 'ROLE', 'STATUS'];
+    table === 'intake'
+      ? ['ROUTE', 'COURSE', 'PHONE / WHATSAPP', 'TEACHER', 'PAYMENT', 'STAGE / FOLLOW-UP']
+      : table === 'students'
+        ? ['COURSE', 'TEACHER', 'PHONE', 'JOINED', 'PAYMENT', 'STATUS']
+        : table === 'demos'
+          ? ['DATE & TIME', 'PHONE / WHATSAPP', 'PREFERENCE', 'TEACHER 1 / RESPONSE', 'TEACHER 2', 'STATUS']
+          : table === 'leads'
+            ? ['COURSE', 'PHONE / WHATSAPP', 'SOURCE', 'STATUS']
+            : table === 'teachers'
+              ? ['STAFF ID', 'SUBJECTS', 'ZOOM ACCOUNT', 'STATUS']
+              : table === 'sessions'
+                ? ['DATE', 'TIME', 'TEACHER', 'STUDENT', 'TEACHER']
+                : table === 'zoom'
+                  ? ['TYPE', 'ACCOUNT EMAIL', 'MEETING LINK', 'STATUS']
+                  : ['EMAIL', 'ROLE', 'STATUS'];
 
   const renderCells = (row) => {
+    if (table === 'intake') {
+      return [
+        <Badge key="rt" status={row.route === 'Demo' ? 'Scheduled' : 'Pending'}>
+          {row.route || 'Demo'}
+        </Badge>,
+        <span key="crs" className="block max-w-[160px] truncate">
+          {row.course || '—'}
+        </span>,
+        <CopyChip key="ph" value={row.whatsapp || row.contact} />,
+        row.teacher || <span key="t" className="text-muted">Unassigned</span>,
+        <Badge key="pay" status={row.payment || 'Pending'}>
+          {row.payment || 'Pending'}
+        </Badge>,
+        <div key="ros" className="flex flex-wrap items-center gap-1.5">
+          <Badge status={row.rosterStatus === 'Enrolled' ? 'Enrolled' : 'Contacted'}>
+            {row.rosterStatus || 'Lead'}
+          </Badge>
+          {row.needsAttention && (
+            <Badge status="Pending" className="max-w-[160px] truncate" title={row.needsAttention}>
+              {row.needsAttention}
+            </Badge>
+          )}
+        </div>,
+      ];
+    }
     if (table === 'students') {
       return [
         row.course || '—',
         row.teacher || 'Unassigned',
+        <CopyChip key="ph" value={row.whatsapp || row.contact} />,
         prettyDate(row.joined),
         <div key="pay" className="flex items-center gap-2">
           <Badge status={row.payment || 'Pending'}>
@@ -177,29 +225,42 @@ export function RecordsPage({
         row.teacher && row.date && row.time && row.status === 'Scheduled'
           ? checkTeacherAvailability(data, row.teacher, row.date, row.time, row.end, row.id)
           : null;
+      const t1 = row.backup1 || row.teacher;
       return [
-        prettyDate(row.date),
-        <TimeTag key="tm" t={row.time} />,
-        <span key="tea" className="inline-flex items-center gap-1.5">
-          <span>{row.teacher || 'Unassigned'}</span>
-          {avail && !avail.available && (
-            <Badge status="Conflict" className="px-1.5 py-0 text-[10px]">
-              Conflict
-            </Badge>
-          )}
+        <div key="dt" className="space-y-0.5">
+          <div className="font-medium text-ink">{prettyDate(row.date)}</div>
+          <TimeTag t={row.time} compact />
+        </div>,
+        <CopyChip key="ph" value={row.whatsapp || row.contact} />,
+        <span key="pref" className="block max-w-[150px] truncate text-muted" title={row.teacherPreference || ''}>
+          {row.teacherPreference || '—'}
         </span>,
-        <Badge key="st" status={row.status}>
-          {row.status || 'Scheduled'}
-        </Badge>,
-        <Badge key="enr" status={row.enrollment}>
-          {row.enrollment || 'Pending'}
-        </Badge>,
+        <div key="t1" className="space-y-0.5">
+          <div className="flex items-center gap-1.5">
+            <span>{t1 || '—'}</span>
+            {avail && !avail.available && (
+              <Badge status="Conflict" className="px-1.5 py-0 text-[10px]">
+                Conflict
+              </Badge>
+            )}
+          </div>
+          {row.response1 && (
+            <span className="block text-[10px] text-muted">{row.response1}</span>
+          )}
+        </div>,
+        row.backup2 || '—',
+        <div key="st" className="flex flex-wrap items-center gap-1">
+          <Badge status={row.status}>{row.status || 'Scheduled'}</Badge>
+          {row.enrollment === 'Enrolled' && <Badge status="Enrolled">Enrolled</Badge>}
+        </div>,
       ];
     }
     if (table === 'leads') {
       return [
-        row.course || '—',
-        row.contact || '—',
+        <span key="crs" className="block max-w-[180px] truncate">
+          {row.course || '—'}
+        </span>,
+        <CopyChip key="ph" value={row.whatsapp || row.contact} />,
         row.source || '—',
         <Badge key="st" status={row.status}>
           {row.status || 'New'}
@@ -251,14 +312,16 @@ export function RecordsPage({
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="ACADEMY OPERATIONS"
+        eyebrow="ACADEMY RECORDS"
         title={cfg.title}
         sub={
-          table === 'demos'
-            ? 'Manage demo bookings, teacher backup calls, outcomes, and one-click enrollment.'
-            : table === 'students'
-              ? 'Single source of truth for enrolled learners, class days, times, teachers, and payments.'
-              : `Manage academy ${cfg.title.toLowerCase()} with live cross-module sync.`
+          table === 'intake'
+            ? 'Track prospective students from inquiry and demo through payment and enrollment.'
+            : table === 'demos'
+              ? 'Manage demo bookings, teacher confirmations, outcomes, and one-click enrollment.'
+              : table === 'students'
+                ? 'Manage enrolled students, class days, timings, teachers, and monthly fees.'
+                : `Manage ${cfg.title.toLowerCase()} across the academy.`
         }
         action={
           <>
@@ -266,11 +329,11 @@ export function RecordsPage({
               variant="soft"
               onClick={() =>
                 askPrompt(
-                  `Analyze ${cfg.title.toLowerCase()} records and highlight pending admin actions like fees due, follow-ups, or missing schedule.`
+                  `Review ${cfg.title.toLowerCase()} and highlight pending admin tasks such as fees due, follow-ups, or missing timings.`
                 )
               }
             >
-              <Sparkles size={14} /> Ask AI
+              <Sparkles size={14} /> Ask Assistant
             </Button>
             {table !== 'users' && (
               <>
@@ -288,7 +351,12 @@ export function RecordsPage({
                 setModal(table === 'users' ? { type: 'invite' } : { type: 'record', table })
               }
             >
-              <Plus size={15} /> {table === 'users' ? 'Invite user' : `Add ${cfg.singular}`}
+              <Plus size={15} />{' '}
+              {table === 'users'
+                ? 'Invite user'
+                : table === 'demos'
+                  ? 'Book Demo'
+                  : `Add ${cfg.singular}`}
             </Button>
           </>
         }
@@ -330,7 +398,7 @@ export function RecordsPage({
                   {secondaryOptions.map((opt) => (
                     <option key={opt} value={opt}>
                       {opt === 'All'
-                        ? table === 'students'
+                        ? table === 'students' || table === 'intake'
                           ? 'All payments'
                           : table === 'zoom'
                             ? 'All types'
@@ -400,8 +468,8 @@ export function RecordsPage({
               title={`No ${cfg.title.toLowerCase()} found`}
               sub={
                 rows.length
-                  ? 'Try adjusting your search query or filters.'
-                  : 'Add your first record or import your spreadsheet.'
+                  ? 'Try adjusting your search or filters.'
+                  : 'Add your first item or import a spreadsheet.'
               }
               action={
                 !rows.length ? (
@@ -467,7 +535,7 @@ export function RecordsPage({
               <div className="hidden overflow-x-auto md:block">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                    <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
                       <th className="w-10 px-4 py-3">
                         <input
                           type="checkbox"
@@ -539,7 +607,7 @@ export function RecordsPage({
                                 setSelected(row);
                               }}
                               className="grid size-7 place-items-center rounded-lg border-0 bg-transparent text-muted hover:bg-pale hover:text-ink"
-                              aria-label="Inspect record"
+                              aria-label="View details"
                             >
                               <MoreHorizontal size={16} />
                             </button>

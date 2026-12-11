@@ -30,7 +30,7 @@ export function aiDataSnapshot(data, context = {}) {
 
   return {
     todayPKT: today,
-    currentPage: context.page || 'Overview',
+    currentPage: context.page || 'Dashboard',
     selectedRecord: context.selected
       ? {
           table: context.selectedTable || '',
@@ -43,6 +43,8 @@ export function aiDataSnapshot(data, context = {}) {
         }
       : null,
     summary: {
+      intakeTotal: (data.intake || []).length,
+      intakeNeedsAttention: (data.intake || []).filter((i) => i.needsAttention).length,
       enrolledStudents: (data.students || []).filter((s) => s.status === 'Enrolled').length,
       totalStudents: (data.students || []).length,
       activeTeachers: (data.teachers || []).filter((t) => t.status === 'Active').length,
@@ -206,12 +208,12 @@ Supported action schemas:
   {"action":"mark_attendance","sessionId":"S-...","studentName":"...","date":"YYYY-MM-DD","studentMark":"Present|Absent|Excused","teacherMark":"Present|Absent|Excused","notes":""}
 - Bulk mark attendance for a date (optional teacher filter):
   {"action":"bulk_mark_attendance","date":"YYYY-MM-DD","teacher":"","studentMark":"Present","teacherMark":"Present"}
-- Add a record (automatically syncs student->slots->sessions->zoom, or adds a task/event):
-  {"action":"add_record","table":"students|demos|leads|teachers|sessions|slots|zoom|tasks|events","record":{...}}
-- Update a record (cascades renames, status pauses, slots, zoom, tasks, events):
-  {"action":"update_record","table":"students|demos|leads|teachers|sessions|slots|zoom|tasks|events","id":"...","patch":{...}}
+- Add a record (automatically syncs student->slots->sessions->zoom, or adds a task/event/intake):
+  {"action":"add_record","table":"intake|students|demos|leads|teachers|sessions|slots|zoom|tasks|events","record":{...}}
+- Update a record (cascades renames, status pauses, slots, zoom, tasks, events, intake):
+  {"action":"update_record","table":"intake|students|demos|leads|teachers|sessions|slots|zoom|tasks|events","id":"...","patch":{...}}
 - Delete a record (cascades cleanup safely):
-  {"action":"delete_record","table":"students|demos|leads|teachers|sessions|slots|zoom|tasks|events","id":"...","reason":"..."}
+  {"action":"delete_record","table":"intake|students|demos|leads|teachers|sessions|slots|zoom|tasks|events","id":"...","reason":"..."}
 - Complete a task:
   {"action":"complete_task","id":"T-..."}
 - Enroll a student directly from a demo:
@@ -599,7 +601,7 @@ export function executeAiAction(action, data) {
     return {
       ok: true,
       data: res.data,
-      summary: `Added new ${TABLES[table].singular} (${res.record.name || res.record.title || res.record.studentName || res.record.id}) and synced linked records.`,
+      summary: `Added new ${TABLES[table].singular} (${res.record.name || res.record.title || res.record.studentName || res.record.id}).`,
     };
   }
 
@@ -629,7 +631,7 @@ export function executeAiAction(action, data) {
     return {
       ok: true,
       data: res.data,
-      summary: `Updated ${TABLES[action.table].singular} ${action.id} and synced linked data.`,
+      summary: `Updated ${TABLES[action.table].singular} ${action.id}.`,
     };
   }
 
@@ -691,7 +693,7 @@ export function localFallbackAssistant(text, data) {
   if (q.includes('task') || q.includes('todo') || q.includes('action')) {
     const open = (data.tasks || []).filter((t) => t.status !== 'Done');
     const alerts = getAutoOperationalTasks(data, today);
-    return `### Open Tasks (${open.length}) & Live Ops Alerts (${alerts.length})\n\n${open
+    return `### Open Tasks (${open.length}) & Pending Reminders (${alerts.length})\n\n${open
       .slice(0, 8)
       .map((t) => `- **[${t.priority}]** ${t.title} (${t.category}${t.dueDate ? ` · Due ${t.dueDate}` : ''})`)
       .join('\n')}`;

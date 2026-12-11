@@ -46,6 +46,10 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 - Model routing: `meta/muse-ember-1.1` (Muse) is the default and is tried first; free ZenMux models auto-switch in order when one fails; `Auto` remains the default selection.
 - The chat panel opens in `compact` layout by default (a user-chosen size persists); responsiveness must hold from 320px phones to full screen.
 
+### 3.2 Events & Calendar
+
+- Today's Events must always include regular classes, demos, and academy events by default (`classes` enabled by default), matching real daily academy activity even when no manual academy events exist.
+
 ---
 
 ## 4. Roles, Permissions & Security
@@ -79,7 +83,7 @@ _(No custom schema, naming, validation, or data-flow rules added yet. Add entrie
 
 ### 6.2 Layout, UX & Interaction Rules
 
-_(No custom layout or interaction rules added yet. Add user-defined UI/UX requirements here.)_
+- Use plain, non-technical academy-administration English everywhere in UI copy (e.g. `Dashboard`, `Enrollment Intake`, `Staff Access`, `Weekly Classes`, `Board View`, `Reminders`, `Save Backup`). Never expose developer, database, or technical jargon (`JSON`, `dataset`, `database audit`, `sync fixes`, `Kanban`, `layers`, `modules`, `tables`, `templates`, `slots`) to academy admins.
 
 ---
 
@@ -97,3 +101,4 @@ _(No custom layout or interaction rules added yet. Add user-defined UI/UX requir
 - **2026-12-11**: Initialized master rules & system requirements structure in `AGENTS.md`, preserved existing Tailwind CSS v4 styling rules, and added cross-AI bridge pointer files (`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/project-rules.mdc`).
 - **2026-12-11**: Added support for OpenCode (`opencode.json`), Trae (`.trae/rules/project_rules.md`), and Devin (`AGENTS.md` 15 KB size cap), switched all AI rule files to full auto-synced copies via `scripts/sync-rules.mjs` (`npm run sync:rules`), and made automatic syncing mandatory on every rule change.
 - **2026-12-11**: Added SYB Agent panel requirements in Section 3.1 (admin-task suggestions instead of DB audits, Muse-first free-model auto routing, compact-by-default responsive panel) and synced all AI rule files.
+- **2026-12-11**: Added Events & Calendar rule in Section 3.2 (Today's Events includes regular classes, demos, and academy events by default) and Plain Admin Language rule in Section 6.2, and synced all AI rule files.

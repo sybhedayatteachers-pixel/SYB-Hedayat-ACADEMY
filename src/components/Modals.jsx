@@ -64,18 +64,18 @@ export function QuickAddModal({ setModal, onClose }) {
     <ModalShell
       eyebrow="QUICK ACTION"
       title="What would you like to add?"
-      sub="Every new record syncs across schedules, students, teachers, and attendance."
+      sub="Everything you add updates the student timetable, teacher schedule, and attendance."
       maxWidth="max-w-[460px]"
       onClose={onClose}
     >
       <div className="divide-y divide-line">
         {[
-          ['tasks', 'Add a task', 'Track an action item, payment follow-up, or timetable fix', CheckSquare],
-          ['events', 'Schedule an event', 'Add a meeting, fee milestone, or academy calendar event', CalendarRange],
-          ['leads', 'Add a lead', 'Capture a potential student inquiry', Users],
-          ['demos', 'Book a demo', 'Schedule a trial and assign teachers', Video],
-          ['students', 'Enroll a student', 'Add a learner & auto-create weekly slots', GraduationCap],
-          ['sessions', 'Add class booking', 'Put a dated session on the register', CalendarDays],
+          ['tasks', 'Add a task', 'Track a follow-up, fee reminder, or schedule change', CheckSquare],
+          ['events', 'Schedule an event', 'Add a meeting, fee reminder, or academy event', CalendarRange],
+          ['leads', 'Add a lead', 'Save a new prospective student inquiry', Users],
+          ['demos', 'Book a demo', 'Schedule a trial class and assign teachers', Video],
+          ['students', 'Enroll a student', 'Add an enrolled student and set their weekly classes', GraduationCap],
+          ['sessions', 'Add a class', 'Add a dated class to today\'s attendance', CalendarDays],
         ].map(([t, title, sub, Icon]) => (
           <button
             key={t}
@@ -138,9 +138,9 @@ export function RecordFormModal({ modal, data, onSave, onClose }) {
 
   return (
     <ModalShell
-      eyebrow={values._existing ? 'UPDATE RECORD' : 'NEW RECORD'}
+      eyebrow={values._existing ? 'EDIT DETAILS' : 'ADD NEW'}
       title={`${values._existing ? 'Edit' : 'Add'} ${cfg.singular}`}
-      sub="Changes save and automatically sync related schedules, teachers, and Zoom accounts."
+      sub="Changes save automatically across schedules, teachers, and Zoom accounts."
       onClose={onClose}
       footer={
         <>
@@ -300,7 +300,7 @@ export function RecordFormModal({ modal, data, onSave, onClose }) {
           <div className="flex items-start gap-2 rounded-xl border border-line bg-pale px-3 py-2.5 text-[11px] text-muted sm:col-span-2">
             <CircleHelp size={15} className="mt-0.5 shrink-0 text-brand-2" />
             <span>
-              Selecting class days and a class time automatically creates and syncs weekly timetable slots and upcoming pending sessions.
+              Selecting class days and a class time automatically sets up the student&apos;s weekly timetable and upcoming classes.
             </span>
           </div>
         )}
@@ -373,8 +373,8 @@ export function ImportModal({ modal, data, onImportDone, onClose }) {
   return (
     <ModalShell
       eyebrow="IMPORT SPREADSHEET"
-      title="Bring your records into the desk"
-      sub={`${modal.file} · ${sheets.length} worksheet${sheets.length === 1 ? '' : 's'} detected`}
+      title="Import from a spreadsheet"
+      sub={`${modal.file} · ${sheets.length} sheet${sheets.length === 1 ? '' : 's'} found`}
       maxWidth="max-w-[520px]"
       onClose={onClose}
       footer={
@@ -383,20 +383,20 @@ export function ImportModal({ modal, data, onImportDone, onClose }) {
             Cancel
           </Button>
           <Button variant="primary" disabled={!sheet} onClick={handleImport}>
-            <FileUp size={15} /> Import records
+            <FileUp size={15} /> Import Data
           </Button>
         </>
       }
     >
       <div className="space-y-4">
         <label className="block text-xs font-semibold text-ink">
-          Worksheet
+          Sheet
           <select
             value={sheet}
             onChange={(e) => setSheet(e.target.value)}
             className="mt-1.5 h-10 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink outline-0"
           >
-            <option value="">Choose a worksheet…</option>
+            <option value="">Choose a sheet…</option>
             {sheets.map((s) => (
               <option key={s} value={s}>
                 {s}
@@ -406,7 +406,7 @@ export function ImportModal({ modal, data, onImportDone, onClose }) {
         </label>
 
         <label className="block text-xs font-semibold text-ink">
-          Import into table
+          Import into section
           <select
             value={table}
             onChange={(e) => setTable(e.target.value)}
@@ -424,14 +424,14 @@ export function ImportModal({ modal, data, onImportDone, onClose }) {
           {sheet ? (
             <>
               <b className="block font-semibold text-ink">
-                {(modal.parsed[sheet] || []).length} rows detected
+                {(modal.parsed[sheet] || []).length} rows found
               </b>
               <p className="mt-1 text-[11px] text-muted">
-                Matched records are merged and synced automatically across related tables.
+                Matching entries are updated automatically across related sections.
               </p>
             </>
           ) : (
-            <span className="text-muted">Select a worksheet to preview its columns.</span>
+            <span className="text-muted">Select a sheet to preview its rows.</span>
           )}
         </div>
 

@@ -128,19 +128,21 @@ function fixTeacher(v) {
   return TEACHER_ALIASES[norm(s)] || s;
 }
 
-// ---------- 1. Teachers ----------
+// ---------- 1. Teachers (all 17 rows including staff/inactive for 1:1 Canvas match) ----------
 const teacherRows = sections['Teachers'] || [];
 const teachers = [];
+let staffSeq = 1;
 for (let i = 3; i < teacherRows.length; i++) {
   const r = teacherRows[i];
   const rawName = clean(r[0]);
   if (!rawName) continue;
-  if (/^admin\b/i.test(rawName) || /\bagent$/i.test(rawName)) continue;
-  const name = fixTeacher(rawName);
+  const isStaff = /^admin\b/i.test(rawName) || /\bagent$/i.test(rawName);
+  const name = isStaff ? rawName : fixTeacher(rawName);
   const noteParts = [clean(r[10]), clean(r[17])].filter(Boolean);
   teachers.push({
-    id: clean(r[1]) || `Tutor-${String(teachers.length + 1).padStart(3, '0')}`,
+    id: clean(r[1]) || (isStaff ? `Staff-${String(staffSeq++).padStart(3, '0')}` : `Tutor-${String(teachers.length + 1).padStart(3, '0')}`),
     name,
+    role: isStaff ? 'Staff' : 'Teacher',
     status: clean(r[2]) === 'Active' ? 'Active' : 'Inactive',
     contact: clean(r[3]),
     subjects: clean(r[4]),
@@ -213,8 +215,9 @@ for (const sl of slots) {
   if (sl.studentName) (slotsByStudentNorm[norm(sl.studentName)] ||= []).push(sl);
 }
 
-// ---------- 4. Enrollment & Students ----------
+// ---------- 4. Enrollment (37 Student Intake rows) & Students (10 Enrolled) ----------
 const enrollmentRows = sections['Enrollment'] || [];
+const intake = [];
 const students = [];
 const enrollmentByLeadId = {};
 const enrollmentByDemoId = {};
@@ -228,12 +231,24 @@ for (let i = 3; i < enrollmentRows.length; i++) {
   if (!personId || !name) continue;
   const sourceLeadId = clean(r[29]);
   const sourceDemoId = clean(r[30]);
+  const intakeExtra = intakeFormByName[norm(name)] || {};
+  const payRaw = clean(r[4]);
+  const normalizedPayment = /paid/i.test(payRaw)
+    ? 'Paid'
+    : /refus|free/i.test(payRaw)
+      ? 'Free'
+      : /pending/i.test(payRaw)
+        ? 'Pending'
+        : 'Due';
+
   const record = {
     personId,
     name,
-    rosterStatus: clean(r[8]),
-    enrollmentRequest: clean(r[3]),
-    paymentRaw: clean(r[4]),
+    route: clean(r[2]) || 'Demo',
+    rosterStatus: clean(r[8]) || 'Lead',
+    enrollmentRequest: clean(r[3]) || 'Pending',
+    paymentRaw: payRaw,
+    payment: normalizedPayment,
     joined: parseDate(r[5]),
     teacher: fixTeacher(r[6]),
     course: clean(r[7]),
@@ -250,7 +265,8 @@ for (let i = 3; i < enrollmentRows.length; i++) {
     plan: clean(r[19]),
     fee: clean(r[20]),
     paymentDate: parseDate(r[21]),
-    paymentProofLabel: clean(r[22]),
+    paymentProof: intakeExtra.proofUrl || clean(r[22]) || '',
+    paymentProofLabel: intakeExtra.proofLabel || clean(r[22]) || '',
     zoom: clean(r[23]),
     link: clean(r[24]),
     webAccount: clean(r[25]),
@@ -258,16 +274,53 @@ for (let i = 3; i < enrollmentRows.length; i++) {
     notes: clean(r[27]),
     sourceLeadId,
     sourceDemoId,
+    leadDate: parseDate(r[31]),
+    latestDemoOutcome: clean(r[32]),
   };
   enrollmentByPersonId[personId] = record;
   if (sourceLeadId) enrollmentByLeadId[sourceLeadId] = record;
   if (sourceDemoId) enrollmentByDemoId[sourceDemoId] = record;
 
+  intake.push({
+    id: personId,
+    name: record.name,
+    route: record.route,
+    enrollmentRequest: record.enrollmentRequest,
+    rosterStatus: record.rosterStatus,
+    payment: record.payment,
+    joined: record.joined,
+    teacher: record.teacher,
+    course: record.course,
+    needsAttention: record.needsAttention,
+    source: record.source,
+    parent: record.parent,
+    contact: record.contact,
+    whatsapp: record.whatsapp,
+    email: record.email,
+    country: record.country,
+    gender: record.gender,
+    age: record.age,
+    teacherPreference: record.teacherPref,
+    plan: record.plan,
+    fee: record.fee,
+    paymentDate: record.paymentDate,
+    paymentProof: record.paymentProof,
+    paymentProofLabel: record.paymentProofLabel,
+    zoom: record.zoom,
+    link: record.link,
+    webAccount: record.webAccount,
+    roll: record.roll,
+    notes: record.notes,
+    sourceLeadId: record.sourceLeadId,
+    sourceDemoId: record.sourceDemoId,
+    leadDate: record.leadDate,
+    latestDemoOutcome: record.latestDemoOutcome,
+  });
+
   if (record.rosterStatus !== 'Enrolled') continue;
 
   const stuSlots = slotsByStudentId[personId] || slotsByStudentNorm[norm(name)] || [];
   const activeOrReviewSlots = stuSlots.filter((sl) => sl.status !== 'Closed' && sl.status !== 'Paused');
-  const intakeExtra = intakeFormByName[norm(name)] || {};
 
   const days = [...new Set(activeOrReviewSlots.map((sl) => sl.weekday).filter(Boolean))]
     .sort((a, b) => DAY_ORDER.indexOf(a) - DAY_ORDER.indexOf(b))
@@ -299,8 +352,8 @@ for (let i = 3; i < enrollmentRows.length; i++) {
     fee: record.fee,
     payment,
     paymentDate: record.paymentDate,
-    paymentProof: intakeExtra.proofUrl || record.paymentProofLabel || '',
-    paymentProofLabel: intakeExtra.proofLabel || record.paymentProofLabel || '',
+    paymentProof: record.paymentProof,
+    paymentProofLabel: record.paymentProofLabel,
     days: days || (intakeExtra.days && !/unknown/i.test(intakeExtra.days) ? intakeExtra.days : '') || record.plan,
     time,
     zoom: record.zoom,
@@ -413,6 +466,15 @@ for (let i = 3; i < demoRows.length; i++) {
   const payment = /paid/i.test(payRaw) ? 'Paid' : /due|refus/i.test(payRaw) ? 'Due' : 'Pending';
 
   const notesCombined = [clean(r[23]), ...extraNotes].filter(Boolean).join(' · ');
+  const sheetViewCategory = clean(r[27]);
+  const viewCategory =
+    status === 'Cancelled'
+      ? 'Cancelled'
+      : enrollment === 'Enrolled'
+        ? 'Enrolled'
+        : ['Pending', 'Past', 'Enrolled', 'Cancelled'].includes(sheetViewCategory)
+          ? sheetViewCategory
+          : 'Past';
 
   demos.push({
     id,
@@ -440,6 +502,7 @@ for (let i = 3; i < demoRows.length; i++) {
     source: clean(r[22]) || 'Whatsapp',
     notes: notesCombined,
     handoffStatus: clean(r[24]),
+    viewCategory,
   });
 }
 
@@ -987,7 +1050,8 @@ const events = [
 ];
 
 const seed = {
-  version: 4,
+  version: 5,
+  intake,
   students,
   demos,
   leads,
@@ -1008,7 +1072,7 @@ const seed = {
   ],
 };
 
-const header = `// Auto-generated from SYB Hedayat Academy Management System Google Sheet (v4).
+const header = `// Auto-generated from SYB Hedayat Academy Management System Google Sheet (v5).
 // Re-run scripts/build-seed-from-gsheet.cjs to update. Timings are 24-hour HH:MM PKT (GMT+5).
 `;
 fs.writeFileSync('src/seedData.js', header + 'export const seed = ' + JSON.stringify(seed, null, 1) + ';\n');
@@ -1017,6 +1081,7 @@ console.log(
   JSON.stringify(
     {
       version: seed.version,
+      intake: intake.length,
       students: students.length,
       demos: demos.length,
       leads: leads.length,

@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { Check, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Copy, X } from 'lucide-react';
 import { gmtClock, pktClock, statusBadgeClass } from '../lib/constants.js';
 
 export function Button({
@@ -202,6 +202,36 @@ export function ModalShell({ eyebrow, title, sub, onClose, maxWidth = 'max-w-[58
         )}
       </div>
     </div>
+  );
+}
+
+export function CopyChip({ value, label, className = '' }) {
+  const [copied, setCopied] = useState(false);
+  const text = String(value || '').trim();
+  if (!text) return <span className="text-muted">—</span>;
+  const copy = (e) => {
+    e.stopPropagation();
+    navigator.clipboard?.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1400);
+  };
+  return (
+    <span className={`inline-flex max-w-full items-center gap-1.5 ${className}`}>
+      <span className="truncate tabular-nums">{label || text}</span>
+      <button
+        type="button"
+        onClick={copy}
+        title={`Copy ${text}`}
+        aria-label={`Copy ${text}`}
+        className={`grid size-5 shrink-0 place-items-center rounded border transition ${
+          copied
+            ? 'border-brand/30 bg-mint text-brand'
+            : 'border-transparent text-muted hover:border-line hover:bg-pale hover:text-brand'
+        }`}
+      >
+        {copied ? <Check size={11} /> : <Copy size={11} />}
+      </button>
+    </span>
   );
 }
 

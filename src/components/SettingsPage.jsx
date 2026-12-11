@@ -1,13 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
-  Check,
-  Database,
   Download,
   FileUp,
   LoaderCircle,
-  LogIn,
-  LogOut,
   RefreshCw,
   Shield,
   Sparkles,
@@ -15,31 +11,20 @@ import {
   Users,
 } from 'lucide-react';
 import { CONFIG, todayISO } from '../lib/constants.js';
-import { auditAndRepairDatabase } from '../lib/syncEngine.js';
-import { Badge, Button, Card, CardHeader, PageHeader } from './ui.jsx';
+import { Badge, Button, Card, PageHeader } from './ui.jsx';
 
 export function SettingsPage({
   data,
-  store,
-  authState,
-  syncStatus,
   fileRef,
   go,
-  onRunSyncFix,
   onReloadSeed,
-  onForceCloudSync,
   onRestoreBackup,
-  onSignOut,
-  onEnterLogin,
 }) {
-  const supabaseReady = Boolean(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
   const [aiHealth, setAiHealth] = useState({ loading: true, configured: false, models: [], error: '' });
   const [testingAi, setTestingAi] = useState(false);
   const [aiTestMsg, setAiTestMsg] = useState('');
   const [confirmSeedReset, setConfirmSeedReset] = useState(false);
   const backupInputRef = useRef(null);
-
-  const audit = useMemo(() => auditAndRepairDatabase(data), [data]);
 
   const checkAiStatus = async () => {
     setAiHealth((prev) => ({ ...prev, loading: true, error: '' }));
@@ -123,13 +108,13 @@ export function SettingsPage({
   return (
     <div className="space-y-5">
       <PageHeader
-        eyebrow="PREFERENCES & SYSTEM"
+        eyebrow="ACADEMY SETTINGS"
         title="Settings"
-        sub="Manage Academy AI status, cloud sync, database integrity, team access, and backups."
+        sub="Manage SYB Assistant, staff access, and academy data backups."
       />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* Academy AI Card */}
+        {/* SYB Assistant Card */}
         <Card className="p-5">
           <div className="flex items-start gap-3">
             <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-mint text-brand">
@@ -138,7 +123,7 @@ export function SettingsPage({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-bold text-ink">
-                  Academy AI
+                  SYB Assistant
                 </h2>
                 <Badge status={aiHealth.configured ? 'Active' : 'Pending'}>
                   {aiHealth.loading
@@ -149,7 +134,7 @@ export function SettingsPage({
                 </Badge>
               </div>
               <p className="mt-1 text-xs text-muted">
-                Monitor Academy AI service availability and test live assistant connectivity.
+                Check whether SYB Assistant is online and test its response.
               </p>
             </div>
           </div>
@@ -158,10 +143,10 @@ export function SettingsPage({
             <Shield size={15} className="mt-0.5 shrink-0 text-brand-2" />
             <span>
               {aiHealth.loading
-                ? 'Checking AI service status…'
+                ? 'Checking assistant status…'
                 : aiHealth.configured
-                  ? 'AI assistant is connected and ready for academy queries.'
-                  : 'AI assistant is currently unavailable. Please contact your administrator.'}
+                  ? 'SYB Assistant is connected and ready to help.'
+                  : 'SYB Assistant is currently unavailable. Please contact your administrator.'}
             </span>
           </div>
 
@@ -174,7 +159,7 @@ export function SettingsPage({
           <div className="mt-4 flex flex-wrap gap-2">
             <Button variant="primary" size="sm" disabled={testingAi} onClick={testLiveAi}>
               {testingAi ? <LoaderCircle size={14} className="animate-spin" /> : <Sparkles size={14} />}
-              Test AI connection
+              Test Assistant
             </Button>
             <Button variant="secondary" size="sm" onClick={checkAiStatus}>
               <RefreshCw size={14} /> Refresh status
@@ -182,104 +167,7 @@ export function SettingsPage({
           </div>
         </Card>
 
-        {/* Data & Cloud Sync Card */}
-        <Card className="p-5">
-          <div className="flex items-start gap-3">
-            <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-mint text-brand">
-              <Database size={19} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-sm font-bold text-ink">Data & Cloud Sync</h2>
-                <Badge status={store.mode === 'cloud' ? 'Active' : 'Pending'}>
-                  {syncStatus}
-                </Badge>
-              </div>
-              <p className="mt-1 text-xs text-muted">
-                {store.mode === 'cloud'
-                  ? `Signed in as ${authState.user?.email || 'team member'}. Changes sync across devices in real time.`
-                  : supabaseReady
-                    ? 'Cloud sync is ready. Sign in to sync records across your team.'
-                    : 'Running in local browser mode. Cloud sync is currently unavailable.'}
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-line bg-pale p-3 text-xs leading-relaxed text-muted">
-            <Shield size={15} className="mt-0.5 shrink-0 text-brand-2" />
-            <span>
-              Data is synced securely in the cloud with role-based access control.
-            </span>
-          </div>
-
-          <div className="mt-4 flex flex-wrap gap-2">
-            {store.mode === 'cloud' ? (
-              <>
-                <Button variant="secondary" size="sm" onClick={onForceCloudSync}>
-                  <RefreshCw size={14} /> Sync now
-                </Button>
-                <Button variant="danger" size="sm" onClick={onSignOut}>
-                  <LogOut size={14} /> Sign out
-                </Button>
-              </>
-            ) : (
-              supabaseReady && (
-                <Button variant="primary" size="sm" onClick={onEnterLogin}>
-                  <LogIn size={14} /> Sign in to cloud
-                </Button>
-              )
-            )}
-          </div>
-        </Card>
-
-        {/* Database Relational Sync Audit */}
-        <Card className="p-5">
-          <div className="flex items-start gap-3">
-            <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#f8f1e5] text-gold">
-              <RefreshCw size={19} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-sm font-bold text-ink">
-                  Database Sync & Integrity Audit
-                </h2>
-                <Badge status={audit.totalIssues === 0 ? 'Active' : 'Pending'}>
-                  {audit.totalIssues === 0 ? 'All synced' : `${audit.totalIssues} items`}
-                </Badge>
-              </div>
-              <p className="mt-1 text-xs text-muted">
-                Verifies student-to-slot IDs, session attendance statuses, paused student slots, and Zoom assignments.
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-4 max-h-40 space-y-1.5 overflow-y-auto rounded-xl border border-line bg-pale p-3">
-            {audit.issues.length === 0 ? (
-              <div className="flex items-center gap-2 text-xs font-medium text-brand">
-                <Check size={14} /> All students, teachers, slots, attendance, and Zoom accounts are in sync.
-              </div>
-            ) : (
-              audit.issues.slice(0, 8).map((iss, idx) => (
-                <div key={idx} className="text-[11px] text-ink/90">
-                  <b className="text-brand">{iss.category}:</b> {iss.message}
-                </div>
-              ))
-            )}
-          </div>
-
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={audit.autoFixableCount === 0}
-              onClick={onRunSyncFix}
-            >
-              <Check size={14} /> Auto-fix {audit.autoFixableCount} link/status issue(s)
-            </Button>
-          </div>
-        </Card>
-
-        {/* Team Access & Backups */}
+        {/* Staff Access & Data Backups */}
         <Card className="p-5">
           <div className="flex items-start gap-3">
             <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#edf2f2] text-brand-2">
@@ -287,10 +175,10 @@ export function SettingsPage({
             </div>
             <div className="min-w-0 flex-1">
               <h2 className="font-display text-sm font-bold text-ink">
-                Team Access & Backups
+                Staff Access &amp; Data Backups
               </h2>
               <p className="mt-1 text-xs text-muted">
-                Manage staff invitations, download a full JSON snapshot, or import spreadsheets.
+                Manage staff invitations, save a backup file, or import spreadsheets.
               </p>
             </div>
           </div>
@@ -302,11 +190,11 @@ export function SettingsPage({
                 <b className="block font-semibold text-ink">
                   {(data.users || []).length} team member{(data.users || []).length === 1 ? '' : 's'}
                 </b>
-                <span className="text-[11px] text-muted">Public sign-up stays disabled</span>
+                <span className="text-[11px] text-muted">Only invited staff can sign in</span>
               </div>
             </div>
-            <Button size="sm" variant="secondary" onClick={() => go('User management')}>
-              Manage users
+            <Button size="sm" variant="secondary" onClick={() => go('Staff Access')}>
+              Manage Staff
             </Button>
           </div>
 
@@ -333,10 +221,10 @@ export function SettingsPage({
                 URL.revokeObjectURL(a.href);
               }}
             >
-              <Download size={14} /> Download backup
+              <Download size={14} /> Save Backup
             </Button>
             <Button size="sm" variant="secondary" onClick={() => backupInputRef.current?.click()}>
-              <Upload size={14} /> Restore JSON
+              <Upload size={14} /> Restore Backup
             </Button>
             <Button size="sm" variant="secondary" onClick={() => fileRef.current?.click()}>
               <FileUp size={14} /> Import spreadsheet
@@ -346,11 +234,11 @@ export function SettingsPage({
           <div className="mt-4 rounded-xl border border-line bg-pale/60 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-[11px] text-muted">
-                Dataset <b className="text-ink">v{data.version || 4}</b> · {(data.students || []).length} students · {(data.demos || []).length} demos · {(data.tasks || []).length} tasks · {(data.events || []).length} events
+                Academy Data · {(data.students || []).length} students · {(data.demos || []).length} demos · {(data.tasks || []).length} tasks · {(data.events || []).length} events
               </div>
               {onReloadSeed && !confirmSeedReset && (
                 <Button size="sm" variant="ghost" onClick={() => setConfirmSeedReset(true)}>
-                  <RefreshCw size={13} /> Reload sheet snapshot
+                  <RefreshCw size={13} /> Reset to Default Data
                 </Button>
               )}
               {onReloadSeed && confirmSeedReset && (
@@ -366,7 +254,7 @@ export function SettingsPage({
                       onReloadSeed();
                     }}
                   >
-                    Confirm reload
+                    Confirm reset
                   </Button>
                 </div>
               )}

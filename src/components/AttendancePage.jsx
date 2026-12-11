@@ -22,6 +22,7 @@ import { Badge, Button, Card, EmptyState, PageHeader, TimeTag } from './ui.jsx';
 
 export function AttendancePage({
   data,
+  initialDate,
   onMark,
   onToggleReviewed,
   onMarkAllPresent,
@@ -30,10 +31,14 @@ export function AttendancePage({
   askPrompt,
 }) {
   const today = todayISO();
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(initialDate || today);
   const [view, setView] = useState('Day');
   const [search, setSearch] = useState('');
   const [teacherFilter, setTeacherFilter] = useState('All');
+
+  React.useEffect(() => {
+    if (initialDate) setDate(initialDate);
+  }, [initialDate]);
 
   const teacherOptions = useMemo(() => {
     const set = new Set((data.teachers || []).map((t) => t.name).filter(Boolean));
@@ -154,16 +159,16 @@ export function AttendancePage({
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="OPERATIONS"
+        eyebrow="DAILY WORK"
         title="Attendance"
-        sub="Mark student and teacher attendance, clear overdue classes, and track per-student attendance rates."
+        sub="Mark student and teacher attendance, clear unmarked past classes, and track attendance rates."
         action={
           <>
             <Button
               variant="soft"
-              onClick={() => askPrompt("Summarize today's attendance and overdue sessions")}
+              onClick={() => askPrompt("Summarize today's attendance and unmarked classes")}
             >
-              <Sparkles size={14} /> AI Summary
+              <Sparkles size={14} /> Attendance Summary
             </Button>
             <Button
               variant="primary"
@@ -171,7 +176,7 @@ export function AttendancePage({
                 setModal({ type: 'record', table: 'sessions', record: { date, type: 'Class', status: 'Pending' } })
               }
             >
-              <Plus size={15} /> Add session
+              <Plus size={15} /> Add Class
             </Button>
           </>
         }
@@ -262,7 +267,7 @@ export function AttendancePage({
 
             {view === 'Day' && templatesCount > 0 && (
               <Button size="sm" variant="secondary" onClick={() => onCreateDay(date)}>
-                <Plus size={14} /> Create sessions ({templatesCount})
+                <Plus size={14} /> Load Scheduled Classes ({templatesCount})
               </Button>
             )}
             {view === 'Day' && dayRows.length > 0 && (
@@ -319,7 +324,7 @@ export function AttendancePage({
           <>
             <div className="grid grid-cols-2 gap-2.5 border-b border-line p-4 sm:grid-cols-5">
               {[
-                ['Sessions', stats.total, 'text-ink'],
+                ['Total Classes', stats.total, 'text-ink'],
                 ['Present', stats.present, 'text-brand'],
                 ['Absent', stats.absent, 'text-danger'],
                 ['Excused', stats.excused, 'text-gold'],
@@ -337,12 +342,12 @@ export function AttendancePage({
             {dayRows.length === 0 ? (
               <EmptyState
                 icon={ListChecks}
-                title={`No sessions on ${prettyDate(date)}`}
-                sub="Add a session manually or adjust your search/teacher filter."
+                title={`No classes on ${prettyDate(date)}`}
+                sub="Add a class manually or adjust your search or teacher filter."
                 action={
                   templatesCount > 0 ? (
                     <Button variant="secondary" onClick={() => onCreateDay(date)}>
-                      <Plus size={14} /> Create sessions
+                      <Plus size={14} /> Load Scheduled Classes
                     </Button>
                   ) : null
                 }
@@ -360,8 +365,8 @@ export function AttendancePage({
                             {r.teacher || 'Unassigned'} · <TimeTag t={r.time} compact />
                           </div>
                         </div>
-                        <Badge status={r.template ? 'Not created' : stateOf(r)}>
-                          {r.template ? 'Not created' : stateOf(r)}
+                        <Badge status={r.template ? 'Scheduled' : stateOf(r)}>
+                          {r.template ? 'Scheduled' : stateOf(r)}
                         </Badge>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -382,13 +387,13 @@ export function AttendancePage({
                 <div className="hidden overflow-x-auto md:block">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
-                      <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                      <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
                         <th className="px-4 py-3">Time</th>
                         <th className="px-4 py-3">Student</th>
                         <th className="px-4 py-3">Teacher</th>
-                        <th className="px-4 py-3">Student mark</th>
-                        <th className="px-4 py-3">Teacher mark</th>
-                        <th className="px-4 py-3">Reviewed</th>
+                        <th className="px-4 py-3">Student</th>
+                        <th className="px-4 py-3">Teacher</th>
+                        <th className="px-4 py-3">Confirmed</th>
                         <th className="px-4 py-3">Status</th>
                       </tr>
                     </thead>
@@ -417,14 +422,14 @@ export function AttendancePage({
                                     : 'border-line bg-white text-muted hover:text-ink'
                                 }`}
                               >
-                                <Check size={12} /> {r.reviewed ? 'OK' : 'Verify'}
+                                <Check size={12} /> {r.reviewed ? 'Confirmed' : 'Confirm'}
                               </button>
                             )}
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap items-center gap-1">
-                              <Badge status={r.template ? 'Not created' : stateOf(r)}>
-                                {r.template ? 'Not created' : stateOf(r)}
+                              <Badge status={r.template ? 'Scheduled' : stateOf(r)}>
+                                {r.template ? 'Scheduled' : stateOf(r)}
                               </Badge>
                               {r.bookingCheck && r.bookingCheck !== 'Booked' && (
                                 <Badge status={r.bookingCheck}>{r.bookingCheck}</Badge>
@@ -487,7 +492,7 @@ export function AttendancePage({
                     <span className="text-gold">{t.pending} Pending</span>
                   </div>
                   <small className="text-[11px] text-muted">
-                    {r.length} session{r.length === 1 ? '' : 's'}
+                    {r.length} class{r.length === 1 ? '' : 'es'}
                   </small>
                 </button>
               );
@@ -501,8 +506,8 @@ export function AttendancePage({
             {overdue.length === 0 ? (
               <EmptyState
                 icon={CheckCheck}
-                title="No overdue attendance"
-                sub="Every past session has been marked. Great job!"
+                title="No unmarked past classes"
+                sub="Every past class has been marked. Great job!"
               />
             ) : (
               <>
@@ -535,12 +540,12 @@ export function AttendancePage({
                 <div className="hidden overflow-x-auto md:block">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
-                      <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                      <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
                         <th className="px-4 py-3">Date</th>
                         <th className="px-4 py-3">Student</th>
                         <th className="px-4 py-3">Teacher</th>
-                        <th className="px-4 py-3">Student mark</th>
-                        <th className="px-4 py-3">Teacher mark</th>
+                        <th className="px-4 py-3">Student</th>
+                        <th className="px-4 py-3">Teacher</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line">
@@ -572,7 +577,7 @@ export function AttendancePage({
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
                   <th className="px-4 py-3">Student</th>
                   <th className="px-4 py-3">Teacher</th>
                   <th className="px-4 py-3">Status</th>
@@ -609,11 +614,11 @@ export function AttendancePage({
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
                   <th className="px-4 py-3">Teacher</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Students</th>
-                  <th className="px-4 py-3">Weekly slots</th>
+                  <th className="px-4 py-3">Weekly classes</th>
                   <th className="px-4 py-3">Classes held</th>
                   <th className="px-4 py-3">Pending</th>
                   <th className="px-4 py-3">Today</th>
@@ -645,7 +650,7 @@ export function AttendancePage({
       <div className="flex items-center gap-2 px-1 text-xs text-muted">
         <CircleHelp size={15} className="shrink-0" />
         <span>
-          Sessions auto-sync with the weekly timetable and student statuses. Marking a template creates a dated session automatically.
+          Attendance updates automatically from the weekly timetable. Marking any scheduled class saves it right away.
         </span>
       </div>
     </div>

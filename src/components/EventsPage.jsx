@@ -24,18 +24,19 @@ import {
   EVENT_STATUSES,
   TABLES,
   pad2,
+  pktClock,
   prettyDate,
   shiftDate,
   todayISO,
 } from '../lib/constants.js';
-import { checkTeacherAvailability, getCalendarEvents } from '../lib/syncEngine.js';
-import { Badge, Button, Card, EmptyState, PageHeader, StatCard, TimeTag } from './ui.jsx';
+import { checkTeacherAvailability, getCalendarEvents, getDayActivity } from '../lib/syncEngine.js';
+import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, StatCard, TimeTag } from './ui.jsx';
 
 const LAYER_META = [
-  { key: 'events', label: 'Academy Events', dot: 'bg-brand', pill: 'border-brand/30 bg-mint text-brand' },
-  { key: 'demos', label: 'Demos', dot: 'bg-gold', pill: 'border-gold/30 bg-[#f7f1e5] text-gold' },
-  { key: 'classes', label: 'Classes', dot: 'bg-brand-2', pill: 'border-brand-2/30 bg-[#edf2f2] text-brand-2' },
-  { key: 'tasks', label: 'Task Deadlines', dot: 'bg-danger', pill: 'border-danger/30 bg-danger/10 text-danger' },
+  { key: 'events', label: 'Events & Meetings', dot: 'bg-brand', pill: 'border-brand/30 bg-mint text-brand' },
+  { key: 'demos', label: 'Demo Classes', dot: 'bg-gold', pill: 'border-gold/30 bg-[#f7f1e5] text-gold' },
+  { key: 'classes', label: 'Regular Classes', dot: 'bg-brand-2', pill: 'border-brand-2/30 bg-[#edf2f2] text-brand-2' },
+  { key: 'tasks', label: 'Task Due Dates', dot: 'bg-danger', pill: 'border-danger/30 bg-danger/10 text-danger' },
 ];
 
 function itemColorClasses(layer) {
@@ -97,7 +98,7 @@ export function EventsPage({
   const [layers, setLayers] = useState({
     events: true,
     demos: true,
-    classes: false,
+    classes: true,
     tasks: true,
   });
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -180,18 +181,27 @@ export function EventsPage({
 
   const dayItems = useMemo(() => itemsByDate.get(selectedDay) || [], [itemsByDate, selectedDay]);
 
+  const todayActivity = useMemo(() => getDayActivity(today, data), [data, today]);
+
+  const next7Count = useMemo(
+    () =>
+      getCalendarEvents(data, {
+        startDate: today,
+        endDate: shiftDate(today, 7),
+        layers: { events: true, demos: true, classes: true, tasks: false },
+      }).length,
+    [data, today]
+  );
+
   const kpis = useMemo(() => {
     const allEvs = (data.events || []).filter((e) => e.status !== 'Cancelled');
-    const next7 = shiftDate(today, 7);
-    const evToday = allEvs.filter((e) => e.date === today).length;
-    const evWeek = allEvs.filter((e) => e.date >= today && e.date <= next7).length;
     const demosUpcoming = (data.demos || []).filter(
       (d) => d.date >= today && d.status !== 'Cancelled'
     ).length;
     const meetings = allEvs.filter((e) =>
       ['Teacher Meeting', 'Parent Meeting', 'Fee Milestone', 'Orientation'].includes(e.category)
     ).length;
-    return { evToday, evWeek, demosUpcoming, meetings };
+    return { demosUpcoming, meetings };
   }, [data.events, data.demos, today]);
 
   const liveInspect = useMemo(() => {
@@ -253,7 +263,7 @@ export function EventsPage({
       const row = (data.tasks || []).find((r) => r.id === it.sourceId);
       go('Tasks', row ? { selected: row } : {});
     } else if (it.sourceTable === 'sessions') {
-      go('Attendance');
+      go('Attendance', { date: it.date || today });
     }
   };
 
@@ -270,7 +280,7 @@ export function EventsPage({
     <div className="flex h-full flex-col bg-white">
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[11px] font-bold uppercase tracking-widest text-muted">
-          {liveInspect.layer === 'events' ? `Event · ${liveInspect.sourceId}` : `${liveInspect.category} Details`}
+          {liveInspect.layer === 'events' ? 'Event Details' : `${liveInspect.category} Details`}
         </span>
         <button
           type="button"
@@ -479,7 +489,7 @@ export function EventsPage({
           </>
         ) : (
           <Button variant="primary" className="w-full" onClick={() => openLinkedSource(liveInspect)}>
-            Open in {TABLES[liveInspect.sourceTable]?.title || 'module'} <ExternalLink size={14} />
+            View in {TABLES[liveInspect.sourceTable]?.title || 'section'} <ExternalLink size={14} />
           </Button>
         )}
       </div>
@@ -489,18 +499,33 @@ export function EventsPage({
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="WORKSPACE · CALENDAR"
-        title="Events & Academy Calendar"
-        sub="Unified PKT / GMT calendar syncing academy events, parent & teacher meetings, fee milestones, demos, classes, and task deadlines."
+        eyebrow="DAILY WORK · TASKS & EVENTS"
+        title="Events & Calendar"
+        sub="View today's classes, demos, meetings, and upcoming academy events in one calendar."
         action={
           <>
+            <div className="inline-flex rounded-lg border border-line bg-pale p-0.5">
+              <button
+                type="button"
+                onClick={() => go('Tasks')}
+                className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold text-muted hover:text-ink"
+              >
+                <CheckSquare size={13} /> Tasks ({(data.tasks || []).filter((t) => t.status !== 'Done').length})
+              </button>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-brand shadow-xs"
+              >
+                <CalendarRange size={13} /> Events ({todayActivity.total})
+              </button>
+            </div>
             <Button
               variant="soft"
               onClick={() =>
                 askPrompt('Summarize upcoming academy events, demos, and teacher meetings for the next 7 days.')
               }
             >
-              <Sparkles size={14} /> AI Calendar Brief
+              <Sparkles size={14} /> Assistant Summary
             </Button>
             <Button
               variant="primary"
@@ -521,9 +546,9 @@ export function EventsPage({
       {/* KPI Row */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
-          label="Events today"
-          value={kpis.evToday}
-          delta={prettyDate(today)}
+          label="Today's events"
+          value={todayActivity.total}
+          delta={`${todayActivity.classes.length} classes · ${todayActivity.demos.length} demos${todayActivity.events.length ? ` · ${todayActivity.events.length} events` : ''}`}
           icon={CalendarRange}
           tint="mint"
           onClick={() => {
@@ -532,9 +557,9 @@ export function EventsPage({
           }}
         />
         <StatCard
-          label="Events next 7 days"
-          value={kpis.evWeek}
-          delta="Meetings & milestones"
+          label="Next 7 days"
+          value={next7Count}
+          delta="Classes, demos & events"
           icon={CalendarDays}
           tint="blue"
           onClick={() => setView('Agenda')}
@@ -542,20 +567,118 @@ export function EventsPage({
         <StatCard
           label="Upcoming demos"
           value={kpis.demosUpcoming}
-          delta="Synced on calendar"
+          delta="Scheduled trial classes"
           icon={Video}
           tint="gold"
           onClick={() => go('Demos')}
         />
         <StatCard
-          label="Meetings & milestones"
+          label="Academy events"
           value={kpis.meetings}
-          delta="Total planned"
+          delta="Meetings & milestones"
           icon={Users}
           tint="mint"
           onClick={() => setView('Agenda')}
         />
       </div>
+
+      {/* Today's Events Card */}
+      <Card className="overflow-hidden">
+        <CardHeader
+          className="bg-mint/45"
+          title={
+            <span className="inline-flex items-center gap-2 text-brand">
+              <CalendarRange size={16} />
+              <span>
+                Today&apos;s Events — {prettyDate(today)} ({todayActivity.total})
+              </span>
+            </span>
+          }
+          action={
+            <span className="text-xs font-medium text-brand-2">
+              Today&apos;s Demos ({todayActivity.demos.length}) · Regular Classes ({todayActivity.classes.length})
+              {todayActivity.events.length > 0 ? ` · Academy Events (${todayActivity.events.length})` : ''}
+            </span>
+          }
+        />
+        {todayActivity.items.length === 0 ? (
+          <EmptyState
+            icon={CalendarRange}
+            title="No classes, demos, or events scheduled for today"
+            sub="Add an academy event, demo, or weekly class to see it here."
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  setModal({
+                    type: 'record',
+                    table: 'events',
+                    record: { date: today, time: '17:00', end: '17:30', status: 'Scheduled', category: 'Academy Event' },
+                  })
+                }
+              >
+                <Plus size={14} /> Add event
+              </Button>
+            }
+          />
+        ) : (
+          <div className="divide-y divide-line">
+            {todayActivity.items.map((it) => (
+              <div
+                key={it.uid}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <Badge status={it.badgeLabel}>{it.badgeLabel}</Badge>
+                  <div className="min-w-0">
+                    <b className="block truncate text-xs font-semibold text-ink sm:text-[13px]">
+                      {it.title}
+                    </b>
+                    <span className="mt-0.5 block truncate text-[11px] text-muted">
+                      {it.allDay
+                        ? 'All day'
+                        : it.time
+                          ? `${pktClock(it.time)} PKT`
+                          : 'Time not set'}
+                      {it.teacher ? ` · Teacher: ${it.teacher}` : it.subtitle ? ` · ${it.subtitle}` : ''}
+                    </span>
+                  </div>
+                </div>
+                {it.layer === 'classes' ? (
+                  <Button
+                    size="sm"
+                    variant="soft"
+                    onClick={() => go('Attendance', { date: today })}
+                  >
+                    View Session
+                  </Button>
+                ) : it.layer === 'demos' ? (
+                  <Button
+                    size="sm"
+                    variant="soft"
+                    onClick={() => go('Demos', { selected: it.raw })}
+                  >
+                    View Demo
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="soft"
+                    onClick={() => {
+                      setAnchorDate(today);
+                      setSelectedDay(today);
+                      setActiveItem(it);
+                    }}
+                  >
+                    View Details
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
 
       {/* Controls Card */}
       <Card className="overflow-hidden">
@@ -630,7 +753,7 @@ export function EventsPage({
                 className="h-8 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0"
               >
                 <option value="All">All categories</option>
-                {[...EVENT_CATEGORIES, 'Demo', 'Class', 'Task Deadline'].map((c) => (
+                {[...EVENT_CATEGORIES, 'Demo Class', 'Regular Class', 'Task Due'].map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -650,10 +773,10 @@ export function EventsPage({
             </div>
           </div>
 
-          {/* Layer toggles */}
+          {/* Show on calendar */}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-muted">
-              Calendar layers:
+              Show on calendar:
             </span>
             {LAYER_META.map((layer) => {
               const active = layers[layer.key];
@@ -785,8 +908,8 @@ export function EventsPage({
                   {dayItems.length === 0 ? (
                     <EmptyState
                       icon={CalendarDays}
-                      title="No items on this date"
-                      sub="Toggle calendar layers above or add a meeting/milestone for this day."
+                      title="Nothing scheduled for this day"
+                      sub="Turn on more calendar filters above or add an event for this day."
                     />
                   ) : (
                     <div className="divide-y divide-line">
@@ -908,8 +1031,8 @@ export function EventsPage({
             {agendaGroups.length === 0 ? (
               <EmptyState
                 icon={ListChecks}
-                title="No calendar items match"
-                sub="Turn on more calendar layers or clear your filters."
+                title="No matching events"
+                sub="Turn on more calendar filters above or clear your search."
               />
             ) : (
               <div className="divide-y divide-line">

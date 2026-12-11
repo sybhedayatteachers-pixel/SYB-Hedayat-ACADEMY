@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { TABLES, fmtFee, normalize, prettyDate, todayISO } from '../lib/constants.js';
 import { checkTeacherAvailability, getStudentSummary, getTeacherSummary } from '../lib/syncEngine.js';
-import { Badge, Button, TimeTag } from './ui.jsx';
+import { Badge, Button, CopyChip, TimeTag } from './ui.jsx';
 
 export function RecordDetail({
   table,
@@ -67,7 +67,7 @@ export function RecordDetail({
       {/* Header */}
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[11px] font-bold uppercase tracking-widest text-muted">
-          Record Details
+          Details
         </span>
         <button
           type="button"
@@ -97,7 +97,7 @@ export function RecordDetail({
               variant="secondary"
               onClick={() => setModal({ type: 'record', table, record: row })}
             >
-              Edit record
+              Edit
             </Button>
             {askPrompt && (
               <Button
@@ -107,7 +107,7 @@ export function RecordDetail({
                   askPrompt(`Review ${cfg.singular} "${displayName}" (${row.id}) for fee status, attendance, schedule, and pending follow-ups.`)
                 }
               >
-                <Sparkles size={13} /> Ask AI
+                <Sparkles size={13} /> Ask Assistant
               </Button>
             )}
             <Button
@@ -189,7 +189,7 @@ export function RecordDetail({
         {table === 'students' && studentSummary && (
           <div className="mt-5 space-y-3 rounded-xl border border-line bg-pale/60 p-3.5">
             <div className="flex items-center justify-between">
-              <b className="text-xs font-bold text-ink">Synced Attendance & Slots</b>
+              <b className="text-xs font-bold text-ink">Attendance &amp; Class Schedule</b>
               {studentSummary.attendanceRate !== null && (
                 <Badge status={studentSummary.attendanceRate >= 80 ? 'Present' : 'Pending'}>
                   {studentSummary.attendanceRate}% rate
@@ -213,7 +213,7 @@ export function RecordDetail({
             <div>
               <div className="mb-1.5 flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-muted">
-                  Weekly Slots ({studentSummary.slots.length})
+                  Weekly Classes ({studentSummary.slots.length})
                 </span>
                 <button
                   type="button"
@@ -233,11 +233,11 @@ export function RecordDetail({
                   }
                   className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-2 hover:text-brand"
                 >
-                  <Plus size={12} /> Add slot
+                  <Plus size={12} /> Add class
                 </button>
               </div>
               {studentSummary.slots.length === 0 ? (
-                <p className="text-xs text-muted">No weekly class slots assigned yet.</p>
+                <p className="text-xs text-muted">No weekly classes assigned yet.</p>
               ) : (
                 <div className="space-y-1.5">
                   {studentSummary.slots.map((sl) => (
@@ -264,7 +264,7 @@ export function RecordDetail({
         {/* Relational Teacher View */}
         {table === 'teachers' && teacherSummary && (
           <div className="mt-5 space-y-3 rounded-xl border border-line bg-pale/60 p-3.5">
-            <b className="block text-xs font-bold text-ink">Synced Workload</b>
+            <b className="block text-xs font-bold text-ink">Teaching Schedule</b>
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="rounded-lg border border-line bg-white py-2">
                 <b className="block font-display text-sm text-brand">
@@ -274,7 +274,7 @@ export function RecordDetail({
               </div>
               <div className="rounded-lg border border-line bg-white py-2">
                 <b className="block font-display text-sm text-ink">{teacherSummary.slots.length}</b>
-                <span className="text-[10px] text-muted">Weekly slots</span>
+                <span className="text-[10px] text-muted">Weekly classes</span>
               </div>
               <div className="rounded-lg border border-line bg-white py-2">
                 <b className="block font-display text-sm text-gold">
@@ -308,8 +308,8 @@ export function RecordDetail({
           <div className="mt-5 space-y-2.5 rounded-xl border border-line bg-pale/60 p-3.5">
             <b className="block text-xs font-bold text-ink">Quick Attendance</b>
             {[
-              ['studentMark', 'Student mark'],
-              ['teacherMark', 'Teacher mark'],
+              ['studentMark', 'Student'],
+              ['teacherMark', 'Teacher'],
             ].map(([key, label]) => (
               <div key={key} className="flex items-center justify-between gap-2">
                 <span className="text-xs text-muted">{label}</span>
@@ -343,6 +343,8 @@ export function RecordDetail({
                     <TimeTag t={row[key]} />
                   ) : key === 'fee' ? (
                     fmtFee(row[key])
+                  ) : ['contact', 'whatsapp', 'email', 'zoom', 'webAccount'].includes(key) ? (
+                    <CopyChip value={row[key]} />
                   ) : key === 'paymentProof' && /^https?:\/\//i.test(String(row[key])) ? (
                     <a
                       href={row[key]}
@@ -412,7 +414,7 @@ export function RecordDetail({
                 className="w-full"
                 onClick={() => onEnrollFromDemo(row)}
               >
-                <GraduationCap size={15} /> Enroll student & sync lead
+                <GraduationCap size={15} /> Enroll Student
               </Button>
             )}
           </div>
@@ -448,8 +450,8 @@ export function RecordDetail({
               </div>
               <p className="mt-1 text-[11px] text-muted">
                 {table === 'students'
-                  ? 'Removes weekly slots and future pending sessions (past attendance stays intact).'
-                  : 'This removes the record and cleans up linked references.'}
+                  ? 'Removes weekly classes and upcoming unmarked sessions (past attendance stays saved).'
+                  : 'This permanently removes this item.'}
               </p>
               <div className="mt-2.5 flex justify-center gap-2">
                 <Button size="sm" variant="secondary" onClick={() => setConfirmDelete(false)}>

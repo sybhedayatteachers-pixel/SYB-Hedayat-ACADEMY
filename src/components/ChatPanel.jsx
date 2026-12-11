@@ -10,6 +10,7 @@ import {
   Check,
   CheckSquare,
   ChevronDown,
+  ClipboardList,
   Columns2,
   Copy,
   Database,
@@ -43,6 +44,7 @@ const DEFAULT_FALLBACK_MODELS = [
 const CONTEXT_TABS = [
   { key: 'tasks', label: 'Tasks', icon: CheckSquare },
   { key: 'events', label: 'Events', icon: CalendarRange },
+  { key: 'intake', label: 'Intake', icon: ClipboardList },
   { key: 'students', label: 'Students', icon: GraduationCap },
   { key: 'teachers', label: 'Teachers', icon: BookOpen },
   { key: 'sessions', label: 'Attendance', icon: ListChecks },
@@ -203,7 +205,7 @@ function AssistantMessage({
         {isPending && hasPendingBlock && (
           <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-gold/25 bg-[#fbf7ec] px-3 py-1.5 text-[11px] font-medium text-gold">
             <Sparkles size={13} className="animate-spin" />
-            Preparing database change for your review…
+            Preparing your update for confirmation…
           </div>
         )}
 
@@ -517,7 +519,7 @@ export function ChatPanel({
           {openMenu === 'model' && (
             <div className="absolute left-0 top-10 z-50 w-72 rounded-xl border border-line bg-white p-1.5 shadow-xl">
               <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-muted">
-                AI Model Routing
+                Assistant Model
               </div>
               <button
                 type="button"
@@ -530,8 +532,8 @@ export function ChatPanel({
                 }`}
               >
                 <div>
-                  <div className="font-semibold">Auto (Smart fallback)</div>
-                  <div className="text-[10px] text-muted">Muse first, free models auto-switch on failure</div>
+                  <div className="font-semibold">Auto (Recommended)</div>
+                  <div className="text-[10px] text-muted">Automatically picks the best available model</div>
                 </div>
                 {preferredModel === 'auto' && <Check size={14} className="text-brand" />}
               </button>
@@ -757,7 +759,7 @@ export function ChatPanel({
                       isDestructive ? 'text-danger' : 'text-[#755d34]'
                     }`}
                   >
-                    Review Database Change
+                    Confirm Update
                   </b>
                 </div>
                 <ul className="mt-2.5 list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink">
@@ -790,7 +792,7 @@ export function ChatPanel({
 
             {lastAppliedUndo && !pendingAction && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-brand/20 bg-mint/60 px-3.5 py-2.5 text-xs text-brand">
-                <span className="font-medium">Database synced with your change.</span>
+                <span className="font-medium">Changes saved.</span>
                 <button
                   type="button"
                   onClick={onUndoLastAction}
@@ -874,7 +876,7 @@ export function ChatPanel({
           {/* Composer Bottom Action Bar (Wraps cleanly on narrow phones) */}
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              {/* + Add tab */}
+              {/* + Focus section */}
               <div className="relative">
                 <button
                   type="button"
@@ -882,13 +884,13 @@ export function ChatPanel({
                   className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-pale px-3 text-xs font-medium text-ink transition hover:border-brand/30 hover:bg-mint/50"
                 >
                   <Plus size={13} />
-                  <span>Add tab</span>
+                  <span>Focus section</span>
                 </button>
 
                 {openMenu === 'tabs' && (
                   <div className="absolute bottom-10 left-0 z-50 w-56 rounded-xl border border-line bg-white p-2 shadow-xl">
                     <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-muted">
-                      Focus database tabs
+                      Focus on section
                     </div>
                     <div className="mt-1 space-y-0.5">
                       {CONTEXT_TABS.map((t) => {
@@ -923,15 +925,15 @@ export function ChatPanel({
                   onClick={() => setOpenMenu((m) => (m === 'mode' ? null : 'mode'))}
                   className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-white px-3 text-xs font-medium text-ink transition hover:border-brand/30"
                 >
-                  <span>{aiMode === 'deep' ? 'Deep Ops' : 'Quick (Auto)'}</span>
+                  <span>{aiMode === 'deep' ? 'Detailed Mode' : 'Quick'}</span>
                   <ChevronDown size={12} className="text-muted" />
                 </button>
 
                 {openMenu === 'mode' && (
                   <div className="absolute bottom-10 left-0 z-50 w-56 rounded-xl border border-line bg-white p-1.5 shadow-xl">
                     {[
-                      ['quick', 'Quick (Auto)', 'Fast answers & single actions'],
-                      ['deep', 'Deep Ops', 'Thorough multi-step tasks & batch updates'],
+                      ['quick', 'Quick', 'Fast answers & single updates'],
+                      ['deep', 'Detailed Mode', 'Thorough checks & multi-step updates'],
                     ].map(([val, title, desc]) => (
                       <button
                         key={val}

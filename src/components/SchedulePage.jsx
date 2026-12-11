@@ -95,16 +95,16 @@ export function SchedulePage({
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="OPERATIONS"
-        title="Schedule & Timetable"
-        sub="Unified daily agenda, weekly repeating timetable, and class slots synced with students & attendance."
+        eyebrow="CLASSES & TIMETABLE"
+        title="Class Timetable"
+        sub="View daily classes, weekly timetable, and recurring class timings."
         action={
           <>
             <Button
               variant="soft"
               onClick={() => askPrompt('Check today and weekly schedule for teacher conflicts or gaps')}
             >
-              <Sparkles size={14} /> AI Conflict Check
+              <Sparkles size={14} /> Check Schedule Conflicts
             </Button>
             {tab === 'Slots' && (
               <>
@@ -122,7 +122,7 @@ export function SchedulePage({
                 setModal(tab === 'Daily' ? { type: 'quick-add' } : { type: 'record', table: 'slots' })
               }
             >
-              <Plus size={15} /> {tab === 'Daily' ? 'Add booking' : 'Add class slot'}
+              <Plus size={15} /> {tab === 'Daily' ? 'Add Class / Demo' : 'Add Weekly Class'}
             </Button>
           </>
         }
@@ -133,9 +133,9 @@ export function SchedulePage({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
           <div className="inline-flex flex-wrap rounded-lg border border-line bg-pale p-0.5">
             {[
-              ['Daily', 'Daily schedule'],
-              ['Weekly', 'Weekly timetable'],
-              ['Slots', `All slots (${(data.slots || []).length})`],
+              ['Daily', 'Daily Schedule'],
+              ['Weekly', 'Weekly Timetable'],
+              ['Slots', `Recurring Classes (${(data.slots || []).length})`],
             ].map(([key, label]) => (
               <button
                 key={key}
@@ -212,7 +212,7 @@ export function SchedulePage({
                     : 'border-line bg-white text-muted'
                 }`}
               >
-                {includeReviewInWeekly ? 'Showing Review slots' : 'Active slots only'}
+                {includeReviewInWeekly ? 'Showing Unconfirmed' : 'Confirmed Only'}
               </button>
             )}
 
@@ -267,7 +267,7 @@ export function SchedulePage({
                 sub="Add a class booking, book a demo, or change the teacher filter."
                 action={
                   <Button variant="secondary" onClick={() => setModal({ type: 'quick-add' })}>
-                    <Plus size={14} /> Add booking
+                    <Plus size={14} /> Add Class / Demo
                   </Button>
                 }
               />
@@ -297,7 +297,7 @@ export function SchedulePage({
                             variant="secondary"
                             onClick={() => onCreateSessionFromTemplate(x, date)}
                           >
-                            <Plus size={13} /> Create session
+                            <Plus size={13} /> Add to Attendance
                           </Button>
                         ) : (
                           <Button
@@ -317,7 +317,7 @@ export function SchedulePage({
                 <div className="hidden overflow-x-auto md:block">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
-                      <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                      <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
                         <th className="px-4 py-3">Time</th>
                         <th className="px-4 py-3">Type</th>
                         <th className="px-4 py-3">Student</th>
@@ -374,7 +374,7 @@ export function SchedulePage({
                                   variant="secondary"
                                   onClick={() => onCreateSessionFromTemplate(x, date)}
                                 >
-                                  <Plus size={13} /> Create
+                                  <Plus size={13} /> Mark Attendance
                                 </Button>
                               ) : (
                                 <Button
@@ -459,11 +459,11 @@ export function SchedulePage({
             {allSlots.length === 0 ? (
               <EmptyState
                 icon={CalendarDays}
-                title="No class slots match"
-                sub="Add a weekly class slot or clear your search filter."
+                title="No weekly classes match"
+                sub="Add a weekly class or clear your search filter."
                 action={
                   <Button variant="primary" onClick={() => setModal({ type: 'record', table: 'slots' })}>
-                    <Plus size={14} /> Add class slot
+                    <Plus size={14} /> Add Weekly Class
                   </Button>
                 }
               />
@@ -500,7 +500,7 @@ export function SchedulePage({
                 <div className="hidden overflow-x-auto md:block">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
-                      <tr className="border-b border-line bg-pale/60 text-[11px] font-bold uppercase tracking-wider text-muted">
+                      <tr className="border-b border-brand/15 bg-mint/55 text-[11px] font-bold uppercase tracking-wider text-brand/90">
                         <th className="px-4 py-3">Student</th>
                         <th className="px-4 py-3">Teacher</th>
                         <th className="px-4 py-3">Weekday</th>
@@ -568,7 +568,7 @@ export function SchedulePage({
       <div className="flex items-center gap-2 px-1 text-xs text-muted">
         <CircleHelp size={15} className="shrink-0" />
         <span>
-          Editing a student&apos;s class days, teacher, or time automatically updates their weekly slots and upcoming pending sessions.
+          Updating a student&apos;s class days, teacher, or time automatically updates their weekly timetable and upcoming classes.
         </span>
       </div>
     </div>
