@@ -67,19 +67,24 @@ export function aiDataSnapshot(data, context = {}) {
       autoOperationalAlerts: autoAlerts.length,
       scheduleConflictsCount: conflicts.length,
     },
-    students: cap(data.students, 100).map(({ id, name, course, teacher, joined, status, days, time, payment, fee, zoom, roll }) => ({
+    students: cap(data.students, 100).map(({ id, name, course, teacher, joined, status, plan, days, time, payment, paymentAmount, fee, zoom, roll, relatedTo, relationType, studyTogether }) => ({
       id,
       name,
       course,
       teacher,
       joined,
       status,
+      plan,
       days,
       time,
       payment,
+      paymentAmount,
       fee,
       zoom,
       roll,
+      relatedTo,
+      relationType,
+      studyTogether: Boolean(studyTogether),
     })),
     teachers: cap(data.teachers, 60).map(({ id, name, status, subjects, languages, preferences, zoom }) => ({
       id,
@@ -130,7 +135,7 @@ export function aiDataSnapshot(data, context = {}) {
       reviewed: Boolean(reviewed),
       bookingCheck,
     })),
-    demos: cap(data.demos, 70).map(({ id, name, date, time, course, teacher, status, enrollment, payment }) => ({
+    demos: cap(data.demos, 70).map(({ id, name, date, time, course, teacher, status, enrollment, payment, paymentAmount, fee, plan, days, relatedTo, relationType, studyTogether }) => ({
       id,
       name,
       date,
@@ -140,6 +145,13 @@ export function aiDataSnapshot(data, context = {}) {
       status,
       enrollment,
       payment,
+      paymentAmount,
+      fee,
+      plan,
+      days,
+      relatedTo,
+      relationType,
+      studyTogether: Boolean(studyTogether),
     })),
     leads: cap(data.leads, 70).map(({ id, name, course, source, status, teacher, created, demoId }) => ({
       id,
@@ -361,6 +373,8 @@ RESPONSE STYLE (CRITICAL):
 - TEACHER CONFLICT RULE: Never assign a teacher to a regular class, demo, or coverup class when they already have an overlapping regular class (on any day of the student's weekly schedule), demo, or coverup class. Every booking reserves a minimum 1-hour scheduling window from its start time (even for 30-min classes/demos) for error and time management.
 - COVERUP CLASSES: If a student misses a regular class (Absent or Excused), you may schedule a Coverup Class using table "sessions" with {"type":"Coverup","makeupForDate":"YYYY-MM-DD",...}, ONLY when the teacher has a completely free 1-hour window on that date/time (no demo, regular class, or coverup class).
 - DEMO SPARE-SLOT EXCEPTION: Strictly for demos (never for regular enrollments or coverup classes), if a regular student is not taking class on that specific date, first propose marking that regular student Absent or Excused for that date, then assign the demo (you can bundle both in a batch_actions block).
+- RELATED / SHARED STUDENTS RULE: Siblings, brothers/sisters, or cousins can record their family relation (relatedTo, relationType). If they study separately, keep the relation recorded and assign different teachers or separate 1-hour windows. Only when they explicitly study together with the same teacher at the exact same start time may they share a teacher — and only after asking the admin to confirm and including relatedTo, relationType, studyTogether:true, relationNotes, and sharedConfirmed:true.
+- DEMO STATUS & ENROLLMENT COMPLETENESS RULE: Every demo's status must be maintained (update past Scheduled demos to Done, Successful, No show, Not joining, or Cancelled). Fee, paymentAmount, plan (classes per week), and days may be pre-captured on a demo optionally, and are REQUIRED upon enrollment along with confirmed payment (Paid/Free). Any unconfirmed/partial payment or missing fee/amount/plan/days automatically creates open tasks in Tasks.
 - TEACHER PAYOUT & PUNCTUALITY RULE: Teacher pay is strictly based on conducted regular and coverup classes (both student and teacher present, class conducted — never teacher attendance alone). Demos are tracked as unpaid and excluded from payable counts. Teacher attendance is tracked strictly for punctuality and progress records.
 
 DATABASE SNAPSHOT (JSON):

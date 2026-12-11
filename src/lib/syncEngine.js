@@ -81,6 +81,67 @@ function isStudentStopped(data, studentId, studentName) {
   return Boolean(stu && ['Paused', 'Withdrawn'].includes(stu.status));
 }
 
+export function hasValidSharedRelation(rec) {
+  return Boolean(
+    rec &&
+      rec.studyTogether &&
+      rec.sharedConfirmed &&
+      String(rec.relatedTo || '').trim() &&
+      String(rec.relationType || '').trim() &&
+      String(rec.relationNotes || rec.notes || '').trim()
+  );
+}
+
+export function validateSharedIntent(rec) {
+  if (!rec?.studyTogether) return null;
+  const missing = [];
+  if (!String(rec.relatedTo || '').trim()) missing.push('Related student / sibling');
+  if (!String(rec.relationType || '').trim()) missing.push('Relation type');
+  if (!String(rec.relationNotes || rec.notes || '').trim()) missing.push('Shared class / relation notes');
+  if (!rec.sharedConfirmed) missing.push('Explicit confirmation checkbox');
+  if (!missing.length) return null;
+  return `To share a teacher and time with a related student, please provide: ${missing.join(', ')}.`;
+}
+
+function enrichRelationMeta(data, rec) {
+  if (!rec) return {};
+  const stu = findStudentFor(data?.students || [], rec.studentId || rec.student || rec.studentName || rec.name);
+  if (!stu) return rec;
+  return {
+    ...rec,
+    relatedTo: rec.relatedTo || stu.relatedTo || '',
+    relationType: rec.relationType || stu.relationType || '',
+    studyTogether: rec.studyTogether ?? stu.studyTogether ?? false,
+    relationNotes: rec.relationNotes || stu.relationNotes || '',
+    sharedConfirmed: rec.sharedConfirmed ?? stu.sharedConfirmed ?? false,
+  };
+}
+
+export function isApprovedSharedPair(data, aRec, bRec, aStartMins, bStartMins) {
+  if (aStartMins == null || bStartMins == null || aStartMins !== bStartMins) return null;
+  const a = enrichRelationMeta(data, aRec);
+  const b = enrichRelationMeta(data, bRec);
+  const nameA = normalize(a.studentName || a.name);
+  const nameB = normalize(b.studentName || b.name);
+  if (!nameA || !nameB || nameA === nameB) return null;
+
+  const aValid = hasValidSharedRelation(a);
+  const bValid = hasValidSharedRelation(b);
+  if (!aValid && !bValid) return null;
+
+  const linked =
+    (aValid && normalize(a.relatedTo) === nameB) ||
+    (bValid && normalize(b.relatedTo) === nameA) ||
+    (aValid && bValid && normalize(a.relatedTo) === normalize(b.relatedTo));
+  if (!linked) return null;
+
+  return {
+    relationType: a.relationType || b.relationType,
+    notes: a.relationNotes || b.relationNotes || a.notes || b.notes,
+    relatedName: aValid ? a.relatedTo : b.relatedTo,
+  };
+}
+
 function findPersistedSessionForSlotOnDate(data, slot, date) {
   const slRange = getTimeRange(slot?.time, slot?.end, slot?.duration || 30);
   return (
@@ -282,6 +343,178 @@ export function hydrateAndRepairData(raw) {
     needsAttention: computeIntakeAttention(row, next),
   }));
 
+  syncEnrollmentAndDemoTasks(next);
+
+  return next;
+}
+
+function parseFeeNumber(val) {
+  const cleaned = String(val ?? '').replace(/,/g, '');
+  const m = cleaned.match(/(\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function getStudentMissingEnrollmentFields(stu, data = {}) {
+  if (!stu) {
+    return { paymentPending: false, partialPayment: null, missingFields: [], isComplete: true };
+  }
+  const paymentPending = stu.payment !== 'Paid' && stu.payment !== 'Free';
+  const feeNum = parseFeeNumber(stu.fee);
+  const paidNum = parseFeeNumber(stu.paymentAmount);
+  const partialPayment =
+    stu.payment === 'Paid' && feeNum != null && paidNum != null && paidNum < feeNum
+      ? { feeNum, paidNum, balance: feeNum - paidNum }
+      : null;
+
+  const stuSlots = (data?.slots || []).filter(
+    (sl) =>
+      (sl.studentId === stu.id || normalize(sl.studentName) === normalize(stu.name)) &&
+      sl.status !== 'Closed' &&
+      sl.status !== 'Paused'
+  );
+
+  const missingFields = [];
+  if (stu.payment !== 'Free' && !String(stu.fee || '').trim()) {
+    missingFields.push('Monthly fee');
+  }
+  if (stu.payment === 'Paid' && !String(stu.paymentAmount || '').trim()) {
+    missingFields.push('Amount paid');
+  }
+  if (!String(stu.plan || '').trim()) {
+    missingFields.push('Classes per week / plan');
+  }
+  if (parseWeekdays(stu.days).length === 0 && !stuSlots.some((sl) => Boolean(sl.weekday))) {
+    missingFields.push('Specific class days');
+  }
+  if (!String(stu.time || '').trim() && !stuSlots.some((sl) => Boolean(sl.time))) {
+    missingFields.push('Class time');
+  }
+  if (!String(stu.teacher || '').trim()) {
+    missingFields.push('Class teacher');
+  }
+
+  return {
+    paymentPending,
+    partialPayment,
+    missingFields,
+    isComplete: !paymentPending && !partialPayment && missingFields.length === 0,
+  };
+}
+
+export function syncEnrollmentAndDemoTasks(next, refDate = todayISO()) {
+  if (!next || !Array.isArray(next.tasks)) return next;
+
+  const upsertAutoTask = (id, payload) => {
+    const idx = next.tasks.findIndex((t) => t.id === id);
+    if (idx >= 0) {
+      const existing = next.tasks[idx];
+      next.tasks[idx] = {
+        ...existing,
+        ...payload,
+        id,
+        status: existing.status === 'Done' ? 'To Do' : existing.status || 'To Do',
+        completedAt: '',
+        autoGenerated: true,
+      };
+    } else {
+      next.tasks.unshift({
+        id,
+        status: 'To Do',
+        assignee: 'Admin',
+        dueDate: payload.dueDate || refDate,
+        checklist: [],
+        autoGenerated: true,
+        ...payload,
+      });
+    }
+  };
+
+  const resolveAutoTask = (id) => {
+    const idx = next.tasks.findIndex((t) => t.id === id);
+    if (idx >= 0 && next.tasks[idx].status !== 'Done') {
+      next.tasks[idx] = {
+        ...next.tasks[idx],
+        status: 'Done',
+        completedAt: refDate,
+      };
+    }
+  };
+
+  for (const stu of next.students || []) {
+    const payTaskId = `AUTO-PAY-${stu.id}`;
+    const enrTaskId = `AUTO-ENR-${stu.id}`;
+    if (stu.status !== 'Enrolled') {
+      resolveAutoTask(payTaskId);
+      resolveAutoTask(enrTaskId);
+      continue;
+    }
+
+    const check = getStudentMissingEnrollmentFields(stu, next);
+    if (check.paymentPending || check.partialPayment) {
+      const title = check.partialPayment
+        ? `Collect remaining fee balance for ${stu.name}`
+        : `Pending payment — collect fee from ${stu.name}`;
+      const notes = check.partialPayment
+        ? `Paid PKR ${check.partialPayment.paidNum} of PKR ${check.partialPayment.feeNum}. Remaining balance: PKR ${check.partialPayment.balance}.`
+        : `Fee: ${stu.fee || 'Not set'} · Plan: ${stu.plan || 'Not set'} · Payment status: ${
+            stu.payment || 'Pending'
+          }. Confirm payment once received.`;
+      upsertAutoTask(payTaskId, {
+        title,
+        category: 'Payment',
+        priority: stu.paymentProof ? 'High' : 'Urgent',
+        linkedTable: 'students',
+        linkedId: stu.id,
+        linkedName: stu.name,
+        dueDate: stu.joined || refDate,
+        notes,
+      });
+    } else {
+      resolveAutoTask(payTaskId);
+    }
+
+    if (check.missingFields.length > 0) {
+      const checklist = check.missingFields.map((label, idx) => ({
+        id: `CHK-${stu.id}-${idx}`,
+        text: `Record ${label.toLowerCase()}`,
+        done: false,
+      }));
+      upsertAutoTask(enrTaskId, {
+        title: `Complete enrollment details for ${stu.name}`,
+        category: 'Enrollment',
+        priority: 'High',
+        linkedTable: 'students',
+        linkedId: stu.id,
+        linkedName: stu.name,
+        dueDate: stu.joined || refDate,
+        notes: `Missing required enrollment info: ${check.missingFields.join(', ')}.`,
+        checklist,
+      });
+    } else {
+      resolveAutoTask(enrTaskId);
+    }
+  }
+
+  for (const demo of next.demos || []) {
+    const demoTaskId = `AUTO-DEMO-STATUS-${demo.id}`;
+    if (demo.date && demo.date < refDate && (!demo.status || demo.status === 'Scheduled')) {
+      upsertAutoTask(demoTaskId, {
+        title: `Update demo status: ${demo.name}`,
+        category: 'Demo Follow-up',
+        priority: 'High',
+        linkedTable: 'demos',
+        linkedId: demo.id,
+        linkedName: demo.name,
+        dueDate: demo.date,
+        notes: `Demo on ${demo.date} (${demo.time || 'time TBD'}) is still marked Scheduled. Update status to Done, Successful, No show, Not joining, or Cancelled.`,
+      });
+    } else {
+      resolveAutoTask(demoTaskId);
+    }
+  }
+
   return next;
 }
 
@@ -292,13 +525,16 @@ export function computeIntakeAttention(row, data) {
   }
   const flags = [];
   if (row.payment !== 'Paid' && row.payment !== 'Free') flags.push('Verify payment');
+  if (row.payment !== 'Free' && !String(row.fee || '').trim()) flags.push('Set monthly fee');
+  if (row.payment === 'Paid' && !String(row.paymentAmount || '').trim()) flags.push('Record amount paid');
+  if (!String(row.plan || '').trim()) flags.push('Set classes per week');
   if (!row.teacher) flags.push('Assign class teacher');
   const hasActiveSlot = (data?.slots || []).some(
     (sl) =>
       sl.status === 'Active' &&
       (sl.studentId === row.id || normalize(sl.studentName) === normalize(row.name))
   );
-  if (!hasActiveSlot) flags.push('Set weekly timetable');
+  if (!hasActiveSlot && parseWeekdays(row.days).length === 0) flags.push('Set class days & timetable');
   return flags.join(' · ');
 }
 
@@ -638,6 +874,7 @@ export function checkTeacherAvailability(
     excludeStudentName = '',
     duration = 30,
     ignoreCompletedSameStudentDemo = false,
+    candidateRecord = null,
   } = options;
 
   const emptyResult = {
@@ -645,6 +882,7 @@ export function checkTeacherAvailability(
     conflict: null,
     conflicts: [],
     freedByAbsence: [],
+    sharedWith: [],
     canFreeByAbsence: false,
     regularTargetsToMark: [],
     label: 'Unchecked',
@@ -657,6 +895,7 @@ export function checkTeacherAvailability(
   const weekday = weekdayOfDate(date);
   const conflicts = [];
   const freedByAbsence = [];
+  const sharedWith = [];
 
   // 1. Dated classes, coverup classes & demo sessions
   for (const s of data?.sessions || []) {
@@ -683,6 +922,18 @@ export function checkTeacherAvailability(
         mark: s.studentMark,
       });
       continue;
+    }
+
+    if (candidateRecord) {
+      const sharedMatch = isApprovedSharedPair(data, candidateRecord, s, range.start, sRange.start);
+      if (sharedMatch) {
+        sharedWith.push({
+          kind: s.type === 'Demo' ? 'Demo' : s.type === 'Coverup' ? 'Coverup Class' : 'Regular Class',
+          label: sessionStudentName(s),
+          relationType: sharedMatch.relationType,
+        });
+        continue;
+      }
     }
 
     const canFreeForDemo = bookingKind === 'demo' && s.type !== 'Demo' && s.type !== 'Coverup';
@@ -735,6 +986,18 @@ export function checkTeacherAvailability(
       if (normalize(existingSess.teacher) === tNorm) continue;
     }
 
+    if (candidateRecord) {
+      const sharedMatch = isApprovedSharedPair(data, candidateRecord, sl, range.start, slRange.start);
+      if (sharedMatch) {
+        sharedWith.push({
+          kind: 'Regular Class',
+          label: sl.studentName || sl.id,
+          relationType: sharedMatch.relationType,
+        });
+        continue;
+      }
+    }
+
     const stuId = sl.studentId || findStudentFor(data?.students || [], sl.studentName)?.id || '';
     const templateTarget = {
       id: `template-${sl.id}`,
@@ -778,6 +1041,18 @@ export function checkTeacherAvailability(
     const dRange = getTimeRange(d.time, d.end, 30, MIN_TEACHER_WINDOW_MINUTES);
     if (!rangesOverlap(range.start, range.end, dRange.start, dRange.end)) continue;
 
+    if (candidateRecord) {
+      const sharedMatch = isApprovedSharedPair(data, candidateRecord, d, range.start, dRange.start);
+      if (sharedMatch) {
+        sharedWith.push({
+          kind: 'Demo',
+          label: d.name || d.id,
+          relationType: sharedMatch.relationType,
+        });
+        continue;
+      }
+    }
+
     const isBufferOverlap = !rangesOverlap(range.start, range.actualEnd, dRange.start, dRange.actualEnd);
     conflicts.push({
       kind: 'Demo',
@@ -804,6 +1079,8 @@ export function checkTeacherAvailability(
     label = first.isBufferOverlap
       ? `Unavailable · Within 1-hr gap (${first.kind}: ${first.label} at ${first.time})`
       : `Unavailable · Conflict (${first.kind}: ${first.label} at ${first.time})`;
+  } else if (sharedWith.length > 0) {
+    label = `Available · Shared ${sharedWith[0].relationType} with ${sharedWith[0].label} (Confirmed)`;
   } else if (freedByAbsence.length > 0) {
     label = `Available (freed by ${freedByAbsence[0].label} marked ${freedByAbsence[0].mark})`;
   }
@@ -813,6 +1090,7 @@ export function checkTeacherAvailability(
     conflict: conflicts[0] || null,
     conflicts,
     freedByAbsence,
+    sharedWith,
     canFreeByAbsence,
     regularTargetsToMark,
     label,
@@ -833,18 +1111,21 @@ export function checkTeacherWeeklyAvailability(
     excludeStudentName = '',
     effectiveFrom = '',
     effectiveUntil = '',
+    ignoreSameStudentSlots = false,
+    candidateRecord = null,
   } = options;
 
   const uniqueDays = [...new Set((weekdays || []).filter(Boolean))];
   const tNorm = normalize(teacherName);
   const range = getTimeRange(startTime, '', duration, MIN_TEACHER_WINDOW_MINUTES);
   if (!tNorm || !uniqueDays.length || range.start == null) {
-    return { available: true, conflict: null, conflicts: [], label: 'Unchecked' };
+    return { available: true, conflict: null, conflicts: [], sharedWith: [], label: 'Unchecked' };
   }
 
   const today = todayISO();
   const minDate = effectiveFrom && effectiveFrom > today ? effectiveFrom : today;
   const conflicts = [];
+  const sharedWith = [];
 
   for (const wd of uniqueDays) {
     // 1. Recurring regular classes on that weekday
@@ -860,6 +1141,7 @@ export function checkTeacherWeeklyAvailability(
         isSameStudentEntity(excludeStudentId, excludeStudentName, sl.studentId, sl.studentName);
 
       if (sameStudent) {
+        if (ignoreSameStudentSlots) continue;
         const exactRange = getTimeRange(startTime, '', duration, 0);
         const slExact = getTimeRange(sl.time, sl.end, sl.duration || 30, 0);
         if (rangesOverlap(exactRange.start, exactRange.end, slExact.start, slExact.end)) {
@@ -881,6 +1163,17 @@ export function checkTeacherWeeklyAvailability(
       if (!rangesOverlap(range.start, range.end, slRange.start, slRange.end)) continue;
 
       if (normalize(sl.teacher) === tNorm) {
+        if (candidateRecord) {
+          const sharedMatch = isApprovedSharedPair(data, candidateRecord, sl, range.start, slRange.start);
+          if (sharedMatch) {
+            sharedWith.push({
+              kind: 'Regular Class',
+              label: sl.studentName || sl.id,
+              relationType: sharedMatch.relationType,
+            });
+            continue;
+          }
+        }
         const isBufferOverlap = !rangesOverlap(range.start, range.actualEnd, slRange.start, slRange.actualEnd);
         conflicts.push({
           kind: 'Regular Class',
@@ -900,15 +1193,27 @@ export function checkTeacherWeeklyAvailability(
       if (d.status === 'Cancelled' || !d.date || d.date < minDate) continue;
       if (effectiveUntil && d.date > effectiveUntil) continue;
       if (weekdayOfDate(d.date) !== wd || !d.time || normalize(d.teacher) !== tNorm) continue;
+      const dRange = getTimeRange(d.time, d.end, 30, MIN_TEACHER_WINDOW_MINUTES);
       if (
         excludeStudentName &&
         isSameStudentEntity('', excludeStudentName, '', d.name) &&
-        (['Done', 'Successful'].includes(d.status) || d.enrollment === 'Enrolled')
+        (['Done', 'Successful'].includes(d.status) || d.enrollment === 'Enrolled' || dRange.start === range.start)
       ) {
         continue;
       }
-      const dRange = getTimeRange(d.time, d.end, 30, MIN_TEACHER_WINDOW_MINUTES);
       if (!rangesOverlap(range.start, range.end, dRange.start, dRange.end)) continue;
+
+      if (candidateRecord) {
+        const sharedMatch = isApprovedSharedPair(data, candidateRecord, d, range.start, dRange.start);
+        if (sharedMatch) {
+          sharedWith.push({
+            kind: 'Demo',
+            label: d.name || d.id,
+            relationType: sharedMatch.relationType,
+          });
+          continue;
+        }
+      }
 
       const isBufferOverlap = !rangesOverlap(range.start, range.actualEnd, dRange.start, dRange.actualEnd);
       conflicts.push({
@@ -937,6 +1242,18 @@ export function checkTeacherWeeklyAvailability(
       const sRange = getTimeRange(s.time, s.end, s.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
       if (!rangesOverlap(range.start, range.end, sRange.start, sRange.end)) continue;
 
+      if (candidateRecord) {
+        const sharedMatch = isApprovedSharedPair(data, candidateRecord, s, range.start, sRange.start);
+        if (sharedMatch) {
+          sharedWith.push({
+            kind: s.type === 'Demo' ? 'Demo' : s.type === 'Coverup' ? 'Coverup Class' : 'Regular Class',
+            label: sessionStudentName(s),
+            relationType: sharedMatch.relationType,
+          });
+          continue;
+        }
+      }
+
       const isBufferOverlap = !rangesOverlap(range.start, range.actualEnd, sRange.start, sRange.actualEnd);
       conflicts.push({
         kind: s.type === 'Demo' ? 'Demo' : s.type === 'Coverup' ? 'Coverup Class' : 'Regular Class',
@@ -961,7 +1278,9 @@ export function checkTeacherWeeklyAvailability(
 
   const available = deduped.length === 0;
   const label = available
-    ? 'Available across selected days (1-hr window clear)'
+    ? sharedWith.length > 0
+      ? `Available · Shared ${sharedWith[0].relationType} with ${sharedWith[0].label} (Confirmed)`
+      : 'Available across selected days (1-hr window clear)'
     : deduped[0].isBufferOverlap
       ? `Unavailable · Within 1-hr gap on ${deduped[0].weekday}${deduped[0].date ? ` (${deduped[0].date})` : ''} at ${deduped[0].time} (${deduped[0].label})`
       : `Unavailable · Conflict on ${deduped[0].weekday}${deduped[0].date ? ` (${deduped[0].date})` : ''} at ${deduped[0].time} (${deduped[0].label})`;
@@ -970,6 +1289,7 @@ export function checkTeacherWeeklyAvailability(
     available,
     conflict: deduped[0] || null,
     conflicts: deduped,
+    sharedWith,
     label,
   };
 }
@@ -977,15 +1297,20 @@ export function checkTeacherWeeklyAvailability(
 export function getAutoOperationalTasks(data, refDate = todayISO()) {
   const alerts = [];
 
-  // 1. Enrolled students needing payment verification, teacher, or active slots
+  // 1. Enrolled students needing payment confirmation, missing enrollment details, or active slots
   for (const stu of (data?.students || []).filter((s) => s.status === 'Enrolled')) {
-    if (stu.payment === 'Due') {
+    const check = getStudentMissingEnrollmentFields(stu, data);
+    if (check.paymentPending || check.partialPayment) {
       alerts.push({
         id: `AUTO-PAY-${stu.id}`,
-        title: `Verify payment for ${stu.name}`,
-        detail: stu.paymentProofLabel
-          ? `Proof uploaded (${stu.paymentProofLabel}) — confirm Month-1 payment.`
-          : 'No verified payment recorded yet for Month 1.',
+        title: check.partialPayment
+          ? `Collect remaining fee balance for ${stu.name}`
+          : `Pending payment for ${stu.name}`,
+        detail: check.partialPayment
+          ? `Paid PKR ${check.partialPayment.paidNum} of PKR ${check.partialPayment.feeNum} (balance PKR ${check.partialPayment.balance}).`
+          : stu.paymentProofLabel
+            ? `Proof uploaded (${stu.paymentProofLabel}) — confirm Month-1 payment (${stu.fee || 'fee TBD'}).`
+            : `Fee ${stu.fee || 'TBD'} · Payment status is ${stu.payment || 'Pending'}.`,
         category: 'Payment',
         priority: stu.paymentProof ? 'High' : 'Urgent',
         linkedTable: 'students',
@@ -995,18 +1320,18 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
         actionLabel: 'Open student',
       });
     }
-    if (!stu.teacher) {
+    if (check.missingFields.length > 0) {
       alerts.push({
-        id: `AUTO-TEA-${stu.id}`,
-        title: `Assign class teacher for ${stu.name}`,
-        detail: `${stu.course || 'Course'} · ${stu.plan || 'Plan'} has no assigned teacher yet.`,
+        id: `AUTO-ENR-${stu.id}`,
+        title: `Complete enrollment details for ${stu.name}`,
+        detail: `Missing: ${check.missingFields.join(', ')}.`,
         category: 'Enrollment',
-        priority: 'Urgent',
+        priority: 'High',
         linkedTable: 'students',
         linkedId: stu.id,
         linkedName: stu.name,
         targetPage: 'Students',
-        actionLabel: 'Assign teacher',
+        actionLabel: 'Complete details',
       });
     }
     const stuSlots = (data?.slots || []).filter(
@@ -1056,9 +1381,22 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
     });
   }
 
-  // 3. Demos needing teacher or follow-up
+  // 3. Demos needing teacher, overdue status update, or follow-up
   for (const d of data?.demos || []) {
-    if (d.status === 'Scheduled' && !d.teacher) {
+    if (d.date && d.date < refDate && (!d.status || d.status === 'Scheduled')) {
+      alerts.push({
+        id: `AUTO-DEMO-STATUS-${d.id}`,
+        title: `Update demo status: ${d.name}`,
+        detail: `Demo on ${d.date} (${d.time || 'time TBD'}) is still marked Scheduled.`,
+        category: 'Demo Follow-up',
+        priority: 'High',
+        linkedTable: 'demos',
+        linkedId: d.id,
+        linkedName: d.name,
+        targetPage: 'Demos',
+        actionLabel: 'Update status',
+      });
+    } else if (d.status === 'Scheduled' && !d.teacher) {
       alerts.push({
         id: `AUTO-DEMO-TEA-${d.id}`,
         title: `Assign teacher for demo: ${d.name}`,
@@ -1342,6 +1680,11 @@ export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
 }
 
 function checkBookingConflict(data, table, clean, existingId, oldRecord = null) {
+  if (['demos', 'sessions', 'slots', 'students'].includes(table)) {
+    const sharedErr = validateSharedIntent(clean);
+    if (sharedErr) return sharedErr;
+  }
+
   if (table === 'demos') {
     if (clean.status === 'Cancelled') return null;
     if (oldRecord && ['Not joining', 'No show', 'Unsuccessful', 'Done', 'Successful'].includes(clean.status)) {
@@ -1362,7 +1705,7 @@ function checkBookingConflict(data, table, clean, existingId, oldRecord = null) 
           clean.time,
           clean.end,
           existingId || '',
-          { bookingKind: 'demo', excludeTable: 'demos' }
+          { bookingKind: 'demo', excludeTable: 'demos', candidateRecord: clean }
         );
         if (!avail.available) {
           const first = avail.conflict;
@@ -1416,6 +1759,7 @@ function checkBookingConflict(data, table, clean, existingId, oldRecord = null) 
             excludeStudentName: clean.name || oldRecord?.name || '',
             duration: Number(clean.duration) || 30,
             ignoreCompletedSameStudentDemo: kind === 'class',
+            candidateRecord: clean,
           }
         );
         if (!avail.available) {
@@ -1444,6 +1788,7 @@ function checkBookingConflict(data, table, clean, existingId, oldRecord = null) 
           excludeStudentName: clean.studentName || oldRecord?.studentName || '',
           effectiveFrom: clean.from || '',
           effectiveUntil: clean.until || '',
+          candidateRecord: clean,
         }
       );
       if (!wk.available) {
@@ -1484,6 +1829,8 @@ function checkBookingConflict(data, table, clean, existingId, oldRecord = null) 
         excludeStudentId: existingId || clean.id || '',
         excludeStudentName: clean.name || oldRecord?.name || '',
         effectiveFrom: clean.joined || oldRecord?.joined || '',
+        ignoreSameStudentSlots: true,
+        candidateRecord: clean,
       });
       if (!wk.available) {
         const details = wk.conflicts
@@ -1526,6 +1873,7 @@ function checkBookingConflict(data, table, clean, existingId, oldRecord = null) 
             excludeStudentId: existingStu.id,
             excludeStudentName: existingStu.name,
             effectiveFrom: clean.joined || existingStu.joined || '',
+            ignoreSameStudentSlots: true,
           });
           if (!wk.available) {
             const details = wk.conflicts
@@ -1748,6 +2096,11 @@ export function upsertRecord(data, table, record) {
           existingSlot.studentName = saved.name;
           if (saved.teacher) existingSlot.teacher = saved.teacher;
           if (saved.time) existingSlot.time = saved.time;
+          if (saved.relatedTo !== undefined) existingSlot.relatedTo = saved.relatedTo || '';
+          if (saved.relationType !== undefined) existingSlot.relationType = saved.relationType || '';
+          if (saved.studyTogether !== undefined) existingSlot.studyTogether = Boolean(saved.studyTogether);
+          if (saved.relationNotes !== undefined) existingSlot.relationNotes = saved.relationNotes || '';
+          if (saved.sharedConfirmed !== undefined) existingSlot.sharedConfirmed = Boolean(saved.sharedConfirmed);
           if (existingSlot.status !== 'Review' || (saved.teacher && saved.time)) {
             existingSlot.status = slotStatus;
           }
@@ -1763,6 +2116,11 @@ export function upsertRecord(data, table, record) {
             status: slotStatus,
             from: saved.joined || today,
             until: '',
+            relatedTo: saved.relatedTo || '',
+            relationType: saved.relationType || '',
+            studyTogether: Boolean(saved.studyTogether),
+            relationNotes: saved.relationNotes || '',
+            sharedConfirmed: Boolean(saved.sharedConfirmed),
           });
         }
       }
@@ -1803,6 +2161,11 @@ export function upsertRecord(data, table, record) {
           name: saved.name,
           teacher: saved.teacher || ss.teacher,
           time: saved.time || ss.time,
+          relatedTo: saved.relatedTo ?? ss.relatedTo ?? '',
+          relationType: saved.relationType ?? ss.relationType ?? '',
+          studyTogether: saved.studyTogether ?? ss.studyTogether ?? false,
+          relationNotes: saved.relationNotes ?? ss.relationNotes ?? '',
+          sharedConfirmed: saved.sharedConfirmed ?? ss.sharedConfirmed ?? false,
         };
       }
       return ss;
@@ -1819,7 +2182,8 @@ export function upsertRecord(data, table, record) {
       course: saved.course || '',
       teacher: saved.teacher || '',
       joined: saved.joined || '',
-      payment: saved.payment || 'Due',
+      payment: saved.payment || 'Pending',
+      paymentAmount: saved.paymentAmount || '',
       paymentDate: saved.paymentDate || '',
       paymentProof: saved.paymentProof || '',
       paymentProofLabel: saved.paymentProofLabel || '',
@@ -1827,6 +2191,7 @@ export function upsertRecord(data, table, record) {
       whatsapp: saved.whatsapp || '',
       email: saved.email || '',
       plan: saved.plan || '',
+      days: saved.days || '',
       fee: saved.fee || '',
       zoom: saved.zoom || '',
       link: saved.link || '',
@@ -1871,8 +2236,17 @@ export function upsertRecord(data, table, record) {
         parent: saved.parent || '',
         country: saved.country || '',
         plan: saved.plan || '',
+        days: saved.days || '',
         fee: saved.fee || '',
-        payment: saved.payment === 'Paid' ? 'Paid' : saved.payment === 'Free' ? 'Free' : 'Due',
+        payment:
+          saved.payment === 'Paid'
+            ? 'Paid'
+            : saved.payment === 'Free'
+              ? 'Free'
+              : saved.payment === 'Pending'
+                ? 'Pending'
+                : 'Due',
+        paymentAmount: saved.paymentAmount || '',
         paymentDate: saved.paymentDate || '',
         paymentProof: saved.paymentProof || '',
         paymentProofLabel: saved.paymentProofLabel || '',
@@ -1986,6 +2360,10 @@ export function upsertRecord(data, table, record) {
           : s
       );
     }
+  }
+
+  if (['students', 'demos', 'intake', 'slots'].includes(table)) {
+    syncEnrollmentAndDemoTasks(next);
   }
 
   return { ok: true, data: next, record: saved };
@@ -2284,10 +2662,17 @@ export function enrollStudentFromDemo(data, demoId, overrides = {}) {
     status: 'Enrolled',
     contact: overrides.contact || demo.contact || '',
     whatsapp: overrides.whatsapp || demo.whatsapp || '',
-    days: overrides.days || '',
+    days: overrides.days || demo.days || '',
+    plan: overrides.plan || demo.plan || existingStu?.plan || '',
     time: overrides.time || demo.time || '',
-    payment: overrides.payment || (demo.payment === 'Paid' ? 'Paid' : 'Due'),
+    payment: overrides.payment || (demo.payment === 'Paid' ? 'Paid' : 'Pending'),
+    paymentAmount: overrides.paymentAmount || demo.paymentAmount || existingStu?.paymentAmount || '',
     fee: overrides.fee || demo.fee || existingStu?.fee || '',
+    relatedTo: overrides.relatedTo ?? demo.relatedTo ?? existingStu?.relatedTo ?? '',
+    relationType: overrides.relationType ?? demo.relationType ?? existingStu?.relationType ?? '',
+    studyTogether: overrides.studyTogether ?? demo.studyTogether ?? existingStu?.studyTogether ?? false,
+    relationNotes: overrides.relationNotes ?? demo.relationNotes ?? existingStu?.relationNotes ?? '',
+    sharedConfirmed: overrides.sharedConfirmed ?? demo.sharedConfirmed ?? existingStu?.sharedConfirmed ?? false,
     sourceDemoId: demo.id,
   };
 
@@ -2311,6 +2696,7 @@ export function enrollStudentFromDemo(data, demoId, overrides = {}) {
       ? { ...t, status: 'Done', completedAt: today }
       : t
   );
+  syncEnrollmentAndDemoTasks(next, today);
 
   return { ok: true, data: next, student: stuResult.record };
 }
@@ -2532,6 +2918,7 @@ export function getScheduleConflicts(data) {
       if (!datesOverlap(a.from, a.until, b.from, b.until)) continue;
       const bRange = getTimeRange(b.time, b.end, b.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
       if (!rangesOverlap(aRange.start, aRange.end, bRange.start, bRange.end)) continue;
+      if (isApprovedSharedPair(raw, a, b, aRange.start, bRange.start)) continue;
       const isBufferConflict = !rangesOverlap(aRange.start, aRange.actualEnd, bRange.start, bRange.actualEnd);
       pushConflict({
         id: `slot-${a.id}-${b.id}`,
@@ -2560,6 +2947,7 @@ export function getScheduleConflicts(data) {
       if (normalize(a.teacher) !== normalize(b.teacher) || a.date !== b.date) continue;
       const bRange = getTimeRange(b.time, b.end, 30, MIN_TEACHER_WINDOW_MINUTES);
       if (!rangesOverlap(aRange.start, aRange.end, bRange.start, bRange.end)) continue;
+      if (isApprovedSharedPair(raw, a, b, aRange.start, bRange.start)) continue;
       const isBufferConflict = !rangesOverlap(aRange.start, aRange.actualEnd, bRange.start, bRange.actualEnd);
       pushConflict({
         id: `demo-${a.id}-${b.id}`,
@@ -2586,6 +2974,7 @@ export function getScheduleConflicts(data) {
       if (normalize(d.teacher) !== normalize(s.teacher) || d.date !== s.date) continue;
       const sRange = getTimeRange(s.time, s.end, s.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
       if (!rangesOverlap(dRange.start, dRange.end, sRange.start, sRange.end)) continue;
+      if (isApprovedSharedPair(raw, d, s, dRange.start, sRange.start)) continue;
       const isDemoSess = s.type === 'Demo';
       const isCoverupSess = s.type === 'Coverup';
       if (!isDemoSess && !isCoverupSess) {
@@ -2621,6 +3010,7 @@ export function getScheduleConflicts(data) {
       if (sl.until && sl.until < d.date) continue;
       const slRange = getTimeRange(sl.time, sl.end, sl.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
       if (!rangesOverlap(dRange.start, dRange.end, slRange.start, slRange.end)) continue;
+      if (isApprovedSharedPair(raw, d, sl, dRange.start, slRange.start)) continue;
 
       const dedupeKey = `${d.id}|${normalize(sl.studentName)}|${d.date}`;
       if (seenDemoRegular.has(dedupeKey)) continue;
@@ -2668,6 +3058,7 @@ export function getScheduleConflicts(data) {
       if (normalize(a.teacher) !== normalize(b.teacher) || a.date !== b.date) continue;
       const bRange = getTimeRange(b.time, b.end, b.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
       if (!rangesOverlap(aRange.start, aRange.end, bRange.start, bRange.end)) continue;
+      if (isApprovedSharedPair(raw, a, b, aRange.start, bRange.start)) continue;
       const bothDemo = a.type === 'Demo' && b.type === 'Demo';
       const oneDemo = a.type === 'Demo' || b.type === 'Demo';
       const type = bothDemo ? 'demo-demo' : oneDemo ? 'demo-regular' : 'regular-regular';
@@ -2705,6 +3096,7 @@ export function getScheduleConflicts(data) {
       if (sl.until && sl.until < s.date) continue;
       const slRange = getTimeRange(sl.time, sl.end, sl.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
       if (!rangesOverlap(sRange.start, sRange.end, slRange.start, slRange.end)) continue;
+      if (isApprovedSharedPair(raw, s, sl, sRange.start, slRange.start)) continue;
       if (findPersistedSessionForSlotOnDate(raw, sl, s.date)) continue;
 
       const isDemoSess = s.type === 'Demo';

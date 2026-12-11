@@ -13,7 +13,12 @@ import {
   X,
 } from 'lucide-react';
 import { TABLES, fmtFee, normalize, prettyDate, todayISO } from '../lib/constants.js';
-import { checkTeacherAvailability, getStudentSummary, getTeacherSummary } from '../lib/syncEngine.js';
+import {
+  checkTeacherAvailability,
+  getStudentMissingEnrollmentFields,
+  getStudentSummary,
+  getTeacherSummary,
+} from '../lib/syncEngine.js';
 import { Badge, Button, CopyChip, TimeTag } from './ui.jsx';
 
 export function RecordDetail({
@@ -44,6 +49,7 @@ export function RecordDetail({
         ? checkTeacherAvailability(data, row.teacher, row.date, row.time, row.end, row.id, {
             bookingKind: 'demo',
             excludeTable: 'demos',
+            candidateRecord: row,
           })
         : null,
     [table, row, data]
@@ -56,6 +62,11 @@ export function RecordDetail({
         ((row?.id && t.linkedId === row.id) || (rNorm && normalize(t.linkedName).includes(rNorm)))
     );
   }, [data?.tasks, row]);
+
+  const studentChecklist = useMemo(
+    () => (table === 'students' && row?.status === 'Enrolled' ? getStudentMissingEnrollmentFields(row, data) : null),
+    [table, row, data]
+  );
 
   React.useEffect(() => {
     setConfirmDelete(false);
@@ -177,13 +188,47 @@ export function RecordDetail({
           </div>
         )}
 
-        {table === 'students' && row.status === 'Enrolled' && (row.payment === 'Due' || !row.teacher || !row.time) && (
+        {(table === 'students' || table === 'demos') && (row.relatedTo || row.relationType) && (
+          <div className="mt-4 rounded-xl border border-brand-2/20 bg-[#edf2f2] p-3 text-xs text-ink">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <b className="font-bold text-brand-2">
+                {row.relationType || 'Family'}{row.relatedTo ? ` of ${row.relatedTo}` : ''}
+              </b>
+              <Badge status={row.studyTogether && row.sharedConfirmed ? 'Shared' : 'Neutral'}>
+                {row.studyTogether && row.sharedConfirmed ? 'Studying Together' : 'Studying Separately'}
+              </Badge>
+            </div>
+            {(row.relationNotes || row.notes) && (
+              <p className="mt-1 text-[11px] text-muted">{row.relationNotes || row.notes}</p>
+            )}
+          </div>
+        )}
+
+        {table === 'demos' && row.date && row.date < todayISO() && (!row.status || row.status === 'Scheduled') && (
           <div className="mt-4 rounded-xl border border-gold/30 bg-[#fbf7ec] p-3 text-xs text-gold">
-            <b className="block font-bold">Needs attention</b>
+            <b className="block font-bold">Demo status needs update</b>
+            <p className="mt-1 text-[11px]">
+              This demo date ({prettyDate(row.date)}) has passed and is still marked Scheduled. Update the outcome (Done, Successful, No show, Not joining, or Cancelled).
+            </p>
+          </div>
+        )}
+
+        {table === 'students' && studentChecklist && !studentChecklist.isComplete && (
+          <div className="mt-4 rounded-xl border border-gold/30 bg-[#fbf7ec] p-3 text-xs text-gold">
+            <b className="block font-bold">Needs attention (tracked in Tasks)</b>
             <ul className="mt-1 list-disc pl-4 text-[11px]">
-              {row.payment === 'Due' && <li>Verify Month-1 payment status</li>}
-              {!row.teacher && <li>Assign class teacher</li>}
-              {!row.time && <li>Set weekly timetable PKT time</li>}
+              {studentChecklist.paymentPending && (
+                <li>Confirm payment status (currently {row.payment || 'Pending'})</li>
+              )}
+              {studentChecklist.partialPayment && (
+                <li>
+                  Collect remaining fee balance: PKR {studentChecklist.partialPayment.balance} (paid PKR{' '}
+                  {studentChecklist.partialPayment.paidNum} of PKR {studentChecklist.partialPayment.feeNum})
+                </li>
+              )}
+              {studentChecklist.missingFields.map((field) => (
+                <li key={field}>Record {field.toLowerCase()}</li>
+              ))}
             </ul>
           </div>
         )}

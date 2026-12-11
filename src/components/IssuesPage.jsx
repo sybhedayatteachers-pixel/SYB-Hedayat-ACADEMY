@@ -141,9 +141,10 @@ export function IssuesPage({
           <b className="font-bold text-brand">Active Scheduling Rule:</b> Teachers cannot be double-booked
           across regular classes, demos, or coverup classes on any overlapping day and time, and every
           booking reserves a minimum <b>1-hour window</b> for error &amp; time management. Coverup classes
-          require a completely free 1-hour window. The only spare-slot exception is for a <b>demo</b> when
-          the regular student is not taking class on that date — mark that student <b>Absent</b> or{' '}
-          <b>Excused</b> first to free the time for the demo.
+          require a completely free 1-hour window. Exceptions: (1) for a <b>demo</b>, mark an absent regular
+          student <b>Absent</b> or <b>Excused</b> first; (2) for <b>siblings or relatives studying together</b>,
+          record their relation + notes and confirm before sharing one teacher at the exact same time (separate-study
+          siblings need separate teachers or 1-hour windows).
         </div>
       </div>
 

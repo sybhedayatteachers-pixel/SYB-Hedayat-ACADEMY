@@ -182,7 +182,9 @@ export const TABLES = {
       ['teacher', 'Class teacher', 'teacher-select'],
       ['course', 'Course', 'text'],
       ['plan', 'Plan', 'text'],
+      ['days', 'Class days', 'weekdays'],
       ['fee', 'Fee (PKR)', 'text'],
+      ['paymentAmount', 'Amount paid (PKR)', 'text'],
       ['contact', 'Contact number', 'text'],
       ['whatsapp', 'WhatsApp number', 'text'],
       ['email', 'Email', 'email'],
@@ -216,17 +218,22 @@ export const TABLES = {
       ['email', 'Email', 'email'],
       ['parent', 'Parent / guardian', 'text'],
       ['country', 'Country', 'text'],
-      ['plan', 'Course plan', 'text'],
+      ['plan', 'Classes per week / Plan', 'text'],
       ['fee', 'Monthly fee (PKR)', 'text'],
+      ['paymentAmount', 'Amount paid (PKR)', 'text'],
       ['days', 'Class days', 'weekdays'],
       ['time', 'Class Time (PKT)', 'time'],
-      ['payment', 'Payment status', 'select', 'Paid|Due|Free'],
+      ['payment', 'Payment status', 'select', 'Paid|Pending|Due|Free'],
       ['paymentDate', 'Payment date', 'date'],
       ['paymentProof', 'Payment proof link / file', 'text'],
       ['roll', 'Roll number', 'text'],
       ['zoom', 'Zoom account', 'zoom-select'],
       ['link', 'Meeting link', 'url'],
       ['webAccount', 'Portal Email', 'text'],
+      ['relatedTo', 'Related Student / Sibling', 'related-select'],
+      ['relationType', 'Relation', 'select', 'Sibling|Brother|Sister|Cousin|Parent / Child|Family'],
+      ['studyTogether', 'Study Together (Same Teacher & Time)', 'checkbox'],
+      ['relationNotes', 'Shared Class / Relation Notes', 'text'],
       ['notes', 'Notes', 'textarea'],
     ],
   },
@@ -255,8 +262,16 @@ export const TABLES = {
       ['status', 'Demo status', 'select', 'Scheduled|Done|Successful|Unsuccessful|Not joining|No show|Cancelled'],
       ['enrollment', 'Enrollment decision', 'select', 'Pending|Enrolled|Not enrolled'],
       ['payment', 'Payment', 'select', 'Pending|Paid|Due'],
+      ['fee', 'Agreed fee (PKR)', 'text'],
+      ['paymentAmount', 'Amount paid (PKR)', 'text'],
+      ['plan', 'Classes per week / Plan', 'text'],
+      ['days', 'Preferred class days', 'weekdays'],
       ['followup', 'Follow-up date', 'date'],
       ['source', 'Source', 'text'],
+      ['relatedTo', 'Related Student / Sibling', 'related-select'],
+      ['relationType', 'Relation', 'select', 'Sibling|Brother|Sister|Cousin|Parent / Child|Family'],
+      ['studyTogether', 'Take Demo Together (Same Teacher & Time)', 'checkbox'],
+      ['relationNotes', 'Shared Demo / Relation Notes', 'text'],
       ['notes', 'Notes', 'textarea'],
     ],
   },
@@ -314,6 +329,10 @@ export const TABLES = {
       ['teacherMark', 'Teacher Attendance', 'select', 'Present|Absent|Excused'],
       ['conducted', 'Class Conducted (Payable)', 'checkbox'],
       ['reviewed', 'Verified', 'checkbox'],
+      ['relatedTo', 'Related Student / Sibling', 'related-select'],
+      ['relationType', 'Relation', 'select', 'Sibling|Brother|Sister|Cousin|Parent / Child|Family'],
+      ['studyTogether', 'Study Together (Same Teacher & Time)', 'checkbox'],
+      ['relationNotes', 'Shared Class / Relation Notes', 'text'],
       ['notes', 'Notes', 'textarea'],
     ],
   },
@@ -330,6 +349,10 @@ export const TABLES = {
       ['status', 'Status', 'select', 'Active|Review|Paused|Closed'],
       ['from', 'Start Date', 'date'],
       ['until', 'End Date', 'date'],
+      ['relatedTo', 'Related Student / Sibling', 'related-select'],
+      ['relationType', 'Relation', 'select', 'Sibling|Brother|Sister|Cousin|Parent / Child|Family'],
+      ['studyTogether', 'Study Together (Same Teacher & Time)', 'checkbox'],
+      ['relationNotes', 'Shared Class / Relation Notes', 'text'],
       ['notes', 'Notes', 'textarea'],
     ],
   },
@@ -344,6 +367,10 @@ export const TABLES = {
       ['meeting', 'Meeting link', 'url'],
       ['status', 'Status', 'select', 'Assigned|Available|Active|Inactive'],
       ['source', 'Source', 'text'],
+      ['relatedTo', 'Related Student / Sibling', 'related-select'],
+      ['relationType', 'Relation', 'select', 'Sibling|Brother|Sister|Cousin|Parent / Child|Family'],
+      ['studyTogether', 'Take Demo Together (Same Teacher & Time)', 'checkbox'],
+      ['relationNotes', 'Shared Demo / Relation Notes', 'text'],
       ['notes', 'Notes', 'textarea'],
     ],
   },
@@ -459,7 +486,15 @@ export function statusBadgeClass(status) {
   ) {
     return 'bg-danger/10 text-danger border border-danger/20';
   }
-  if (s === 'medium' || s === 'teacher meeting' || s === 'orientation' || s === 'coverup' || s === 'coverup class') {
+  if (
+    s === 'medium' ||
+    s === 'teacher meeting' ||
+    s === 'orientation' ||
+    s === 'coverup' ||
+    s === 'coverup class' ||
+    s.includes('shared') ||
+    s.includes('together')
+  ) {
     return 'bg-[#edf2f2] text-brand-2 border border-brand-2/15';
   }
   return 'bg-pale text-muted border border-line';

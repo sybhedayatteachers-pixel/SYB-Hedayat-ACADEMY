@@ -29,6 +29,8 @@ import {
   checkTeacherAvailability,
   checkTeacherWeeklyAvailability,
   findStudentFor,
+  getStudentMissingEnrollmentFields,
+  validateSharedIntent,
 } from '../lib/syncEngine.js';
 import { Button, ModalShell, TimeTag } from './ui.jsx';
 
@@ -134,8 +136,20 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
     () => (data.zoom || []).map((z) => z.id).filter(Boolean).sort(),
     [data.zoom]
   );
+  const relatedPersonList = useMemo(() => {
+    const selfNorm = normalize(values.name || values.studentName);
+    const names = new Set();
+    for (const s of data.students || []) if (s.name && normalize(s.name) !== selfNorm) names.add(s.name);
+    for (const d of data.demos || []) if (d.name && normalize(d.name) !== selfNorm) names.add(d.name);
+    return Array.from(names).sort();
+  }, [data.students, data.demos, values.name, values.studentName]);
 
-  const change = (k, v) => setValues((prev) => ({ ...prev, [k]: v }));
+  const change = (k, v) =>
+    setValues((prev) => ({
+      ...prev,
+      [k]: v,
+      ...(k === 'studyTogether' && !v ? { sharedConfirmed: false } : {}),
+    }));
 
   const selectedDays = useMemo(() => parseWeekdays(values.days), [values.days]);
   const toggleDay = (day) => {
@@ -173,7 +187,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
         values.time,
         values.end,
         values._existing || '',
-        { bookingKind: 'demo', excludeTable: 'demos' }
+        { bookingKind: 'demo', excludeTable: 'demos', candidateRecord: values }
       );
     }
 
@@ -197,6 +211,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
           excludeStudentName: values.name || '',
           duration: Number(values.duration) || 30,
           ignoreCompletedSameStudentDemo: kind === 'class',
+          candidateRecord: values,
         }
       );
     }
@@ -216,6 +231,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
           excludeStudentName: values.studentName || '',
           effectiveFrom: values.from || '',
           effectiveUntil: values.until || '',
+          candidateRecord: values,
         }
       );
     }
@@ -244,6 +260,8 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
         excludeStudentId: values._existing || values.id || '',
         excludeStudentName: values.name || '',
         effectiveFrom: values.joined || '',
+        ignoreSameStudentSlots: true,
+        candidateRecord: values,
       });
     }
 
@@ -271,13 +289,26 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
         excludeStudentId: stu.id,
         excludeStudentName: stu.name,
         effectiveFrom: values.joined || stu.joined || '',
+        ignoreSameStudentSlots: true,
       });
     }
 
     return null;
   }, [table, values, data, modal.record]);
 
-  const isBlocked = Boolean(availabilityCheck && !availabilityCheck.available);
+  const sharedValidationError = useMemo(
+    () => (['demos', 'students', 'slots', 'sessions'].includes(table) ? validateSharedIntent(values) : null),
+    [table, values]
+  );
+
+  const enrollmentChecklist = useMemo(() => {
+    if (table !== 'students') return null;
+    const effStatus = values.status || 'Enrolled';
+    if (['Paused', 'Withdrawn'].includes(effStatus)) return null;
+    return getStudentMissingEnrollmentFields({ ...values, status: effStatus }, data);
+  }, [table, values, data]);
+
+  const isBlocked = Boolean((availabilityCheck && !availabilityCheck.available) || sharedValidationError);
 
   const inputCls =
     'mt-1.5 h-10 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 transition focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint';
@@ -368,6 +399,21 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                     ))}
                   </datalist>
                 </>
+              ) : type === 'related-select' ? (
+                <>
+                  <input
+                    list="academy-related-list"
+                    value={values[key] || ''}
+                    onChange={(e) => change(key, e.target.value)}
+                    placeholder="Select or type sibling / relative…"
+                    className={inputCls}
+                  />
+                  <datalist id="academy-related-list">
+                    {relatedPersonList.map((name) => (
+                      <option key={name} value={name} />
+                    ))}
+                  </datalist>
+                </>
               ) : type === 'zoom-select' ? (
                 <>
                   <input
@@ -450,6 +496,15 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
           );
         })}
 
+        {table === 'demos' && (
+          <div className="flex items-start gap-2 rounded-xl border border-line bg-pale px-3 py-2.5 text-[11px] text-muted sm:col-span-2">
+            <CircleHelp size={15} className="mt-0.5 shrink-0 text-brand-2" />
+            <span>
+              Keep Demo status updated after the trial. Agreed fee, amount paid, classes per week, and preferred days are optional here and carry over automatically if the student enrolls.
+            </span>
+          </div>
+        )}
+
         {table === 'students' && (
           <div className="flex items-start gap-2 rounded-xl border border-line bg-pale px-3 py-2.5 text-[11px] text-muted sm:col-span-2">
             <CircleHelp size={15} className="mt-0.5 shrink-0 text-brand-2" />
@@ -459,12 +514,60 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
           </div>
         )}
 
+        {table === 'students' && enrollmentChecklist && !enrollmentChecklist.isComplete && (
+          <div className="rounded-xl border border-gold/30 bg-[#fbf7ec] px-3 py-2.5 text-[11px] text-[#755d34] sm:col-span-2">
+            <b className="block font-bold">
+              Incomplete enrollment / pending payment — open tasks will be added to Tasks automatically:
+            </b>
+            <ul className="mt-1 list-disc pl-4">
+              {enrollmentChecklist.paymentPending && (
+                <li>Confirm payment status (currently {values.payment || 'Pending'})</li>
+              )}
+              {enrollmentChecklist.partialPayment && (
+                <li>
+                  Remaining balance PKR {enrollmentChecklist.partialPayment.balance} (paid PKR{' '}
+                  {enrollmentChecklist.partialPayment.paidNum} of PKR {enrollmentChecklist.partialPayment.feeNum})
+                </li>
+              )}
+              {enrollmentChecklist.missingFields.map((f) => (
+                <li key={f}>Missing: {f}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {table === 'sessions' && values.type === 'Coverup' && (
           <div className="flex items-start gap-2 rounded-xl border border-line bg-pale px-3 py-2.5 text-[11px] text-muted sm:col-span-2">
             <CircleHelp size={15} className="mt-0.5 shrink-0 text-brand-2" />
             <span>
               Coverup classes require a free 1-hour teacher window with no other regular class, demo, or coverup class at that time.
             </span>
+          </div>
+        )}
+
+        {['demos', 'students', 'slots', 'sessions'].includes(table) && values.studyTogether && (
+          <div className="space-y-2 rounded-xl border border-brand/25 bg-mint/40 px-3 py-2.5 text-xs sm:col-span-2">
+            <b className="block font-bold text-brand">
+              Shared Teacher &amp; Time Confirmation ({values.relationType || 'Related Students'})
+            </b>
+            <p className="text-[11px] leading-relaxed text-ink">
+              Sharing one teacher at the exact same start time is an exception strictly for related students studying together.
+              {values.relatedTo ? ` Linked to: ${values.relatedTo}.` : ''}
+            </p>
+            {sharedValidationError && (
+              <div className="text-[11px] font-semibold text-danger">{sharedValidationError}</div>
+            )}
+            <label className="flex items-center gap-2 rounded-lg border border-brand/20 bg-white px-3 py-2 text-xs font-semibold text-ink">
+              <input
+                type="checkbox"
+                checked={Boolean(values.sharedConfirmed)}
+                onChange={(e) => change('sharedConfirmed', e.target.checked)}
+                className="size-4 accent-brand"
+              />
+              <span>
+                I confirm these related students will take this {table === 'demos' ? 'demo' : 'class'} together with the same teacher at the same time.
+              </span>
+            </label>
           </div>
         )}
 
@@ -495,6 +598,14 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                 ))}
               </ul>
             )}
+
+            {!availabilityCheck.available &&
+              !values.studyTogether &&
+              ['demos', 'students', 'slots', 'sessions'].includes(table) && (
+                <div className="border-t border-danger/20 pt-2 text-[11px] text-ink">
+                  Siblings or relatives studying together? Select <b>Related Student</b>, <b>Relation</b>, add <b>Shared Notes</b>, enable <b>Study Together</b>, and confirm. Separate-study siblings require different teachers or 1-hour apart timings.
+                </div>
+              )}
 
             {!availabilityCheck.available &&
               table === 'demos' &&
