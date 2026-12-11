@@ -31,6 +31,7 @@ import {
 } from '../lib/constants.js';
 import { sortItems } from '../lib/sorting.js';
 import { checkTeacherAvailability, getCalendarEvents, getDayActivity } from '../lib/syncEngine.js';
+import { usePermissions } from '../lib/permissions.js';
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, SortControl, StatCard, TimeTag } from './ui.jsx';
 
 const TODAY_EVENT_SORTS = [
@@ -114,6 +115,7 @@ export function EventsPage({
   onDeleteEvent,
   askPrompt,
 }) {
+  const { canEdit } = usePermissions();
   const today = todayISO();
   const [view, setView] = useState('Month');
   const [anchorDate, setAnchorDate] = useState(today);
@@ -499,7 +501,7 @@ export function EventsPage({
             </div>
 
             <div className="border-t border-line pt-3">
-              {!confirmDelete ? (
+              {canEdit && (!confirmDelete ? (
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(true)}
@@ -527,7 +529,7 @@ export function EventsPage({
                     </Button>
                   </div>
                 </div>
-              )}
+              ))}
             </div>
           </>
         ) : (
@@ -570,18 +572,20 @@ export function EventsPage({
             >
               <Sparkles size={14} /> Assistant Summary
             </Button>
-            <Button
-              variant="primary"
-              onClick={() =>
-                setModal({
-                  type: 'record',
-                  table: 'events',
-                  record: { date: selectedDay || today, time: '17:00', end: '17:30', status: 'Scheduled', category: 'Academy Event' },
-                })
-              }
-            >
-              <Plus size={15} /> Add event
-            </Button>
+            {canEdit && (
+              <Button
+                variant="primary"
+                onClick={() =>
+                  setModal({
+                    type: 'record',
+                    table: 'events',
+                    record: { date: selectedDay || today, time: '17:00', end: '17:30', status: 'Scheduled', category: 'Academy Event' },
+                  })
+                }
+              >
+                <Plus size={15} /> Add event
+              </Button>
+            )}
           </>
         }
       />
@@ -660,6 +664,7 @@ export function EventsPage({
             title="No classes, demos, or events scheduled for today"
             sub="Add an academy event, demo, or weekly class to see it here."
             action={
+              canEdit ? (
               <Button
                 variant="secondary"
                 size="sm"
@@ -673,6 +678,7 @@ export function EventsPage({
               >
                 <Plus size={14} /> Add event
               </Button>
+              ) : null
             }
           />
         ) : (

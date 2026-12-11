@@ -381,6 +381,30 @@ function App() {
     [data.agentChats, member, canSeeAllHistories]
   );
 
+  // Restore the last conversation for this account after a reload.
+  useEffect(() => {
+    if (activeChatId || chat.length > 0) return;
+    try {
+      const savedId = localStorage.getItem(`syb_active_chat_${member.id}`);
+      const conversation = (data.agentChats || []).find((c) => c.id === savedId);
+      if (!conversation) return;
+      if (conversation.ownerId !== member.id && !canSeeAllHistories) return;
+      setActiveChatId(conversation.id);
+      setChat(conversationToChat(conversation));
+    } catch {
+      // localStorage may be unavailable
+    }
+  }, [activeChatId, chat.length, data.agentChats, member.id, canSeeAllHistories]);
+
+  useEffect(() => {
+    try {
+      if (activeChatId) localStorage.setItem(`syb_active_chat_${member.id}`, activeChatId);
+      else localStorage.removeItem(`syb_active_chat_${member.id}`);
+    } catch {
+      // localStorage may be unavailable
+    }
+  }, [activeChatId, member.id]);
+
   // Global keyboard shortcuts (Cmd/Ctrl+K search, Cmd/Ctrl+J AI)
   useEffect(() => {
     const onKey = (e) => {
@@ -947,6 +971,46 @@ function App() {
       setToast(`Invitation sent to ${result.email}`);
     } catch {
       setToast('Unable to send invitation right now. Please try again later.');
+    }
+  }
+
+  // --- Remove Staff Access ---
+  async function removeMember(target) {
+    if (!canRemoveMember(member, target)) {
+      setToast('You cannot remove an administrator or a member with equal or higher access.');
+      return;
+    }
+    if (!backend || !authState.user) {
+      setToast('Please sign in to manage team access.');
+      return;
+    }
+    const { data: sessionData } = await backend.auth.getSession();
+    const token = sessionData.session?.access_token;
+    if (!token) {
+      setToast('Sign in again to manage team access.');
+      return;
+    }
+    try {
+      const response = await fetch('/api/members', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ userId: target.id }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setToast(result.error || 'Could not remove this team member.');
+        return;
+      }
+      setData((prev) => ({
+        ...prev,
+        users: (prev.users || []).filter(
+          (u) => u.id !== target.id && String(u.email || '').toLowerCase() !== String(target.email || '').toLowerCase()
+        ),
+      }));
+      setToast(`Removed access for ${target.name || target.email || 'team member'}`);
+      setSelected(null);
+    } catch {
+      setToast('Unable to reach the team access service right now.');
     }
   }
 
@@ -1768,7 +1832,7 @@ function App() {
           {previewMode && (
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gold/30 bg-[#fbf7ec] px-4 py-2.5 text-xs text-[#755d34]">
               <span>
-                Preview mode: changes stay in this browser until you sign in.
+                Preview mode: you can view and copy information. Sign in to add, edit, or delete.
               </span>
               <button
                 type="button"
@@ -1905,6 +1969,7 @@ function App() {
               exportRows={exportRows}
               fileRef={fileRef}
               onDelete={handleDeleteRecord}
+              onRemoveMember={removeMember}
               onBulkDelete={handleBulkDelete}
               onEnrollFromDemo={handleEnrollFromDemo}
               onConvertLeadToDemo={handleConvertLeadToDemo}

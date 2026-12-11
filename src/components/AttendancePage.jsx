@@ -27,6 +27,7 @@ import {
   sessionStudentName,
 } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, TimeTag } from './ui.jsx';
+import { usePermissions } from '../lib/permissions.js';
 
 const stateOf = (r) => r.studentMark || r.teacherMark || 'Pending';
 
@@ -89,6 +90,7 @@ export function AttendancePage({
   setModal,
   askPrompt,
 }) {
+  const { canEdit } = usePermissions();
   const today = todayISO();
   const [date, setDate] = useState(initialDate || today);
   const [view, setView] = useState('Day');
@@ -257,7 +259,15 @@ export function AttendancePage({
     [data, search, teacherFilter, sortsByView.Teachers]
   );
 
-  const MarkButtons = ({ row, field }) => (
+  const MarkButtons = ({ row, field }) => {
+    if (!canEdit) {
+      return (
+        <span className="inline-flex h-8 items-center rounded-lg border border-line bg-pale px-2.5 text-xs font-semibold text-muted">
+          {row[field] || 'Pending'}
+        </span>
+      );
+    }
+    return (
     <div className="inline-flex gap-1">
       {['Present', 'Absent', 'Excused'].map((v) => {
         const active = row[field] === v;
@@ -284,7 +294,8 @@ export function AttendancePage({
         );
       })}
     </div>
-  );
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -300,14 +311,16 @@ export function AttendancePage({
             >
               <Sparkles size={14} /> Attendance Summary
             </Button>
-            <Button
-              variant="primary"
-              onClick={() =>
-                setModal({ type: 'record', table: 'sessions', record: { date, type: 'Class', status: 'Pending' } })
-              }
-            >
-              <Plus size={15} /> Add Class
-            </Button>
+            {canEdit && (
+              <Button
+                variant="primary"
+                onClick={() =>
+                  setModal({ type: 'record', table: 'sessions', record: { date, type: 'Class', status: 'Pending' } })
+                }
+              >
+                <Plus size={15} /> Add Class
+              </Button>
+            )}
           </>
         }
       />
@@ -411,12 +424,12 @@ export function AttendancePage({
               />
             )}
 
-            {view === 'Day' && templatesCount > 0 && (
+            {view === 'Day' && templatesCount > 0 && canEdit && (
               <Button size="sm" variant="secondary" onClick={() => onCreateDay(date)}>
                 <Plus size={14} /> Load Scheduled Classes ({templatesCount})
               </Button>
             )}
-            {view === 'Day' && dayRows.length > 0 && (
+            {view === 'Day' && dayRows.length > 0 && canEdit && (
               <Button
                 size="sm"
                 variant="primary"

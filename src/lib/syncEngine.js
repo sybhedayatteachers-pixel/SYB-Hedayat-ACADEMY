@@ -499,9 +499,11 @@ export function syncEnrollmentAndDemoTasks(next, refDate = todayISO()) {
   for (const stu of next.students || []) {
     const payTaskId = `AUTO-PAY-${stu.id}`;
     const enrTaskId = `AUTO-ENR-${stu.id}`;
+    const emailTaskId = `AUTO-EMAIL-${stu.id}`;
     if (stu.status !== 'Enrolled') {
       resolveAutoTask(payTaskId);
       resolveAutoTask(enrTaskId);
+      resolveAutoTask(emailTaskId);
       continue;
     }
 
@@ -529,8 +531,25 @@ export function syncEnrollmentAndDemoTasks(next, refDate = todayISO()) {
       resolveAutoTask(payTaskId);
     }
 
-    if (check.missingFields.length > 0) {
-      const checklist = check.missingFields.map((label, idx) => ({
+    const emailMissing = !String(stu.email || '').trim();
+    if (emailMissing) {
+      upsertAutoTask(emailTaskId, {
+        title: `Add personal email for ${stu.name}`,
+        category: 'Enrollment',
+        priority: 'Medium',
+        linkedTable: 'students',
+        linkedId: stu.id,
+        linkedName: stu.name,
+        dueDate: stu.joined || refDate,
+        notes: 'Personal email is required for enrolled students. This task stays open until the email is added.',
+      });
+    } else {
+      resolveAutoTask(emailTaskId);
+    }
+
+    const otherMissing = check.missingFields.filter((f) => f !== 'Personal email');
+    if (otherMissing.length > 0) {
+      const checklist = otherMissing.map((label, idx) => ({
         id: `CHK-${stu.id}-${idx}`,
         text: `Record ${label.toLowerCase()}`,
         done: false,
@@ -543,7 +562,7 @@ export function syncEnrollmentAndDemoTasks(next, refDate = todayISO()) {
         linkedId: stu.id,
         linkedName: stu.name,
         dueDate: stu.joined || refDate,
-        notes: `Missing required enrollment info: ${check.missingFields.join(', ')}.`,
+        notes: `Missing required enrollment info: ${otherMissing.join(', ')}.`,
         checklist,
       });
     } else {
@@ -574,7 +593,10 @@ export function syncEnrollmentAndDemoTasks(next, refDate = todayISO()) {
   const demoIdSet = new Set((next.demos || []).map((d) => d.id));
   for (const t of next.tasks) {
     if (t.status === 'Done') continue;
-    if ((t.id.startsWith('AUTO-PAY-') || t.id.startsWith('AUTO-ENR-')) && !stuIdSet.has(t.linkedId)) {
+    if (
+      (t.id.startsWith('AUTO-PAY-') || t.id.startsWith('AUTO-ENR-') || t.id.startsWith('AUTO-EMAIL-')) &&
+      !stuIdSet.has(t.linkedId)
+    ) {
       resolveAutoTask(t.id);
     } else if (t.id.startsWith('AUTO-DEMO-STATUS-') && !demoIdSet.has(t.linkedId)) {
       resolveAutoTask(t.id);
@@ -1391,11 +1413,26 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
         actionLabel: 'Open student',
       });
     }
-    if (check.missingFields.length > 0) {
+    if (!String(stu.email || '').trim()) {
+      alerts.push({
+        id: `AUTO-EMAIL-${stu.id}`,
+        title: `Add personal email for ${stu.name}`,
+        detail: 'Personal email is required for enrolled students.',
+        category: 'Enrollment',
+        priority: 'Medium',
+        linkedTable: 'students',
+        linkedId: stu.id,
+        linkedName: stu.name,
+        targetPage: 'Students',
+        actionLabel: 'Add email',
+      });
+    }
+    const otherMissing = check.missingFields.filter((f) => f !== 'Personal email');
+    if (otherMissing.length > 0) {
       alerts.push({
         id: `AUTO-ENR-${stu.id}`,
         title: `Complete enrollment details for ${stu.name}`,
-        detail: `Missing: ${check.missingFields.join(', ')}.`,
+        detail: `Missing: ${otherMissing.join(', ')}.`,
         category: 'Enrollment',
         priority: 'High',
         linkedTable: 'students',
@@ -1533,7 +1570,32 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
     });
   }
 
-  // 5. Blocked overlap sessions
+  // 5. Missed regular classes that still need a coverup class
+  const coverupByStudent = new Map();
+  for (const { student, missedSession } of getAllCoverupOverview(data).needsCoverup) {
+    if (!coverupByStudent.has(student.id)) coverupByStudent.set(student.id, { student, sessions: [] });
+    coverupByStudent.get(student.id).sessions.push(missedSession);
+  }
+  for (const { student, sessions } of coverupByStudent.values()) {
+    sessions.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    const latest = sessions[0];
+    alerts.push({
+      id: `AUTO-COVERUP-${student.id}`,
+      title: `Schedule coverup for ${student.name}`,
+      detail: `${sessions.length} missed class${sessions.length === 1 ? '' : 'es'} needing coverup. Latest: ${latest.date || 'date TBD'}${
+        latest.time ? ` at ${latest.time} PKT` : ''
+      }${latest.teacher ? ` with ${latest.teacher}` : ''}.`,
+      category: 'Attendance',
+      priority: 'High',
+      linkedTable: 'sessions',
+      linkedId: latest.id || '',
+      linkedName: student.name,
+      targetPage: 'Attendance',
+      actionLabel: 'Schedule coverup',
+    });
+  }
+
+  // 6. Blocked overlap sessions
   const blocked = (data?.sessions || []).filter(
     (s) => !s.cancelled && /blocked|overlap/i.test(s.bookingCheck || '')
   );

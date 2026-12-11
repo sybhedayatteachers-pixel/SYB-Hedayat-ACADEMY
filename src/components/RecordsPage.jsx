@@ -229,6 +229,7 @@ export function RecordsPage({
   fileRef,
   onDelete,
   onBulkDelete,
+  onRemoveMember,
   onEnrollFromDemo,
   onConvertLeadToDemo,
   onQuickSessionMark,
@@ -912,6 +913,7 @@ export function RecordsPage({
             data={data}
             setModal={setModal}
             onDelete={onDelete}
+            onRemoveMember={onRemoveMember}
             onEnrollFromDemo={onEnrollFromDemo}
             onConvertLeadToDemo={onConvertLeadToDemo}
             onQuickSessionMark={onQuickSessionMark}

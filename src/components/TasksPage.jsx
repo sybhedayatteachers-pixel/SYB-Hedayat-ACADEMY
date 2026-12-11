@@ -29,6 +29,7 @@ import {
 } from '../lib/constants.js';
 import { sortItems } from '../lib/sorting.js';
 import { getAutoOperationalTasks, getDayActivity } from '../lib/syncEngine.js';
+import { usePermissions } from '../lib/permissions.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SortControl, StatCard, TimeTag } from './ui.jsx';
 
 const TASK_SORTS = [
@@ -117,6 +118,7 @@ export function TasksPage({
   onDeleteTask,
   askPrompt,
 }) {
+  const { canEdit } = usePermissions();
   const today = todayISO();
   const [view, setView] = useState('Board');
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -446,7 +448,7 @@ export function TasksPage({
         </div>
 
         <div className="border-t border-line pt-4">
-          {!confirmDelete ? (
+          {canEdit && (!confirmDelete ? (
             <button
               type="button"
               onClick={() => setConfirmDelete(true)}
@@ -473,7 +475,7 @@ export function TasksPage({
                 </Button>
               </div>
             </div>
-          )}
+          ))}
         </div>
       </div>
     </div>
@@ -510,18 +512,20 @@ export function TasksPage({
             >
               <Sparkles size={14} /> Prioritize Tasks
             </Button>
-            <Button
-              variant="primary"
-              onClick={() =>
-                setModal({
-                  type: 'record',
-                  table: 'tasks',
-                  record: { dueDate: today, priority: 'High', status: 'To Do', category: 'Operations', assignee: 'Admin' },
-                })
-              }
-            >
-              <Plus size={15} /> Add task
-            </Button>
+            {canEdit && (
+              <Button
+                variant="primary"
+                onClick={() =>
+                  setModal({
+                    type: 'record',
+                    table: 'tasks',
+                    record: { dueDate: today, priority: 'High', status: 'To Do', category: 'Operations', assignee: 'Admin' },
+                  })
+                }
+              >
+                <Plus size={15} /> Add task
+              </Button>
+            )}
           </>
         }
       />
@@ -580,6 +584,7 @@ export function TasksPage({
       </div>
 
       {/* Inline Quick Add Bar */}
+      {canEdit && (
       <Card className="p-3 sm:p-3.5">
         <form onSubmit={handleQuickSubmit} className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div className="flex flex-1 items-center gap-2 rounded-lg border border-line bg-pale/60 px-3 py-2 focus-within:border-brand-2 focus-within:bg-white">
@@ -626,6 +631,7 @@ export function TasksPage({
           </div>
         </form>
       </Card>
+      )}
 
       <div
         className={`grid items-start gap-4 ${

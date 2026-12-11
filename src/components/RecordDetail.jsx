@@ -25,7 +25,7 @@ import {
   isPaymentConfirmed,
 } from '../lib/syncEngine.js';
 import { Badge, Button, CopyChip, TimeTag } from './ui.jsx';
-import { usePermissions } from '../lib/permissions.js';
+import { usePermissions, canRemoveMember } from '../lib/permissions.js';
 
 export function RecordDetail({
   table,
@@ -33,6 +33,7 @@ export function RecordDetail({
   data,
   setModal,
   onDelete,
+  onRemoveMember,
   onEnrollFromDemo,
   onConvertLeadToDemo,
   onQuickSessionMark,
@@ -42,7 +43,7 @@ export function RecordDetail({
   askPrompt,
   onClose,
 }) {
-  const { canEdit, canManageStaff } = usePermissions();
+  const { canEdit, canManageStaff, member } = usePermissions();
   const canModifyThisRecord = table === 'users' ? canManageStaff : canEdit;
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedPayment, setCopiedPayment] = useState(false);
@@ -604,6 +605,19 @@ export function RecordDetail({
             >
               <Video size={15} /> Book demo from this lead
             </Button>
+          </div>
+        )}
+
+        {/* Remove staff access (never an admin or higher authority) */}
+        {table === 'users' && onRemoveMember && canRemoveMember(member, row) && (
+          <div className="mt-6 border-t border-line pt-4">
+            <button
+              type="button"
+              onClick={() => onRemoveMember(row)}
+              className="mx-auto flex items-center gap-1.5 text-xs font-semibold text-danger hover:underline"
+            >
+              <Trash2 size={14} /> Remove access
+            </button>
           </div>
         )}
 

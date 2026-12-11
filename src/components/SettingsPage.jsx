@@ -21,7 +21,7 @@ export function SettingsPage({
   onReloadSeed,
   onRestoreBackup,
 }) {
-  const { canEdit, canManageStaff } = usePermissions();
+  const { canEdit, canManageStaff, member } = usePermissions();
   const [aiHealth, setAiHealth] = useState({ loading: true, configured: false, models: [], error: '' });
   const [testingAi, setTestingAi] = useState(false);
   const [aiTestMsg, setAiTestMsg] = useState('');
@@ -195,9 +195,11 @@ export function SettingsPage({
                 <span className="text-[11px] text-muted">Only invited staff can sign in</span>
               </div>
             </div>
-            <Button size="sm" variant="secondary" onClick={() => go('Staff Access')}>
-              Manage Staff
-            </Button>
+            {canManageStaff && (
+              <Button size="sm" variant="secondary" onClick={() => go('Staff Access')}>
+                Manage Staff
+              </Button>
+            )}
           </div>
 
           <input
@@ -225,12 +227,16 @@ export function SettingsPage({
             >
               <Download size={14} /> Save Backup
             </Button>
-            <Button size="sm" variant="secondary" onClick={() => backupInputRef.current?.click()}>
-              <Upload size={14} /> Restore Backup
-            </Button>
-            <Button size="sm" variant="secondary" onClick={() => fileRef.current?.click()}>
-              <FileUp size={14} /> Import spreadsheet
-            </Button>
+            {canEdit && (
+              <>
+                <Button size="sm" variant="secondary" onClick={() => backupInputRef.current?.click()}>
+                  <Upload size={14} /> Restore Backup
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => fileRef.current?.click()}>
+                  <FileUp size={14} /> Import spreadsheet
+                </Button>
+              </>
+            )}
           </div>
 
           <div className="mt-4 rounded-xl border border-line bg-pale/60 p-3">
@@ -238,12 +244,12 @@ export function SettingsPage({
               <div className="text-[11px] text-muted">
                 Academy Data · {(data.students || []).length} students · {(data.demos || []).length} demos · {(data.tasks || []).length} tasks · {(data.events || []).length} events
               </div>
-              {onReloadSeed && !confirmSeedReset && (
+              {canEdit && onReloadSeed && !confirmSeedReset && (
                 <Button size="sm" variant="ghost" onClick={() => setConfirmSeedReset(true)}>
                   <RefreshCw size={13} /> Reset to Default Data
                 </Button>
               )}
-              {onReloadSeed && confirmSeedReset && (
+              {canEdit && onReloadSeed && confirmSeedReset && (
                 <div className="flex items-center gap-1.5">
                   <Button size="sm" variant="secondary" onClick={() => setConfirmSeedReset(false)}>
                     Cancel

@@ -27,7 +27,7 @@ export function resolveMember({ user, memberRow, users } = {}) {
   const email = lower(user.email);
   const local = (users || []).find((u) => lower(u.email) === email) || null;
   const metadata = user.user_metadata || {};
-  const role = memberRow?.role || local?.role || metadata.role || 'Attendance';
+  const role = memberRow?.role || local?.role || metadata.role || 'Viewer';
   const status = memberRow?.status || local?.status || 'Active';
 
   return {

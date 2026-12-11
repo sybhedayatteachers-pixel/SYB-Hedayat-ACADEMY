@@ -26,6 +26,7 @@ import {
   getPendingAttendance,
 } from '../lib/syncEngine.js';
 import { Badge, Button, Card, CardHeader, EmptyState, SortControl, StatCard, TimeTag } from './ui.jsx';
+import { usePermissions } from '../lib/permissions.js';
 
 const AGENDA_SORTS = [
   { key: 'time', label: 'Time', type: 'time', getValue: (s) => s.time },
@@ -75,6 +76,7 @@ export function OverviewPage({
   onQuickMark,
   onToggleTaskStatus,
 }) {
+  const { canEdit } = usePermissions();
   const today = todayISO();
   const nextWeek = shiftDate(today, 7);
   const greeting = getGreetingPKT();
@@ -195,33 +197,37 @@ export function OverviewPage({
           <Button variant="soft" onClick={() => askPrompt("Give me today's full academy briefing including urgent tasks and upcoming events")}>
             <Sparkles size={15} /> Daily Summary
           </Button>
-          <Button
-            variant="secondary"
-            onClick={() =>
-              setModal({
-                type: 'record',
-                table: 'tasks',
-                record: { dueDate: today, priority: 'High', status: 'To Do', category: 'Operations', assignee: 'Admin' },
-              })
-            }
-          >
-            <CheckSquare size={15} /> + Task
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={() =>
-              setModal({
-                type: 'record',
-                table: 'events',
-                record: { date: today, time: '17:00', end: '17:30', status: 'Scheduled', category: 'Academy Event' },
-              })
-            }
-          >
-            <CalendarRange size={15} /> + Event
-          </Button>
-          <Button variant="primary" onClick={() => setModal({ type: 'quick-add' })}>
-            <Plus size={16} /> Add new
-          </Button>
+          {canEdit && (
+            <>
+              <Button
+                variant="secondary"
+                onClick={() =>
+                  setModal({
+                    type: 'record',
+                    table: 'tasks',
+                    record: { dueDate: today, priority: 'High', status: 'To Do', category: 'Operations', assignee: 'Admin' },
+                  })
+                }
+              >
+                <CheckSquare size={15} /> + Task
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() =>
+                  setModal({
+                    type: 'record',
+                    table: 'events',
+                    record: { date: today, time: '17:00', end: '17:30', status: 'Scheduled', category: 'Academy Event' },
+                  })
+                }
+              >
+                <CalendarRange size={15} /> + Event
+              </Button>
+              <Button variant="primary" onClick={() => setModal({ type: 'quick-add' })}>
+                <Plus size={16} /> Add new
+              </Button>
+            </>
+          )}
         </div>
       </div>
 
@@ -311,9 +317,11 @@ export function OverviewPage({
                 title="Your day is clear"
                 sub="No classes, demos, or events are scheduled for today."
                 action={
-                  <Button variant="secondary" onClick={() => setModal({ type: 'quick-add' })}>
-                    <Plus size={14} /> Add booking or event
-                  </Button>
+                  canEdit ? (
+                    <Button variant="secondary" onClick={() => setModal({ type: 'quick-add' })}>
+                      <Plus size={14} /> Add booking or event
+                    </Button>
+                  ) : null
                 }
               />
             ) : (
@@ -584,7 +592,7 @@ export function OverviewPage({
                   sub: 'Open daily attendance & unmarked classes',
                   onClick: () => go('Attendance'),
                 },
-              ].map((item) => {
+              ].filter((item) => canEdit || item.title === 'Mark attendance').map((item) => {
                 const Icon = item.icon;
                 return (
                   <button

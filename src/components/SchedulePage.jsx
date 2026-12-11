@@ -16,6 +16,7 @@ import { WEEKDAYS, prettyDate, shiftDate, todayISO } from '../lib/constants.js';
 import { sortItems, toggleSortState } from '../lib/sorting.js';
 import { getDaySessions } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, TimeTag } from './ui.jsx';
+import { usePermissions } from '../lib/permissions.js';
 
 const SCHEDULE_SORTS = {
   Daily: [
@@ -59,6 +60,7 @@ export function SchedulePage({
   fileRef,
   askPrompt,
 }) {
+  const { canEdit } = usePermissions();
   const today = todayISO();
   const [tab, setTab] = useState(initialTab);
   const [date, setDate] = useState(today);
@@ -168,14 +170,16 @@ export function SchedulePage({
                 </Button>
               </>
             )}
-            <Button
-              variant="primary"
-              onClick={() =>
-                setModal(tab === 'Daily' ? { type: 'quick-add' } : { type: 'record', table: 'slots' })
-              }
-            >
-              <Plus size={15} /> {tab === 'Daily' ? 'Add Class / Demo' : 'Add Weekly Class'}
-            </Button>
+            {canEdit && (
+              <Button
+                variant="primary"
+                onClick={() =>
+                  setModal(tab === 'Daily' ? { type: 'quick-add' } : { type: 'record', table: 'slots' })
+                }
+              >
+                <Plus size={15} /> {tab === 'Daily' ? 'Add Class / Demo' : 'Add Weekly Class'}
+              </Button>
+            )}
           </>
         }
       />
@@ -324,9 +328,11 @@ export function SchedulePage({
                 title={`Nothing scheduled for ${prettyDate(date)}`}
                 sub="Add a class booking, book a demo, or change the teacher filter."
                 action={
-                  <Button variant="secondary" onClick={() => setModal({ type: 'quick-add' })}>
-                    <Plus size={14} /> Add Class / Demo
-                  </Button>
+                  canEdit ? (
+                    <Button variant="secondary" onClick={() => setModal({ type: 'quick-add' })}>
+                      <Plus size={14} /> Add Class / Demo
+                    </Button>
+                  ) : null
                 }
               />
             ) : (
@@ -522,9 +528,11 @@ export function SchedulePage({
                 title="No weekly classes match"
                 sub="Add a weekly class or clear your search filter."
                 action={
-                  <Button variant="primary" onClick={() => setModal({ type: 'record', table: 'slots' })}>
-                    <Plus size={14} /> Add Weekly Class
-                  </Button>
+                  canEdit ? (
+                    <Button variant="primary" onClick={() => setModal({ type: 'record', table: 'slots' })}>
+                      <Plus size={14} /> Add Weekly Class
+                    </Button>
+                  ) : null
                 }
               />
             ) : (
@@ -542,16 +550,20 @@ export function SchedulePage({
                         </div>
                       </div>
                       <div className="flex shrink-0 gap-1">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => setModal({ type: 'record', table: 'slots', record: slot })}
-                        >
-                          Edit
-                        </Button>
-                        <Button size="sm" variant="danger" onClick={() => onDeleteSlot(slot)}>
-                          <Trash2 size={13} />
-                        </Button>
+                        {canEdit && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => setModal({ type: 'record', table: 'slots', record: slot })}
+                            >
+                              Edit
+                            </Button>
+                            <Button size="sm" variant="danger" onClick={() => onDeleteSlot(slot)}>
+                              <Trash2 size={13} />
+                            </Button>
+                          </>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -600,18 +612,22 @@ export function SchedulePage({
                                   <Check size={13} /> Activate
                                 </Button>
                               )}
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() =>
-                                  setModal({ type: 'record', table: 'slots', record: slot })
-                                }
-                              >
-                                Edit
-                              </Button>
-                              <Button size="sm" variant="danger" onClick={() => onDeleteSlot(slot)}>
-                                <Trash2 size={13} />
-                              </Button>
+                              {canEdit && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() =>
+                                      setModal({ type: 'record', table: 'slots', record: slot })
+                                    }
+                                  >
+                                    Edit
+                                  </Button>
+                                  <Button size="sm" variant="danger" onClick={() => onDeleteSlot(slot)}>
+                                    <Trash2 size={13} />
+                                  </Button>
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>

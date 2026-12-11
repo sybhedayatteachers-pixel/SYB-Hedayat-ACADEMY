@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { prettyDate } from '../lib/constants.js';
 import { Badge, Button, Card, EmptyState, PageHeader, StatCard, TimeTag } from './ui.jsx';
+import { usePermissions } from '../lib/permissions.js';
 
 const TYPE_TABS = [
   ['all', 'All Issues'],
@@ -27,6 +28,7 @@ export function IssuesPage({
   onMarkAttendance,
   askPrompt,
 }) {
+  const { canEdit } = usePermissions();
   const [typeFilter, setTypeFilter] = useState('all');
   const [teacherFilter, setTeacherFilter] = useState('All');
   const [timeFilter, setTimeFilter] = useState('all');
@@ -100,7 +102,7 @@ export function IssuesPage({
         </div>
       </div>
 
-      {item.record && (
+      {item.record && canEdit && (
         <div className="flex items-center justify-end">
           <Button
             size="sm"
@@ -296,20 +298,24 @@ export function IssuesPage({
                       <b>{prettyDate(conflict.date)}</b>? Mark their attendance to free this time for the demo:
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => onMarkAttendance(conflict.absenceTarget, 'studentMark', 'Absent')}
-                      >
-                        Mark Absent
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => onMarkAttendance(conflict.absenceTarget, 'studentMark', 'Excused')}
-                      >
-                        Mark Excused
-                      </Button>
+                      {canEdit && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => onMarkAttendance(conflict.absenceTarget, 'studentMark', 'Absent')}
+                          >
+                            Mark Absent
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => onMarkAttendance(conflict.absenceTarget, 'studentMark', 'Excused')}
+                          >
+                            Mark Excused
+                          </Button>
+                        </>
+                      )}
                     </div>
                   </div>
                 )}

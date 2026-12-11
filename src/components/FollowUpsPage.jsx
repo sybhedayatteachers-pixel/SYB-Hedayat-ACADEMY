@@ -29,6 +29,7 @@ import {
   checkTeacherWeeklyAvailability,
   getFollowUpPipeline,
 } from '../lib/syncEngine.js';
+import { usePermissions } from '../lib/permissions.js';
 import {
   Badge,
   Button,
@@ -537,6 +538,7 @@ export function FollowUpsPage({
   onNotify,
   askPrompt,
 }) {
+  const { canEdit } = usePermissions();
   const [filter, setFilter] = useState('All');
   const [query, setQuery] = useState('');
   const [confirmItem, setConfirmItem] = useState(null);
@@ -586,9 +588,11 @@ export function FollowUpsPage({
             <Button variant="secondary" onClick={() => askPrompt?.('Review all follow-ups awaiting payment and suggest who to message today.')}>
               <Sparkles size={15} /> Ask Assistant
             </Button>
-            <Button variant="primary" onClick={() => setAddOpen(true)}>
-              <Plus size={15} /> Add Follow-up
-            </Button>
+            {canEdit && (
+              <Button variant="primary" onClick={() => setAddOpen(true)}>
+                <Plus size={15} /> Add Follow-up
+              </Button>
+            )}
           </>
         }
       />
@@ -779,13 +783,15 @@ export function FollowUpsPage({
 
                   {/* Action Buttons */}
                   <div className="flex flex-wrap items-center gap-2 lg:max-w-[340px] lg:justify-end">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => setConfirmItem(item)}
-                    >
-                      <UserCheck size={14} /> Confirm Payment & Enroll
-                    </Button>
+                    {canEdit && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => setConfirmItem(item)}
+                      >
+                        <UserCheck size={14} /> Confirm Payment &amp; Enroll
+                      </Button>
+                    )}
                     <Button
                       variant="secondary"
                       size="sm"
@@ -793,7 +799,7 @@ export function FollowUpsPage({
                     >
                       <Copy size={14} /> Copy Payment Info
                     </Button>
-                    {item.category !== 'awaiting-payment' && (
+                    {canEdit && item.category !== 'awaiting-payment' && (
                       <Button
                         variant="soft"
                         size="sm"
@@ -802,23 +808,27 @@ export function FollowUpsPage({
                         <PhoneCall size={14} /> Move to Follow-ups
                       </Button>
                     )}
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => setEditItem(item)}
-                    >
-                      <Edit3 size={14} /> Edit
-                    </Button>
-                    <Button
-                      variant="danger"
-                      size="sm"
-                      onClick={() => {
-                        setNotJoiningItem(item);
-                        setNotJoiningReason('');
-                      }}
-                    >
-                      <UserX size={14} /> Not Joining
-                    </Button>
+                    {canEdit && (
+                      <>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setEditItem(item)}
+                        >
+                          <Edit3 size={14} /> Edit
+                        </Button>
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          onClick={() => {
+                            setNotJoiningItem(item);
+                            setNotJoiningReason('');
+                          }}
+                        >
+                          <UserX size={14} /> Not Joining
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
