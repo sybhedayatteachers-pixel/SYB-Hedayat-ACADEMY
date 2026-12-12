@@ -2,46 +2,84 @@
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
-  CheckCircle2,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  Image,
   LoaderCircle,
   LogOut,
   MessageCircle,
-  Phone,
+  MoreVertical,
+  Paperclip,
   QrCode,
   RefreshCw,
   Search,
   Send,
+  ShieldCheck,
+  Smile,
+  Trash2,
+  Users,
 } from 'lucide-react';
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader } from './ui.jsx';
 import { usePermissions } from '../lib/permissions.js';
 
 const API_BASE = (import.meta.env.VITE_WHATSAPP_BOT_API || '/api/whatsapp').replace(/\/+$/, '');
 const api = (p) => `${API_BASE}${p}`;
+const EMOJIS = ['😊', '👍', '🙏', '❤️', '✅', '⏰', '📚', ' Assalamu Alaikum'];
 
-function fmtTs(ts) {
+function fmtTime(ts) {
   if (!ts) return '';
-  try { return new Date(ts).toLocaleString('en-PK', { timeZone: 'Asia/Karachi', hour12: true, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); } catch { return ts; }
+  try {
+    return new Date(ts).toLocaleTimeString('en-PK', { timeZone: 'Asia/Karachi', hour: 'numeric', minute: '2-digit', hour12: true });
+  } catch { return ''; }
+}
+function fmtDay(ts) {
+  if (!ts) return '';
+  try {
+    const d = new Date(ts);
+    const today = new Date();
+    const day = (x) => x.toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' });
+    if (day(d) === day(today)) return 'Today';
+    const y = new Date(today); y.setDate(y.getDate() - 1);
+    if (day(d) === day(y)) return 'Yesterday';
+    return d.toLocaleDateString('en-PK', { timeZone: 'Asia/Karachi', month: 'short', day: 'numeric', year: 'numeric' });
+  } catch { return ''; }
 }
 function jidLabel(jid = '') {
   const s = String(jid);
   if (s.endsWith('@g.us')) return s.replace(/@g\.us$/i, '');
-  return s.replace(/@s\.whatsapp\.net$/i, '').replace(/@lid$/i, '');
+  return s.replace(/@s\.whatsapp\.net$/i, '').replace(/@lid$/i, '').replace(/^\+/, '');
 }
 function isGroup(jid = '') { return String(jid).endsWith('@g.us'); }
+
+function Avatar({ jid, size = 'md', group = false }) {
+  const cls = size === 'lg' ? 'size-11' : 'size-10';
+  return (
+    <div className={`${cls} grid shrink-0 place-items-center rounded-full bg-mint text-brand`}>
+      {group ? <Users size={size === 'lg' ? 19 : 17} /> : <MessageCircle size={size === 'lg' ? 19 : 17} />}
+    </div>
+  );
+}
 
 export function WhatsAppInboxPage({ onNotify }) {
   const { canEdit, canManageStaff } = usePermissions();
   const canControl = canEdit || canManageStaff;
+
   const [status, setStatus] = useState(null);
   const [chats, setChats] = useState([]);
   const [activeJid, setActiveJid] = useState('');
+  const [messages, setMessages] = useState([]);
   const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('All');
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const bottomRef = useRef(null);
+
+  const connected = status?.status === 'connected';
 
   const load = async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -54,9 +92,10 @@ export function WhatsAppInboxPage({ onNotify }) {
       const cJson = await cRes.json().catch(() => ({}));
       if (!sRes.ok) throw new Error(sJson.error || 'Could not load WhatsApp status');
       setStatus(sJson);
-      setChats(Array.isArray(cJson.chats) ? cJson.chats : []);
+      const list = Array.isArray(cJson.chats) ? cJson.chats : [];
+      setChats(list);
       setError('');
-      if (!activeJid && Array.isArray(cJson.chats) && cJson.chats[0]) setActiveJid(cJson.chats[0].jid);
+      if (!activeJid && list[0]) setActiveJid(list[0].jid);
     } catch (e) {
       setError(e?.message || 'Could not reach WhatsApp service.');
     } finally {
@@ -71,34 +110,51 @@ export function WhatsAppInboxPage({ onNotify }) {
     (async () => {
       if (!status?.qr) { setQrDataUrl(''); return; }
       try {
-        const url = await QRCode.toDataURL(status.qr, { margin: 1, width: 260, color: { dark: '#174d3f', light: '#ffffff' } });
+        const url = await QRCode.toDataURL(status.qr, { margin: 1, width: 240, color: { dark: '#128C7E', light: '#ffffff' } });
         if (!cancelled) setQrDataUrl(url);
       } catch { if (!cancelled) setQrDataUrl(''); }
     })();
     return () => { cancelled = true; };
   }, [status?.qr]);
 
-  const filtered = useMemo(() => {
+  useEffect(() => {
+    if (!activeJid) { setMessages([]); return; }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(api(`/api/messages?jid=${encodeURIComponent(activeJid)}&limit=300`), { cache: 'no-store' });
+        const json = await res.json().catch(() => ({}));
+        if (!cancelled && res.ok) setMessages(Array.isArray(json.messages) ? json.messages : []);
+      } catch { if (!cancelled) setMessages([]); }
+    })();
+    return () => { cancelled = true; };
+  }, [activeJid, status?.updatedAt]);
+
+  const filteredChats = useMemo(() => {
+    let list = chats;
+    if (filter === 'Unread') list = list.filter((c) => c.unread > 0);
+    if (filter === 'Groups') list = list.filter((c) => isGroup(c.jid));
     const q = query.trim().toLowerCase();
-    if (!q) return chats;
-    return chats.filter((c) => jidLabel(c.jid).toLowerCase().includes(q) || String(c.lastText || '').toLowerCase().includes(q));
-  }, [chats, query]);
+    if (q) list = list.filter((c) => jidLabel(c.jid).toLowerCase().includes(q) || String(c.lastText || '').toLowerCase().includes(q));
+    return list;
+  }, [chats, filter, query]);
 
-  const activeChat = useMemo(() => chats.find((c) => c.jid === activeJid) || filtered[0] || null, [chats, activeJid, filtered]);
+  const activeChat = useMemo(() => chats.find((c) => c.jid === activeJid) || filteredChats[0] || null, [chats, activeJid, filteredChats]);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ block: 'end' }); }, [activeChat?.jid, activeChat?.messages?.length]);
-
-  const connected = status?.status === 'connected';
+  useEffect(() => { bottomRef.current?.scrollIntoView({ block: 'end' }); }, [activeJid, messages.length]);
 
   const send = async () => {
     if (!canControl) return;
-    const msg = draft.trim();
+    const text = draft.trim();
     const jid = activeChat?.jid;
-    if (!jid || !msg) return;
+    if (!jid || !text) return;
     setBusy('send');
     try {
-      const number = jidLabel(jid);
-      const res = await fetch(api('/api/send'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ number, message: msg }) });
+      const res = await fetch(api('/api/send'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ number: jidLabel(jid), message: text }),
+      });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.ok === false) throw new Error(json.error || 'Could not send message');
       setDraft('');
@@ -110,7 +166,7 @@ export function WhatsAppInboxPage({ onNotify }) {
 
   const logout = async () => {
     if (!canControl) return;
-    if (!confirm('Log out WhatsApp session? You will need to scan QR again.')) return;
+    if (!confirm('Log out this WhatsApp session? You will need to scan the QR code again.')) return;
     setBusy('logout');
     try {
       const res = await fetch(api('/api/logout'), { method: 'POST' });
@@ -122,19 +178,26 @@ export function WhatsAppInboxPage({ onNotify }) {
     finally { setBusy(''); }
   };
 
+  const openOfficialWeb = () => window.open('https://web.whatsapp.com', '_blank', 'noopener,noreferrer');
+
+  let lastDay = '';
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <PageHeader
-        eyebrow="WHATSAPP WEB"
+        eyebrow="WHATSAPP INBOX"
         title="WhatsApp Inbox"
-        sub="Use WhatsApp here inside the academy desk. Same login as the bot — scan once and both stay connected."
+        sub="Your WhatsApp Web inside the academy desk. Scan once here — this inbox and the bot stay connected on the same session."
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${connected ? 'bg-mint text-brand border-brand/15' : 'bg-[#f7f1e5] text-gold border-gold/20'}`}>
               <span className={`size-1.5 rounded-full ${connected ? 'bg-brand' : 'bg-gold'}`} />
               {connected ? 'Connected' : (status?.status || 'Connecting')}
             </span>
-            <Button variant="secondary" size="sm" onClick={() => load()}><RefreshCw size={14} className={loading && !status ? 'animate-spin' : ''} /> Refresh</Button>
+            <Button variant="secondary" size="sm" onClick={openOfficialWeb}>
+              <ExternalLink size={14} /> Open WhatsApp Web
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => load()}><RefreshCw size={14} /> Refresh</Button>
           </div>
         }
       />
@@ -148,115 +211,172 @@ export function WhatsAppInboxPage({ onNotify }) {
 
       {!connected && (
         <Card>
-          <CardHeader title="Connect WhatsApp" sub="Scan this QR once. After that, this inbox and the bot both stay logged in on the same WhatsApp session." action={canControl ? <Button variant="danger" size="sm" onClick={logout} disabled={busy==='logout'}>{busy==='logout'?<LoaderCircle size={14} className="animate-spin"/>:<LogOut size={14}/>}Log out</Button> : null} />
-          <div className="flex flex-col items-center gap-4 p-5 sm:flex-row sm:items-start">
-            <div className="flex min-h-[280px] w-full max-w-[300px] items-center justify-center rounded-2xl border border-line bg-pale/50 p-4">
-              {qrDataUrl ? <img src={qrDataUrl} alt="WhatsApp QR code" className="h-auto w-full max-w-[260px] rounded-xl bg-white p-2" /> : (
-                <div className="text-center text-muted"><QrCode size={28} className="mx-auto" /><p className="mt-3 text-sm font-bold text-ink">Waiting for QR code</p><p className="mt-1 text-xs">Make sure the bot service is running.</p></div>
+          <CardHeader
+            title="Connect WhatsApp"
+            sub="Scan this QR once with WhatsApp → Linked Devices → Link a Device. After that, this inbox and the bot use the same session."
+            action={canControl ? <Button variant="danger" size="sm" onClick={logout} disabled={busy === 'logout'}>{busy === 'logout' ? <LoaderCircle size={14} className="animate-spin" /> : <LogOut size={14} />} Log out</Button> : null}
+          />
+          <div className="flex flex-col gap-5 p-5 sm:flex-row">
+            <div className="flex min-h-[250px] w-full max-w-[270px] items-center justify-center rounded-2xl border border-line bg-pale/50 p-4">
+              {qrDataUrl ? <img src={qrDataUrl} alt="WhatsApp QR code" className="h-auto w-full max-w-[240px] rounded-xl bg-white p-2" /> : (
+                <div className="text-center text-muted"><QrCode size={28} className="mx-auto" /><p className="mt-3 text-sm font-bold text-ink">Waiting for QR code</p><p className="mt-1 text-xs">Make sure the Oracle bot service is running.</p></div>
               )}
             </div>
             <div className="space-y-2 text-xs text-ink">
               <p className="text-[11px] font-bold uppercase tracking-widest text-muted">How to connect</p>
               <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">1</span><span>Open WhatsApp on your phone.</span></div>
-              <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">2</span><span>Go to <b>Linked Devices</b> → <b>Link a Device</b>.</span></div>
-              <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">3</span><span>Scan the QR. This same session powers the bot and this inbox.</span></div>
-              <p className="mt-3 rounded-lg border border-line bg-pale/60 p-2 text-[11px] text-muted">Note: manual messages work here. WhatsApp voice/video calling is not available inside this web panel; use your phone/WhatsApp app for calls.</p>
+              <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">2</span><span>Go to <b>Menu → Linked Devices → Link a Device</b>.</span></div>
+              <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">3</span><span>Scan this QR. Bot + Inbox will both be logged in.</span></div>
+              <p className="mt-3 rounded-lg border border-line bg-pale/60 p-2 text-[11px] leading-relaxed text-muted">
+                For voice/video calls, use the <b>Open WhatsApp Web</b> button — calls are not supported inside this embedded panel. WhatsApp Web is a separate linked device, so it needs its own one-time scan.
+              </p>
             </div>
           </div>
         </Card>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
-        <Card className="min-w-0 overflow-hidden">
-          <CardHeader title="Chats" sub="Recent WhatsApp conversations" action={<Badge status="Active">{filtered.length}</Badge>} />
-          <div className="border-b border-line p-3">
-            <label className="flex h-9 items-center gap-2 rounded-lg border border-line bg-pale px-3 text-xs text-muted focus-within:border-brand/30 focus-within:bg-white">
-              <Search size={14} />
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search number or message..." className="w-full bg-transparent text-ink outline-none placeholder:text-muted" />
-            </label>
+      <div className="grid min-h-[560px] gap-0 overflow-hidden rounded-2xl border border-line bg-white shadow-[0_2px_16px_rgba(23,77,63,0.06)] lg:h-[calc(100vh-15rem)] lg:grid-cols-[360px_minmax(0,1fr)]">
+        {/* Chat list */}
+        <div className="flex min-h-0 flex-col border-b border-line lg:border-b-0 lg:border-r">
+          <div className="flex shrink-0 items-center gap-3 border-b border-line bg-[#f0f2f5] px-4 py-3">
+            <Avatar jid="me" />
+            <div className="min-w-0 flex-1">
+              <b className="block truncate text-sm font-bold text-ink">WhatsApp</b>
+              <span className="block text-[10px] text-muted">Web inbox · same session as bot</span>
+            </div>
+            <button type="button" title="Open official WhatsApp Web" onClick={openOfficialWeb} className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-white hover:text-brand">
+              <ExternalLink size={16} />
+            </button>
+            {canControl && (
+              <button type="button" title="Log out WhatsApp" onClick={logout} disabled={busy === 'logout'} className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-white hover:text-danger disabled:opacity-40">
+                {busy === 'logout' ? <LoaderCircle size={15} className="animate-spin" /> : <LogOut size={15} />}
+              </button>
+            )}
           </div>
-          <div className="max-h-[560px] overflow-y-auto">
-            {filtered.length === 0 ? (
-              <div className="p-4"><EmptyState icon={MessageCircle} title="No chats yet" sub="Incoming and outgoing WhatsApp chats will appear here." /></div>
-            ) : filtered.map((c) => {
+
+          <div className="shrink-0 border-b border-line p-3">
+            <label className="flex h-9 items-center gap-2 rounded-lg bg-[#f0f2f5] px-3 text-xs text-muted focus-within:bg-white focus-within:ring-1 focus-within:ring-brand/20">
+              <Search size={14} />
+              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search or start a new chat" className="w-full bg-transparent text-ink outline-none placeholder:text-muted" />
+            </label>
+            <div className="mt-2 flex gap-1.5">
+              {['All', 'Unread', 'Groups'].map((f) => (
+                <button key={f} type="button" onClick={() => setFilter(f)} className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${filter === f ? 'bg-brand text-white' : 'bg-pale text-muted hover:bg-mint hover:text-brand'}`}>
+                  {f}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            {loading && !status ? (
+              <div className="flex h-full items-center justify-center"><LoaderCircle size={22} className="animate-spin text-brand" /></div>
+            ) : filteredChats.length === 0 ? (
+              <div className="p-4"><EmptyState icon={MessageCircle} title="No chats yet" sub="Messages will appear here once WhatsApp is connected and receives a message." /></div>
+            ) : filteredChats.map((c) => {
               const active = activeChat?.jid === c.jid;
+              const label = c.name || jidLabel(c.jid);
               return (
-                <button key={c.jid} type="button" onClick={() => setActiveJid(c.jid)} className={`flex w-full items-start gap-3 border-b border-line px-4 py-3 text-left transition hover:bg-pale/70 ${active ? 'bg-mint/40' : 'bg-white'}`}>
-                  <div className={`mt-0.5 grid size-9 shrink-0 place-items-center rounded-full ${active ? 'bg-brand text-white' : 'bg-pale text-brand'}`}>
-                    {isGroup(c.jid) ? <UsersIcon /> : <Phone size={15} />}
-                  </div>
+                <button key={c.jid} type="button" onClick={() => setActiveJid(c.jid)} className={`flex w-full items-center gap-3 border-b border-line/60 px-3 py-3 text-left transition hover:bg-[#f0f2f5] ${active ? 'bg-mint/60' : 'bg-white'}`}>
+                  <Avatar jid={c.jid} group={isGroup(c.jid)} />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <b className="truncate text-xs font-semibold text-ink">{jidLabel(c.jid)}</b>
-                      <span className="ml-auto shrink-0 text-[10px] text-muted">{fmtTs(c.lastTs)}</span>
+                      <b className="truncate text-[13px] font-semibold text-ink">{label}</b>
+                      <span className="ml-auto shrink-0 text-[10px] text-muted">{fmtTime(c.lastTs)}</span>
                     </div>
-                    <p className="mt-0.5 truncate text-[11px] text-muted">{c.lastDirection === 'out' ? 'You: ' : ''}{c.lastText || '—'}</p>
+                    <div className="mt-0.5 flex items-center gap-2">
+                      <p className="truncate text-[11px] text-muted">{c.lastDirection === 'out' ? '✓ ' : ''}{c.lastText || '—'}</p>
+                      {c.unread > 0 && <span className="ml-auto grid size-5 shrink-0 place-items-center rounded-full bg-brand text-[10px] font-bold text-white">{c.unread}</span>}
+                    </div>
                   </div>
                 </button>
               );
             })}
           </div>
-        </Card>
+        </div>
 
-        <Card className="min-w-0 overflow-hidden">
-          <CardHeader
-            title={activeChat ? jidLabel(activeChat.jid) : 'Select a chat'}
-            sub={activeChat ? `${activeChat.messages?.length || 0} messages in this conversation` : 'Choose a conversation to view and reply.'}
-            action={activeChat ? <Badge status="Active">{isGroup(activeChat.jid) ? 'Group' : 'Chat'}</Badge> : null}
-          />
-          <div className="flex h-[560px] flex-col">
-            <div className="min-h-0 flex-1 overflow-y-auto bg-pale/30 p-4">
-              {!activeChat ? (
-                <div className="flex h-full items-center justify-center"><EmptyState icon={MessageCircle} title="No chat selected" sub="Select a chat from the left to read and send messages." /></div>
-              ) : (activeChat.messages || []).length === 0 ? (
-                <div className="flex h-full items-center justify-center"><EmptyState icon={MessageCircle} title="No messages" sub="No messages in this chat yet." /></div>
-              ) : (
-                <div className="space-y-2">
-                  {(activeChat.messages || []).map((m, idx) => {
-                    const out = m.direction === 'out';
-                    return (
-                      <div key={`${m.ts}-${idx}`} className={`flex ${out ? 'justify-end' : 'justify-start'}`}>
-                        <div className={`max-w-[85%] rounded-2xl px-3 py-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ${out ? 'rounded-br-md bg-mint text-ink' : 'rounded-bl-md border border-line bg-white text-ink'}`}>
-                          <p className="whitespace-pre-wrap break-words text-xs leading-relaxed">{m.text}</p>
-                          <div className={`mt-1 text-[10px] ${out ? 'text-brand/70' : 'text-muted'}`}>{fmtTs(m.ts)}</div>
+        {/* Chat panel */}
+        <div className="flex min-h-0 flex-col bg-[#efeae2]">
+          {!activeChat ? (
+            <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+              <div className="grid size-24 place-items-center rounded-full bg-white/70 text-brand shadow-sm"><MessageCircle size={44} strokeWidth={1.4} /></div>
+              <b className="mt-5 font-display text-lg font-bold text-ink">WhatsApp Inbox</b>
+              <p className="mt-1 max-w-sm text-xs leading-relaxed text-muted">Select a chat on the left to read and reply. Messages here use the same WhatsApp connection as the SYB bot.</p>
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                <Button variant="secondary" size="sm" onClick={openOfficialWeb}><ExternalLink size={14} /> Open WhatsApp Web</Button>
+                {connected && <Badge status="Connected">Connected</Badge>}
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex shrink-0 items-center gap-3 border-b border-line bg-[#f0f2f5] px-4 py-2.5">
+                <Avatar jid={activeChat.jid} group={isGroup(activeChat.jid)} />
+                <div className="min-w-0 flex-1">
+                  <b className="block truncate text-[13px] font-bold text-ink">{activeChat.name || jidLabel(activeChat.jid)}</b>
+                  <span className="block text-[10px] text-muted">{connected ? 'online' : 'connecting...'} · {isGroup(activeChat.jid) ? 'group' : 'tap for info'}</span>
+                </div>
+                <button type="button" title="Refresh messages" onClick={() => load(true)} className="grid size-8 place-items-center rounded-lg text-muted hover:bg-white hover:text-brand"><RefreshCw size={15} /></button>
+                <button type="button" title="Open in official WhatsApp Web" onClick={openOfficialWeb} className="grid size-8 place-items-center rounded-lg text-muted hover:bg-white hover:text-brand"><ExternalLink size={15} /></button>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">
+                {messages.length === 0 ? (
+                  <div className="flex h-full items-center justify-center text-xs text-muted">No messages in this chat yet.</div>
+                ) : messages.map((m, idx) => {
+                  const out = m.direction === 'out';
+                  const day = fmtDay(m.ts);
+                  const showDay = day && day !== lastDay;
+                  lastDay = day;
+                  return (
+                    <React.Fragment key={`${m.ts}-${idx}`}>
+                      {showDay && <div className="my-3 flex justify-center"><span className="rounded-lg bg-[#d9fdd3] px-3 py-1 text-[10px] font-semibold text-[#4a6b57] shadow-sm">{day}</span></div>}
+                      <div className={`mb-2 flex ${out ? 'justify-end' : 'justify-start'}`}>
+                        <div className={`max-w-[80%] rounded-lg px-3 py-1.5 shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${out ? 'rounded-tr-none bg-[#d9fdd3]' : 'rounded-tl-none bg-white'}`}>
+                          <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[#1f2c24]">{m.text}</p>
+                          <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-[#667781]">
+                            {fmtTime(m.ts)} {out && <Check size={12} className="text-[#53bdeb]" />}
+                          </div>
                         </div>
                       </div>
-                    );
-                  })}
-                  <div ref={bottomRef} />
+                    </React.Fragment>
+                  );
+                })}
+                <div ref={bottomRef} />
+              </div>
+
+              <div className="shrink-0 border-t border-line bg-[#f0f2f5] px-3 py-2.5">
+                {emojiOpen && (
+                  <div className="mb-2 flex flex-wrap gap-1 rounded-xl border border-line bg-white p-2">
+                    {EMOJIS.map((e) => (
+                      <button key={e} type="button" onClick={() => { setDraft((d) => `${d}${e}`); setEmojiOpen(false); }} className="rounded-lg px-2 py-1 text-lg hover:bg-pale">{e}</button>
+                    ))}
+                  </div>
+                )}
+                <div className="flex items-end gap-2 rounded-xl bg-white px-2 py-1.5 shadow-sm">
+                  <button type="button" title="Emoji" onClick={() => setEmojiOpen((o) => !o)} className="grid size-9 shrink-0 place-items-center rounded-full text-muted hover:bg-pale hover:text-brand"><Smile size={18} /></button>
+                  <button type="button" title="Attachments" onClick={() => onNotify?.('Send photos and files from the official WhatsApp Web (button above).')} className="grid size-9 shrink-0 place-items-center rounded-full text-muted hover:bg-pale hover:text-brand"><Paperclip size={18} /></button>
+                  <textarea
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
+                    rows={1}
+                    placeholder={connected ? 'Type a message' : 'Connect WhatsApp first...'}
+                    disabled={!connected || !canControl}
+                    className="max-h-24 min-h-[36px] flex-1 resize-none bg-transparent py-2 text-[13px] text-ink outline-none placeholder:text-muted disabled:opacity-50"
+                  />
+                  <button type="button" title="Send" onClick={send} disabled={!connected || !canControl || !draft.trim() || busy === 'send'} className="grid size-9 shrink-0 place-items-center rounded-full bg-brand text-white shadow-sm transition hover:bg-brand-2 disabled:opacity-40">
+                    {busy === 'send' ? <LoaderCircle size={15} className="animate-spin" /> : <Send size={16} />}
+                  </button>
                 </div>
-              )}
-            </div>
-            <div className="border-t border-line bg-white p-3">
-              <div className="flex items-end gap-2">
-                <textarea
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
-                  rows={2}
-                  placeholder={connected ? (activeChat ? `Message ${jidLabel(activeChat.jid)}...` : 'Select a chat first...') : 'Connect WhatsApp to send messages...'}
-                  disabled={!connected || !activeChat || !canControl}
-                  className="min-h-[44px] w-full resize-none rounded-xl border border-line bg-pale px-3 py-2 text-[13px] text-ink outline-none transition focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint disabled:opacity-60"
-                />
-                <Button variant="primary" onClick={send} disabled={!connected || !activeChat || !canControl || !draft.trim() || busy === 'send'} className="h-11 shrink-0 px-4">
-                  {busy === 'send' ? <LoaderCircle size={15} className="animate-spin" /> : <Send size={15} />}
-                  Send
-                </Button>
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-muted">
+                  <span>{canControl ? 'Enter to send · Shift+Enter for a new line' : 'Sign in with an authorized account to send.'}</span>
+                  <span className="inline-flex items-center gap-1"><ShieldCheck size={11} className="text-brand" /> Same login as bot</span>
+                </div>
               </div>
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted">
-                <span>{canControl ? 'Enter to send. Shift+Enter for new line.' : 'Sign in with an authorized account to send messages.'}</span>
-                <span className="inline-flex items-center gap-1"><CheckCircle2 size={11} className={connected ? 'text-brand' : 'text-muted'} /> Same WhatsApp session as the bot</span>
-              </div>
-            </div>
-          </div>
-        </Card>
+            </>
+          )}
+        </div>
       </div>
     </div>
-  );
-}
-
-function UsersIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
   );
 }

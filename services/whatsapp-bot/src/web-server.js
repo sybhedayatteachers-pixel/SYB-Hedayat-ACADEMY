@@ -89,6 +89,14 @@ export function startWebServer({ port, botState, config, onLogout, onSend }) {
       return sendJson(res, 200, { ok: true, chats });
     }
 
+    if (req.method === "GET" && url.pathname === "/api/messages") {
+      const jid = String(url.searchParams.get("jid") || "").trim();
+      if (!jid) return sendJson(res, 400, { ok: false, error: "jid is required" });
+      const limit = Number(url.searchParams.get("limit") || 300);
+      const messages = typeof botState.getMessages === "function" ? botState.getMessages(jid, limit) : [];
+      return sendJson(res, 200, { ok: true, jid, messages });
+    }
+
     if (req.method === "GET" && url.pathname === "/api/events") {
       // Server-Sent Events for live updates
       res.writeHead(200, {

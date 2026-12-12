@@ -1,0 +1,12 @@
+[Unit]
+Description=SYB Hedayat WhatsApp Web (Chrome + noVNC)
+After=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=ubuntu
+ExecStart=/home/ubuntu/wa-web/start.sh
+
+[Install]
+WantedBy=multi-user.target

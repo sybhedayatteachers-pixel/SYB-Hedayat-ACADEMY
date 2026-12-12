@@ -45,7 +45,6 @@ export async function startWhatsAppBot(config, botState) {
     const currentTask = previousTask
       .then(async () => {
         log("info", `[IN] ${jid}: ${text}`);
-        botState?.addMessage("in", jid, text);
         await sock.sendPresenceUpdate("composing", jid);
 
         if (config.replyDelayMs > 0) {
@@ -139,9 +138,24 @@ export async function startWhatsAppBot(config, botState) {
     });
 
     sock.ev.on("messages.upsert", async ({ messages, type }) => {
-      if (type !== "notify" || !Array.isArray(messages)) return;
+      if (!Array.isArray(messages)) return;
 
       for (const msg of messages) {
+        if (!msg?.message || msg.key?.remoteJid === "status@broadcast") continue;
+        const jid = msg.key?.remoteJid;
+        if (!jid) continue;
+
+        // Record every message (incl. own + groups + media) for the web inbox.
+        const caption = extractMessageText(msg);
+        const msgType = Object.keys(msg.message || {})[0] || "message";
+        const text = caption || (msgType === "conversation" ? "" : `[${msgType.replace("Message", "")}]`);
+        const sender = msg.key?.fromMe ? "SYB Hedayat" : "";
+        if (text) botState?.addMessage(msg.key?.fromMe ? "out" : "in", jid, text, sender);
+
+        if (type !== "notify") {
+          // History sync messages must not trigger AI auto-replies.
+          continue;
+        }
         handleIncomingMessage(sock, msg);
       }
     });

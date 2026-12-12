@@ -10,7 +10,7 @@ export function createBotState() {
   const recentMessages = [];
   const listeners = new Set();
   const MAX_LOGS = 200;
-  const MAX_MESSAGES = 300;
+  const MAX_MESSAGES = 2000;
 
   function snapshot() {
     return {
@@ -19,7 +19,7 @@ export function createBotState() {
       lastError,
       connectedAt,
       logs: logs.slice(-50),
-      recentMessages: recentMessages.slice(-30),
+      recentMessages: recentMessages.slice(-40),
       updatedAt: new Date().toISOString()
     };
   }
@@ -57,11 +57,12 @@ export function createBotState() {
     emit();
   }
 
-  function addMessage(direction, jid, text) {
+  function addMessage(direction, jid, text, name = "") {
     recentMessages.push({
       ts: new Date().toISOString(),
       direction,
       jid,
+      name: String(name || ""),
       text: String(text).slice(0, 1000)
     });
     if (recentMessages.length > MAX_MESSAGES) {
@@ -74,16 +75,26 @@ export function createBotState() {
     const map = new Map();
     for (const m of recentMessages) {
       const jid = m.jid || "unknown";
-      const prev = map.get(jid) || { jid, lastText: "", lastTs: "", lastDirection: "in", messages: [] };
+      const prev = map.get(jid) || { jid, name: "", lastText: "", lastTs: "", lastDirection: "in", unread: 0, messages: [] };
       prev.lastText = m.text;
       prev.lastTs = m.ts;
       prev.lastDirection = m.direction;
+      if (m.name) prev.name = m.name;
+      if (m.direction === "in") prev.unread += 1;
       prev.messages.push(m);
       map.set(jid, prev);
     }
     return Array.from(map.values())
-      .map((c) => ({ ...c, messages: c.messages.slice(-80) }))
+      .map((c) => ({ ...c, messages: c.messages.slice(-200) }))
       .sort((a, b) => String(b.lastTs).localeCompare(String(a.lastTs)));
+  }
+
+  function getMessages(jid, limit = 300) {
+    const cleanJid = String(jid || "").trim();
+    if (!cleanJid) return [];
+    return recentMessages
+      .filter((m) => m.jid === cleanJid)
+      .slice(-Math.min(Math.max(Number(limit) || 300, 1), 500));
   }
 
   function subscribe(fn) {
@@ -99,6 +110,7 @@ export function createBotState() {
     setQr,
     addMessage,
     getChats,
+    getMessages,
     subscribe,
     getStatus: () => status,
     getQr: () => qr

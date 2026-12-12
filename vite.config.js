@@ -81,6 +81,12 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/api\/whatsapp/, ''),
       },
+      '/api/wa-web': {
+        target: 'http://140.245.2.93:6080',
+        changeOrigin: true,
+        ws: true,
+        rewrite: (p) => p.replace(/^\/api\/wa-web/, ''),
+      },
     },
   },
 });
