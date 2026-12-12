@@ -5,6 +5,7 @@
   getContentType,
   useMultiFileAuthState
 } from "@whiskeysockets/baileys";
+import { rm } from "node:fs/promises";
 import { Boom } from "@hapi/boom";
 import pino from "pino";
 import qrcode from "qrcode-terminal";
@@ -420,6 +421,34 @@ export async function startWhatsAppBot(config, botState, store) {
     markRead(jid) {
       store?.markRead(jid);
       return { ok: true };
+    },
+    async relink() {
+      // Logs out and wipes the saved session, then reconnects so a fresh QR
+      // appears. Scanning again triggers WhatsApp's full history sync.
+      shouldReconnect = false;
+      try {
+        if (currentSock) await currentSock.logout();
+      } catch {
+        // Session may already be invalid.
+      }
+      try {
+        currentSock?.end?.(undefined);
+      } catch {
+        // Ignore close errors.
+      }
+      try {
+        await rm("auth_info_baileys", { recursive: true, force: true });
+      } catch (err) {
+        log("error", `[RELINK] Could not clear session: ${err.message}`);
+      }
+      store?.reset?.();
+      botState?.setStatus("connecting", { qr: null, lastError: null });
+      shouldReconnect = true;
+      connect().catch((err) => {
+        log("error", `[RELINK] Reconnect failed: ${err.message}`);
+        botState?.setStatus("error", { lastError: err.message });
+      });
+      return { ok: true, message: "Session cleared. Scan the new QR code to import chats." };
     },
     jidToNumber,
     numberToJid

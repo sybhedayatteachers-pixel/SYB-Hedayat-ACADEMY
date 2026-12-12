@@ -12,6 +12,7 @@ import {
   pktDateTimeToIso,
   reconcileZoomEvents,
 } from '../src/lib/zoom.js';
+import { describeAiAction, executeAiAction } from '../src/lib/aiEngine.js';
 
 async function testBackendStatus() {
   const request = new Request('http://localhost/api/zoom?action=status');
@@ -196,8 +197,40 @@ function testAttendanceReconcile() {
   console.log('ok - attendance waits when only one person joined');
 }
 
+function testAgentActions() {
+  const data = {
+    version: 5,
+    demos: [
+      { id: 'D1', name: 'Hira Ahmed', date: '2026-12-12', time: '17:00', teacher: 'Ustad Bilal' },
+    ],
+    students: [],
+    teachers: [{ id: 'T1', name: 'Ustad Bilal', zoom: 'bilal@example.com' }],
+    zoomMeetings: [],
+    sessions: [],
+  };
+  const action = {
+    action: 'create_zoom_meeting',
+    kind: 'Demo',
+    demoId: 'D1',
+    teacher: 'Ustad Bilal',
+    date: '2026-12-12',
+    time: '17:00',
+    duration: 30,
+    sendLinks: true,
+  };
+  const description = describeAiAction(action, data).join(' ');
+  assert.match(description, /Hira Ahmed/);
+  assert.match(description, /Ustad Bilal/);
+  const res = executeAiAction(action, data);
+  assert.equal(res.ok, true, res.summary);
+  assert.equal(res.sideEffects[0].type, 'create_zoom_meeting');
+  assert.equal(res.sideEffects[0].payload.demoId, 'D1');
+  console.log('ok - agent create_zoom_meeting action + description');
+}
+
 await testBackendStatus();
 await testWebhookValidation();
 testClientHelpers();
 testAttendanceReconcile();
+testAgentActions();
 console.log('\nAll Zoom self-tests passed.');

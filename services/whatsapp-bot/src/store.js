@@ -186,6 +186,13 @@ export function createWhatsAppStore(logger = console) {
     scheduleSave();
   }
 
+  function reset() {
+    chats.clear();
+    contacts.clear();
+    dirty = true;
+    saveNow();
+  }
+
   function getChats() {
     return Array.from(chats.values())
       .map((c) => {
@@ -233,6 +240,7 @@ export function createWhatsAppStore(logger = console) {
     addMessage,
     setMessageStatus,
     markRead,
+    reset,
     getChats,
     getMessages,
     mediaPath,

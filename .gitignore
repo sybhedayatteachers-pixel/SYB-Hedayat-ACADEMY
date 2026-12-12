@@ -11,3 +11,6 @@ services/whatsapp-bot/.env
 services/whatsapp-bot/auth_info_baileys/
 services/whatsapp-bot/node_modules/
 
+
+# Wrangler local runtime state
+.wrangler/

@@ -5828,6 +5828,39 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
       break;
     }
 
+    case 'Zoom Meetings': {
+      const pastZoom = (data.zoomMeetings || []).filter(
+        (m) =>
+          !m.attendanceApplied &&
+          !m.hostedOutside &&
+          (m.status === 'Ended' || (m.date && m.date < today))
+      );
+      for (const m of pastZoom.slice(0, 5)) {
+        push({
+          id: `zoom-att-${m.id}`,
+          severity: 'warning',
+          badge: 'Attendance',
+          title: `${m.studentName || 'Student'} - Zoom attendance not marked`,
+          detail: `${m.topic || 'Zoom meeting'}${m.date ? ` on ${prettyDate(m.date)}` : ''}${m.teacher ? ` with ${m.teacher}` : ''}. Sync from Zoom or mark it manually.`,
+          fixLabel: 'Open Zoom',
+          action: { type: 'go', page: 'Zoom Meetings' },
+        });
+      }
+      const noLink = (data.zoomMeetings || []).filter((m) => !m.joinUrl && !m.hostedOutside);
+      if (noLink.length) {
+        push({
+          id: 'zoom-no-link',
+          severity: 'warning',
+          badge: 'No Link',
+          title: `${noLink.length} Zoom meeting${noLink.length === 1 ? '' : 's'} without a join link`,
+          detail: 'Open the meeting and create or reconnect it on Zoom.',
+          fixLabel: 'Open Zoom',
+          action: { type: 'go', page: 'Zoom Meetings' },
+        });
+      }
+      break;
+    }
+
     case 'Issues': {
       for (const c of conflicts.filter((x) => x.isUpcoming).slice(0, 5)) {
         const target = c.itemB.record ? c.itemB : c.itemA;

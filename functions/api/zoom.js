@@ -392,7 +392,14 @@ async function handleDisconnect(request, env) {
   if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
   await deleteStoredSettings(env);
   tokenCache = { key: '', token: '', expiresAt: 0 };
-  return jsonResponse({ ok: true, configured: false, message: 'Zoom disconnected.' });
+  const status = await getStatus(env);
+  return jsonResponse({
+    ...status,
+    ok: true,
+    message: status.configured
+      ? 'App credentials removed. Zoom is still configured by the server environment.'
+      : 'Zoom disconnected.',
+  });
 }
 
 function buildMeetingPayload(input = {}) {

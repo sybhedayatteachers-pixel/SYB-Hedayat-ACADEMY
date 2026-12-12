@@ -46,6 +46,10 @@ async function main() {
     },
     onMarkRead: (jid) => {
       store.markRead(jid);
+    },
+    onRelink: async () => {
+      if (!botHandle) throw new Error("Bot not started");
+      return botHandle.relink();
     }
   });
 

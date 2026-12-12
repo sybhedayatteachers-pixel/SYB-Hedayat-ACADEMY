@@ -85,9 +85,17 @@ export function findZoomMeeting(data, id) {
   return zoomMeetings(data).find((m) => m.id === id || m.zoomId === String(id)) || null;
 }
 
-export function resolveMeetingTarget(data, { kind = 'Demo', demoId = '', studentId = '' } = {}) {
+export function resolveMeetingTarget(
+  data,
+  { kind = 'Demo', demoId = '', demoName = '', studentId = '', studentName = '' } = {}
+) {
   if (kind === 'Demo') {
-    const demo = (data?.demos || []).find((d) => d.id === demoId) || null;
+    const demo =
+      (data?.demos || []).find((d) => d.id === demoId) ||
+      (data?.demos || []).find(
+        (d) => normalize(d.name) && normalize(d.name) === normalize(demoName || studentName)
+      ) ||
+      null;
     return {
       demo,
       student: demo ? findStudentFor(data?.students || [], demo.name) : null,
@@ -98,7 +106,10 @@ export function resolveMeetingTarget(data, { kind = 'Demo', demoId = '', student
       teacherName: demo?.teacher || '',
     };
   }
-  const student = (data?.students || []).find((s) => s.id === studentId) || null;
+  const student =
+    (data?.students || []).find((s) => s.id === studentId) ||
+    findStudentFor(data?.students || [], studentId || studentName) ||
+    null;
   return {
     demo: null,
     student,

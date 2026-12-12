@@ -2,6 +2,8 @@
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { onRequestGet, onRequestOptions, onRequestPost } from './functions/api/ai.js';
+import { onRequestPost as onInvitePost } from './functions/api/invite.js';
+import { handleMembersRequest } from './functions/api/members.js';
 import { handleZoomRequest } from './functions/api/zoom.js';
 
 function localAiProxyPlugin() {
@@ -129,13 +131,62 @@ function localZoomProxyPlugin() {
   };
 }
 
+function localStaffProxyPlugin() {
+  let envVars = {};
+  const forwardTo = async (req, res, handler, targetPath) => {
+    try {
+      const method = (req.method || 'GET').toUpperCase();
+      const url = new URL(`${targetPath}${req.url || ''}`, 'http://localhost');
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = chunks.length ? Buffer.concat(chunks) : undefined;
+      const headers = { 'content-type': req.headers['content-type'] || 'application/json' };
+      if (req.headers.authorization) headers.authorization = req.headers.authorization;
+
+      const webReq = new Request(url.toString(), {
+        method,
+        headers,
+        body: ['GET', 'HEAD'].includes(method) ? undefined : body,
+      });
+      const response = await handler({ request: webReq, env: envVars });
+      res.statusCode = response.status;
+      response.headers.forEach((value, key) => res.setHeader(key, value));
+      const text = await response.text();
+      res.end(text);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ error: err?.message || 'Local staff access proxy error' }));
+      } else {
+        res.end();
+      }
+    }
+  };
+
+  return {
+    name: 'local-staff-proxy',
+    configResolved(config) {
+      envVars = loadEnv(config.mode, config.root, '');
+    },
+    configureServer(server) {
+      server.middlewares.use('/api/invite', (req, res) =>
+        forwardTo(req, res, onInvitePost, '/api/invite')
+      );
+      server.middlewares.use('/api/members', (req, res) =>
+        forwardTo(req, res, handleMembersRequest, '/api/members')
+      );
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const whatsappBotTarget = env.WHATSAPP_BOT_PROXY_TARGET || 'http://140.245.2.93:3000';
   const whatsappWebTarget = env.WHATSAPP_WEB_PROXY_TARGET || 'http://140.245.2.93:6080';
 
   return {
-    plugins: [react(), tailwindcss(), localAiProxyPlugin(), localZoomProxyPlugin()],
+    plugins: [react(), tailwindcss(), localAiProxyPlugin(), localZoomProxyPlugin(), localStaffProxyPlugin()],
     server: {
       proxy: {
         '/api/whatsapp': {

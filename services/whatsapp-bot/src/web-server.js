@@ -83,7 +83,7 @@ function parseDataUrl(dataUrl) {
  * Starts the HTTP server that serves the bot dashboard, the inbox API, and media.
  * @param {{ port: number, botState: any, config: any, store?: any, onLogout?: () => Promise<void>, onSend?: Function, onSendMedia?: Function, onMarkRead?: Function }} options
  */
-export function startWebServer({ port, botState, config, store, onLogout, onSend, onSendMedia, onMarkRead }) {
+export function startWebServer({ port, botState, config, store, onLogout, onSend, onSendMedia, onMarkRead, onRelink }) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
@@ -223,6 +223,16 @@ export function startWebServer({ port, botState, config, store, onLogout, onSend
         return sendJson(res, 200, { ok: true, result });
       } catch (err) {
         return sendJson(res, 500, { ok: false, error: err.message || "Failed to send media" });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/relink") {
+      if (!onRelink) return sendJson(res, 400, { ok: false, error: "Relink not supported" });
+      try {
+        const result = await onRelink();
+        return sendJson(res, 200, { ok: true, result });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: err.message });
       }
     }
 

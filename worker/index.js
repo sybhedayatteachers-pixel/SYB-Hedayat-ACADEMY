@@ -1,5 +1,6 @@
 import { onRequestGet, onRequestOptions, onRequestPost } from '../functions/api/ai.js';
 import { onRequestPost as onInvitePost } from '../functions/api/invite.js';
+import { handleMembersRequest } from '../functions/api/members.js';
 import { handleZoomRequest } from '../functions/api/zoom.js';
 
 const DEFAULT_WHATSAPP_BOT_URL = 'http://140.245.2.93:3000';
@@ -124,6 +125,10 @@ export default {
         status: 405,
         headers: { 'content-type': 'application/json' },
       });
+    }
+
+    if (pathname === '/api/members' || pathname === '/api/members/') {
+      return handleMembersRequest({ request, env });
     }
 
     if (pathname === '/api/zoom' || pathname.startsWith('/api/zoom/')) {

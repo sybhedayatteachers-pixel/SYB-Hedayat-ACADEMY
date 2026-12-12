@@ -248,7 +248,10 @@ export function RecordsPage({
   askPrompt,
 }) {
   const cfg = TABLES[table];
-  const { canEdit, canManageStaff } = usePermissions();
+  const { canEdit, canManageStaff, can, canEditTable } = usePermissions();
+  const canModifyTable = table === 'users' ? canManageStaff : (canEditTable ? canEditTable(table) : canEdit);
+  const canDeleteInTable = table === 'users' ? canManageStaff : (can ? can('deleteRecords') : canEdit);
+  const canManageBackups = can ? can('manageBackups') : canEdit;
   const Icon = cfg.icon;
   const sortCfg = useMemo(() => getTableSortConfig(table), [table]);
   const [secondaryFilter, setSecondaryFilter] = useState('All');
@@ -314,7 +317,8 @@ export function RecordsPage({
   }, [table, rows]);
 
   const visible = useMemo(() => {
-    const filtered = rows
+    const safeRows = Array.isArray(rows) ? rows.filter((r) => r && typeof r === 'object') : [];
+    const filtered = safeRows
       .filter(
         (r) =>
           !query.trim() ||
@@ -573,14 +577,14 @@ export function RecordsPage({
                 <Button variant="secondary" onClick={() => exportTable(table)}>
                   <ArrowDownToLine size={14} /> Export
                 </Button>
-                {canEdit && (
+                {canManageBackups && (
                   <Button variant="secondary" onClick={() => fileRef.current?.click()}>
                     <FileUp size={14} /> Import
                   </Button>
                 )}
               </>
             )}
-            {(table === 'users' ? canManageStaff : canEdit) && (
+            {canModifyTable && (
               <Button
                 variant="primary"
                 onClick={() =>
@@ -719,7 +723,7 @@ export function RecordsPage({
                     <Sparkles size={13} /> Ask AI
                   </Button>
                 )}
-                {canEdit && onBulkUpdate && table === 'students' && (
+                {canModifyTable && onBulkUpdate && table === 'students' && (
                   <>
                     <Button
                       size="sm"
@@ -743,7 +747,7 @@ export function RecordsPage({
                     </Button>
                   </>
                 )}
-                {canEdit && onBulkUpdate && table === 'demos' && (
+                {canModifyTable && onBulkUpdate && table === 'demos' && (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -755,7 +759,7 @@ export function RecordsPage({
                     Mark Done
                   </Button>
                 )}
-                {canEdit && onBulkUpdate && table === 'leads' && (
+                {canModifyTable && onBulkUpdate && table === 'leads' && (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -779,7 +783,7 @@ export function RecordsPage({
                 >
                   <ArrowDownToLine size={13} /> Export selected
                 </Button>
-                {table !== 'users' && canEdit && (
+                {table !== 'users' && canDeleteInTable && (
                   <Button
                     size="sm"
                     variant="danger"
@@ -813,7 +817,7 @@ export function RecordsPage({
                   : 'Add your first item or import a spreadsheet.'
               }
               action={
-                !rows.length && (table === 'users' ? canManageStaff : canEdit) ? (
+                !rows.length && canModifyTable ? (
                   <Button
                     variant="primary"
                     onClick={() =>
@@ -954,7 +958,7 @@ export function RecordsPage({
                           ))}
                           <td className="px-3 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center justify-end gap-1">
-                              {table === 'demos' && canEdit && onQuickSave && (
+                              {table === 'demos' && canModifyTable && onQuickSave && (
                                 <select
                                   aria-label={`Demo status for ${name}`}
                                   value={row.status || 'Scheduled'}
@@ -972,7 +976,7 @@ export function RecordsPage({
                                   )}
                                 </select>
                               )}
-                              {table === 'demos' && canEdit && row.enrollment !== 'Enrolled' && onEnrollFromDemo && (
+                              {table === 'demos' && canModifyTable && row.enrollment !== 'Enrolled' && onEnrollFromDemo && (
                                 <button
                                   type="button"
                                   title="Enroll student from this demo"
@@ -982,7 +986,7 @@ export function RecordsPage({
                                   <GraduationCap size={13} />
                                 </button>
                               )}
-                              {table === 'leads' && canEdit && row.status !== 'Converted' && onConvertLeadToDemo && (
+                              {table === 'leads' && canModifyTable && row.status !== 'Converted' && onConvertLeadToDemo && (
                                 <button
                                   type="button"
                                   title="Book demo from this lead"
@@ -1023,7 +1027,7 @@ export function RecordsPage({
                                   <ExternalLink size={12} />
                                 </a>
                               )}
-                              {(table === 'users' ? canManageStaff : canEdit) && table !== 'users' && (
+                              {canModifyTable && table !== 'users' && (
                                 <button
                                   type="button"
                                   title={`Edit ${name}`}

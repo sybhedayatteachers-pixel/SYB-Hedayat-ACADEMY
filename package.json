@@ -22,5 +22,8 @@
     "@vitejs/plugin-react": "^4.3.4",
     "tailwindcss": "^4.3.5",
     "vite": "^6.0.7"
+  },
+  "allowScripts": {
+    "workerd@1.20261208.1": true
   }
 }

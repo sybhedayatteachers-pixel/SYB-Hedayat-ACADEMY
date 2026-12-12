@@ -100,8 +100,9 @@ import { PaymentDetailsPage } from './components/PaymentDetailsPage.jsx';
 import { CoursesPage } from './components/CoursesPage.jsx';
 import { TeacherPayoutsPage } from './components/TeacherPayoutsPage.jsx';
 import { RecordsPage } from './components/RecordsPage.jsx';
-import { ImportModal, InviteModal, QuickAddModal, RecordFormModal } from './components/Modals.jsx';
+import { ImportModal, QuickAddModal, RecordFormModal } from './components/Modals.jsx';
 import { SettingsPage } from './components/SettingsPage.jsx';
+import { StaffAccessPage, StaffAccountModal } from './components/StaffAccessPage.jsx';
 import { WhatsAppBotPage } from './components/WhatsAppBotPage.jsx';
 import { WhatsAppInboxPage } from './components/WhatsAppInboxPage.jsx';
 import { ZoomPage } from './components/ZoomPage.jsx';
@@ -125,10 +126,13 @@ import {
 import { Toast, useBodyScrollLock } from './components/ui.jsx';
 import {
   PermissionsProvider,
+  TABLE_PERMISSION_MAP,
   canEditData,
+  canEditTable,
   canManageStaff,
   canRemoveMember,
   canViewAllHistories,
+  hasMemberPermission,
   resolveMember,
 } from './lib/permissions.js';
 import {
@@ -149,6 +153,63 @@ function readStore() {
     // Fall back to seed
   }
   return { data: hydrateAndRepairData(seed), mode: 'local' };
+}
+
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps) {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="mx-auto my-8 max-w-lg rounded-2xl border border-danger/25 bg-white p-6 text-center shadow-sm">
+          <div className="mx-auto mb-3 grid size-11 place-items-center rounded-xl bg-danger/10 text-danger">
+            <AlertTriangle size={20} />
+          </div>
+          <h2 className="font-display text-base font-bold text-ink">
+            Could not open this section
+          </h2>
+          <p className="mt-1.5 text-xs leading-relaxed text-muted">
+            {this.state.error?.message || 'An unexpected issue interrupted this view.'}
+          </p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            {this.props.onGoHome && (
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ error: null });
+                  this.props.onGoHome();
+                }}
+                className="inline-flex h-9 items-center justify-center rounded-lg bg-brand px-3.5 text-xs font-semibold text-white transition hover:bg-brand-2"
+              >
+                Back to Dashboard
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => this.setState({ error: null })}
+              className="inline-flex h-9 items-center justify-center rounded-lg border border-line bg-white px-3.5 text-xs font-semibold text-ink transition hover:bg-pale"
+            >
+              Try again
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 // A change request (update/edit/delete/...) plus a "done" claim in the reply
@@ -264,6 +325,7 @@ function App() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [previewMode, setPreviewMode] = useState(false);
   const [zoomStatus, setZoomStatus] = useState({ configured: false, loading: true, account: null });
+  const [staffDirectoryState, setStaffDirectoryState] = useState({ loading: false, error: '' });
   const lastSavedAtRef = useRef(0);
   const skipNextUploadRef = useRef(false);
 
@@ -499,13 +561,22 @@ function App() {
       isAdmin,
       canManageStaff: isAdmin,
       isGuest: member.isGuest,
+      can: (permKey) => hasMemberPermission(member, permKey, hasCloudAuth),
+      canEditTable: (table) => canEditTable(member, table, hasCloudAuth),
     }),
-    [member, canEdit, isAdmin]
+    [member, canEdit, isAdmin, hasCloudAuth]
   );
 
   const guardEdit = () => {
     if (canEdit) return true;
     setToast('Sign in with an authorized account to make changes.');
+    return false;
+  };
+
+  const guardPerm = (permKey, actionLabel = 'make this change') => {
+    if (!guardEdit()) return false;
+    if (!permKey || hasMemberPermission(member, permKey, hasCloudAuth)) return true;
+    setToast(`Your ${member.role} access does not allow ${actionLabel}.`);
     return false;
   };
 
@@ -599,6 +670,7 @@ function App() {
         'WhatsApp Inbox',
         'WhatsApp Bot',
         'Zoom Meetings',
+        'Staff Access',
       ].includes(page)
     ) {
       return null;
@@ -761,7 +833,14 @@ function App() {
 
   // --- Data Handlers ---
   function saveRecord(table, record) {
-    if (!guardEdit()) return false;
+    if (table === 'users') {
+      if (!isAdmin) {
+        setToast('Only an administrator can manage staff access.');
+        return false;
+      }
+    } else if (!guardPerm(TABLE_PERMISSION_MAP[table], `edit ${TABLES[table]?.title?.toLowerCase() || 'records'}`)) {
+      return false;
+    }
     const prevSnapshot = data;
     const res = upsertRecord(data, table, record);
     if (!res.ok) {
@@ -783,7 +862,7 @@ function App() {
   }
 
   function handleQuickSave(table, record) {
-    if (!guardEdit()) return false;
+    if (!guardPerm(TABLE_PERMISSION_MAP[table], `update ${TABLES[table]?.title?.toLowerCase() || 'records'}`)) return false;
     const prevSnapshot = data;
     const res = upsertRecord(data, table, record);
     if (!res.ok) {
@@ -797,7 +876,7 @@ function App() {
   }
 
   function handleBulkUpdate(table, ids, patch) {
-    if (!guardEdit()) return;
+    if (!guardPerm(TABLE_PERMISSION_MAP[table], `update ${TABLES[table]?.title?.toLowerCase() || 'records'}`)) return;
     const prevSnapshot = data;
     const res = bulkUpdateRecords(data, table, ids, patch);
     if (!res.ok) {
@@ -809,7 +888,7 @@ function App() {
   }
 
   function handleSaveCourse(courseInput) {
-    if (!guardEdit()) return { ok: false };
+    if (!guardPerm('students', 'manage courses')) return { ok: false };
     const prevSnapshot = data;
     const res = upsertCourse(data, courseInput);
     if (!res.ok) {
@@ -827,7 +906,7 @@ function App() {
   }
 
   function handleDeleteCourse(slugOrTitle) {
-    if (!guardEdit()) return;
+    if (!guardPerm('deleteRecords', 'delete courses')) return;
     const prevSnapshot = data;
     const res = deleteCourse(data, slugOrTitle);
     if (!res.ok) {
@@ -839,7 +918,7 @@ function App() {
   }
 
   function handleRestoreCourses() {
-    if (!guardEdit()) return;
+    if (!guardPerm('students', 'restore courses')) return;
     const prevSnapshot = data;
     const res = restoreDefaultCourses(data);
     setData(res.data);
@@ -847,7 +926,7 @@ function App() {
   }
 
   function handleDeleteRecord(table, row) {
-    if (!guardEdit()) return;
+    if (!guardPerm('deleteRecords', 'delete records')) return;
     const prevSnapshot = data;
     setData((prev) => deleteRecordSynced(prev, table, row));
     setSelected(null);
@@ -855,7 +934,7 @@ function App() {
   }
 
   function handleBulkDelete(table, ids) {
-    if (!guardEdit()) return;
+    if (!guardPerm('deleteRecords', 'delete records')) return;
     const prevSnapshot = data;
     let working = data;
     for (const idVal of ids) {
@@ -868,21 +947,21 @@ function App() {
   }
 
   function handleMarkAttendance(row, field, value) {
-    if (!guardEdit()) return;
+    if (!guardPerm('attendance', 'mark attendance')) return;
     const res = markSessionAttendance(data, row, field, value);
     setData(res.data);
     setToast(`${row.name || 'Student'} · ${field === 'studentMark' ? 'student' : 'teacher'} marked ${value}`);
   }
 
   function handleToggleReviewed(row) {
-    if (!guardEdit()) return;
+    if (!guardPerm('attendance', 'confirm attendance')) return;
     const res = toggleSessionReviewed(data, row);
     setData(res.data);
     setToast(`${row.name || 'Student'} · ${res.session?.reviewed ? 'attendance confirmed ✓' : 'confirmation cleared'}`);
   }
 
   function handleToggleConducted(row) {
-    if (!guardEdit()) return;
+    if (!guardPerm('attendance', 'update conducted status')) return;
     const res = toggleSessionConducted(data, row);
     if (!res.ok) {
       setToast(res.error);
@@ -897,7 +976,7 @@ function App() {
   }
 
   function handleApproveSlot(slot) {
-    if (!guardEdit()) return;
+    if (!guardPerm('attendance', 'confirm weekly classes')) return;
     const res = approveReviewSlot(data, slot);
     if (!res.ok) {
       setToast(res.error);
@@ -909,7 +988,7 @@ function App() {
   }
 
   function handleQuickAddTask(taskInput) {
-    if (!guardEdit()) return;
+    if (!guardPerm('messaging', 'add tasks')) return;
     const res = upsertRecord(data, 'tasks', taskInput);
     if (!res.ok) {
       setToast(res.error);
@@ -921,24 +1000,24 @@ function App() {
   }
 
   function handleToggleTaskStatus(taskId, nextStatus) {
-    if (!guardEdit()) return;
+    if (!guardPerm('messaging', 'update tasks')) return;
     const prevSnapshot = data;
     setData((prev) => toggleTaskStatus(prev, taskId, nextStatus));
     notify(nextStatus ? `Task moved to ${nextStatus}` : 'Task status updated', prevSnapshot);
   }
 
   function handleToggleTaskChecklist(taskId, itemId) {
-    if (!guardEdit()) return;
+    if (!guardPerm('messaging', 'update tasks')) return;
     setData((prev) => toggleTaskChecklistItem(prev, taskId, itemId));
   }
 
   function handleAddTaskChecklist(taskId, text) {
-    if (!guardEdit()) return;
+    if (!guardPerm('messaging', 'update tasks')) return;
     setData((prev) => addTaskChecklistItem(prev, taskId, text));
   }
 
   function handleMarkAllPresent(date, teacherName) {
-    if (!guardEdit()) return;
+    if (!guardPerm('attendance', 'mark attendance')) return;
     const prevSnapshot = data;
     const res = markAllPresentForDate(data, date, teacherName);
     setData(res.data);
@@ -946,7 +1025,7 @@ function App() {
   }
 
   function handleCreateDaySessions(date) {
-    if (!guardEdit()) return;
+    if (!guardPerm('attendance', 'load daily classes')) return;
     const res = createSessionsForDate(data, date);
     if (!res.createdCount) {
       setToast('All scheduled classes for this day are already in attendance');
@@ -957,14 +1036,14 @@ function App() {
   }
 
   function handleCreateSingleSession(templateRow, date) {
-    if (!guardEdit()) return;
+    if (!guardPerm('attendance', 'add attendance sessions')) return;
     const res = markSessionAttendance(data, { ...templateRow, date }, 'notes', '');
     setData(res.data);
     setToast(`Added ${templateRow.name} to attendance`);
   }
 
   function handleEnrollFromDemo(demoRow) {
-    if (!guardEdit()) return;
+    if (!guardPerm('students', 'enroll students')) return;
     const res = enrollStudentFromDemo(data, demoRow.id);
     if (!res.ok) {
       setToast(res.error);
@@ -981,7 +1060,7 @@ function App() {
   }
 
   function handleMoveToFollowUp(target) {
-    if (!guardEdit()) return { ok: false };
+    if (!guardPerm('admissions', 'manage follow-ups')) return { ok: false };
     const prevSnapshot = data;
     const res = moveToFollowUp(data, target);
     if (!res.ok) {
@@ -995,7 +1074,7 @@ function App() {
   }
 
   function handleConfirmPaymentAndEnroll(target, paymentData) {
-    if (!guardEdit()) return { ok: false };
+    if (!guardPerm('finance', 'confirm payments')) return { ok: false };
     const prevSnapshot = data;
     const res = confirmPaymentAndEnroll(data, target, paymentData);
     if (!res.ok) {
@@ -1008,7 +1087,7 @@ function App() {
   }
 
   function handleUpdateFollowUp(target, patch) {
-    if (!guardEdit()) return { ok: false };
+    if (!guardPerm('admissions', 'update follow-ups')) return { ok: false };
     const res = updateFollowUpDetails(data, target, patch);
     if (!res.ok) {
       setToast(res.error);
@@ -1020,7 +1099,7 @@ function App() {
   }
 
   function handleMarkFollowUpNotJoining(target, reason) {
-    if (!guardEdit()) return { ok: false };
+    if (!guardPerm('admissions', 'update follow-ups')) return { ok: false };
     const prevSnapshot = data;
     const res = markFollowUpNotJoining(data, target, reason);
     if (!res.ok) {
@@ -1033,7 +1112,7 @@ function App() {
   }
 
   function handleAddFollowUp(form) {
-    if (!guardEdit()) return { ok: false };
+    if (!guardPerm('admissions', 'add follow-ups')) return { ok: false };
     const res = moveToFollowUp(data, {
       ...form,
       payment: 'Pending',
@@ -1064,7 +1143,7 @@ function App() {
       return;
     }
     if (action.type === 'edit_record') {
-      if (canEdit && action.table && action.record) {
+      if (canEditTable(member, action.table, hasCloudAuth) && action.table && action.record) {
         setModal({ type: 'record', table: action.table, record: action.record });
       } else if (action.table && TABLES[action.table]?.title) {
         go(TABLES[action.table].title, { selected: action.record || null });
@@ -1093,7 +1172,7 @@ function App() {
   }
 
   function handleScheduleCoverup(payload) {
-    if (!guardEdit()) return { ok: false };
+    if (!guardPerm('attendance', 'schedule coverup classes')) return { ok: false };
     const res = scheduleCoverupClass(data, payload);
     if (!res.ok) {
       setToast(res.error);
@@ -1121,7 +1200,7 @@ function App() {
   }, [calendarModal, data.students]);
 
   function handleConvertLeadToDemo(leadRow) {
-    if (!guardEdit()) return;
+    if (!guardPerm('admissions', 'book demos from leads')) return;
     const res = convertLeadToDemo(data, leadRow.id);
     if (!res.ok) {
       setToast(res.error);
@@ -1221,7 +1300,26 @@ function App() {
         payload: { ...payload, date, time },
         data,
       });
-      setData((prev) => addZoomMeeting(prev, meeting));
+      setData((prev) => {
+        let next = addZoomMeeting(prev, meeting);
+        if (meeting.kind === 'Class' && meeting.studentId) {
+          next = {
+            ...next,
+            students: (next.students || []).map((s) =>
+              s.id === meeting.studentId ? { ...s, link: meeting.joinUrl || s.link } : s
+            ),
+          };
+        }
+        if (meeting.demoId && meeting.joinUrl) {
+          next = {
+            ...next,
+            demos: (next.demos || []).map((d) =>
+              d.id === meeting.demoId ? { ...d, zoomLink: meeting.joinUrl, link: meeting.joinUrl } : d
+            ),
+          };
+        }
+        return next;
+      });
       setToast(
         `Zoom meeting created for ${meeting.studentName || 'the class'}${res.warnings?.length ? ' (some Zoom invites need attention)' : ''}`
       );
@@ -1287,12 +1385,27 @@ function App() {
 
   async function handleDeleteZoomMeeting(meeting) {
     if (!guardEdit() || !meeting) return;
+    const clearLinks = (prev) => {
+      let next = removeZoomMeeting(prev, meeting.id);
+      if (meeting.joinUrl) {
+        next = {
+          ...next,
+          students: (next.students || []).map((s) =>
+            s.link === meeting.joinUrl ? { ...s, link: '' } : s
+          ),
+          demos: (next.demos || []).map((d) =>
+            d.link === meeting.joinUrl ? { ...d, link: '', zoomLink: '' } : d
+          ),
+        };
+      }
+      return next;
+    };
     try {
       if (meeting.zoomId) await deleteZoomMeeting(meeting.zoomId);
-      setData((prev) => removeZoomMeeting(prev, meeting.id));
+      setData(clearLinks);
       setToast('Zoom meeting deleted');
     } catch (err) {
-      setData((prev) => removeZoomMeeting(prev, meeting.id));
+      setData(clearLinks);
       setToast(`Removed locally. Zoom said: ${err?.message || 'could not delete'}`);
     }
   }
@@ -1312,7 +1425,7 @@ function App() {
 
   // --- Spreadsheet Import / Export ---
   function handleImportFile(file) {
-    if (!file || !guardEdit()) return;
+    if (!file || !guardPerm('manageBackups', 'import spreadsheets')) return;
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
@@ -1405,24 +1518,90 @@ function App() {
     XLSX.writeFile(wb, `SYB-teacher-payouts-${periodLabel}.xlsx`);
   }
 
-  // --- Invite User ---
-  async function inviteUser(person) {
+  // --- Staff Directory, Account Creation & Role Management ---
+  function mergeStaffUsers(existingUsers = [], remoteMembers = []) {
+    const byKey = new Map();
+    for (const u of existingUsers || []) {
+      if (!u || typeof u !== 'object') continue;
+      const k = String(u.email || u.user_id || u.id || '').trim().toLowerCase();
+      if (k) byKey.set(k, u);
+    }
+    const merged = [];
+    const seen = new Set();
+    for (const rm of remoteMembers || []) {
+      if (!rm || typeof rm !== 'object') continue;
+      const k = String(rm.email || rm.user_id || rm.id || '').trim().toLowerCase();
+      if (k) seen.add(k);
+      const prev = k ? byKey.get(k) : null;
+      merged.push({
+        ...(prev || {}),
+        ...rm,
+        id: rm.id || rm.user_id || prev?.id,
+        user_id: rm.user_id || rm.id || prev?.user_id,
+      });
+    }
+    for (const [k, u] of byKey.entries()) {
+      if (!seen.has(k)) merged.push(u);
+    }
+    return merged;
+  }
+
+  async function refreshStaffDirectory({ silent = false } = {}) {
+    if (!backend || !authState.user) return { ok: false };
+    setStaffDirectoryState({ loading: true, error: '' });
+    try {
+      const { data: sessionData } = await backend.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        setStaffDirectoryState({ loading: false, error: '' });
+        return { ok: false };
+      }
+      const response = await fetch('/api/members', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('Staff directory service is currently unavailable.');
+      }
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || 'Could not load staff directory.');
+      }
+      const membersList = Array.isArray(result.members) ? result.members : [];
+      setData((prev) => ({
+        ...prev,
+        users: mergeStaffUsers(prev.users, membersList),
+      }));
+      setStaffDirectoryState({ loading: false, error: '' });
+      return { ok: true, members: membersList };
+    } catch (err) {
+      const msg = err?.message || 'Unable to load staff directory.';
+      setStaffDirectoryState({ loading: false, error: silent ? '' : msg });
+      if (!silent) setToast(msg);
+      return { ok: false, error: msg };
+    }
+  }
+
+  async function createStaffMember(person) {
     if (!isAdmin) {
-      setToast('Only an administrator can create team accounts.');
-      return;
+      const msg = 'Only an administrator can create staff accounts.';
+      setToast(msg);
+      return { ok: false, error: msg };
     }
     if (!backend || !authState.user) {
-      setToast('Please sign in before inviting staff members');
-      return;
+      const msg = 'Please sign in as an administrator before creating staff accounts.';
+      setToast(msg);
+      return { ok: false, error: msg };
     }
     const { data: sessionData } = await backend.auth.getSession();
     const token = sessionData.session?.access_token;
     if (!token) {
-      setToast('Sign in again to invite users');
-      return;
+      const msg = 'Sign in again to create staff accounts.';
+      setToast(msg);
+      return { ok: false, error: msg };
     }
     try {
-      const response = await fetch('/api/invite', {
+      const response = await fetch('/api/members', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1430,22 +1609,82 @@ function App() {
         },
         body: JSON.stringify(person),
       });
-      const result = await response.json();
+      const result = await response.json().catch(() => ({}));
       if (!response.ok) {
-        setToast(result.error || 'Could not send invitation');
-        return;
+        const msg = result.error || 'Could not create staff account.';
+        setToast(msg);
+        return { ok: false, error: msg };
       }
       setData((prev) => ({
         ...prev,
-        users: [{ ...result, id: result.id }, ...(prev.users || []).filter((u) => u.email !== result.email)],
+        users: mergeStaffUsers(prev.users, [{ ...result, id: result.id || result.user_id }]),
       }));
-      setToast(`Invitation sent to ${result.email}`);
+      setToast(
+        person.mode === 'invite'
+          ? `Invitation sent to ${result.email}`
+          : `Created account for ${result.name || result.email}`
+      );
+      return { ok: true, member: result };
     } catch {
-      setToast('Unable to send invitation right now. Please try again later.');
+      const msg = 'Unable to reach the staff access service right now.';
+      setToast(msg);
+      return { ok: false, error: msg };
     }
   }
 
-  // --- Remove Staff Access ---
+  async function updateStaffMember(patch) {
+    if (!isAdmin) {
+      const msg = 'Only an administrator can update staff roles and permissions.';
+      setToast(msg);
+      return { ok: false, error: msg };
+    }
+    if (!backend || !authState.user) {
+      const msg = 'Please sign in as an administrator to manage staff access.';
+      setToast(msg);
+      return { ok: false, error: msg };
+    }
+    const { data: sessionData } = await backend.auth.getSession();
+    const token = sessionData.session?.access_token;
+    if (!token) {
+      const msg = 'Sign in again to manage staff access.';
+      setToast(msg);
+      return { ok: false, error: msg };
+    }
+    try {
+      const response = await fetch('/api/members', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(patch),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const msg = result.error || 'Could not update staff role.';
+        setToast(msg);
+        return { ok: false, error: msg };
+      }
+      setData((prev) => ({
+        ...prev,
+        users: (prev.users || []).map((u) => {
+          const sameId = (u.user_id || u.id) === (result.user_id || result.id);
+          const sameEmail =
+            result.email &&
+            u.email &&
+            String(u.email).toLowerCase() === String(result.email).toLowerCase();
+          return sameId || sameEmail ? { ...u, ...result } : u;
+        }),
+      }));
+      setToast(`Updated access for ${result.name || result.email}`);
+      return { ok: true, member: result };
+    } catch {
+      const msg = 'Unable to reach the staff access service right now.';
+      setToast(msg);
+      return { ok: false, error: msg };
+    }
+  }
+
   async function removeMember(target) {
     if (!canRemoveMember(member, target)) {
       setToast('You cannot remove an administrator or a member with equal or higher access.');
@@ -1465,7 +1704,7 @@ function App() {
       const response = await fetch('/api/members', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ userId: target.id }),
+        body: JSON.stringify({ userId: target.user_id || target.id }),
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -1475,7 +1714,10 @@ function App() {
       setData((prev) => ({
         ...prev,
         users: (prev.users || []).filter(
-          (u) => u.id !== target.id && String(u.email || '').toLowerCase() !== String(target.email || '').toLowerCase()
+          (u) =>
+            u.id !== target.id &&
+            u.user_id !== (target.user_id || target.id) &&
+            String(u.email || '').toLowerCase() !== String(target.email || '').toLowerCase()
         ),
       }));
       setToast(`Removed access for ${target.name || target.email || 'team member'}`);
@@ -2025,6 +2267,7 @@ function App() {
 
   async function runAiSideEffects(sideEffects = []) {
     const results = [];
+    const createdMeetings = [];
     for (const fx of sideEffects || []) {
       if (fx?.type === 'send_whatsapp') {
         const p = fx.payload || {};
@@ -2037,6 +2280,7 @@ function App() {
       }
       if (fx?.type === 'create_zoom_meeting') {
         const res = await handleCreateZoomMeeting(fx.payload || {});
+        if (res.ok && res.meeting) createdMeetings.push(res.meeting);
         results.push(
           res.ok
             ? {
@@ -2047,7 +2291,9 @@ function App() {
         );
       }
       if (fx?.type === 'send_zoom_links') {
-        const meeting = findZoomMeeting(data, fx.payload?.meetingId);
+        const meeting =
+          createdMeetings.find((m) => m.id === fx.payload?.meetingId) ||
+          findZoomMeeting(data, fx.payload?.meetingId);
         const res = await handleSendZoomLinks(meeting, fx.payload?.recipients || ['student', 'teacher']);
         results.push({
           ok: Boolean(res.ok),
@@ -2685,6 +2931,7 @@ function App() {
             </div>
           )}
 
+          <ErrorBoundary resetKey={page} onGoHome={() => go('Dashboard')}>
           <PageIssueBanner
             page={page}
             issues={pageIssues}
@@ -2879,6 +3126,21 @@ function App() {
             />
           )}
 
+          {page === 'Staff Access' && (
+            <StaffAccessPage
+              users={data.users || []}
+              hasCloudAuth={hasCloudAuth}
+              isSignedIn={Boolean(authState.user)}
+              loadingDirectory={staffDirectoryState.loading}
+              directoryError={staffDirectoryState.error}
+              onRefreshMembers={refreshStaffDirectory}
+              onCreateMember={createStaffMember}
+              onUpdateMember={updateStaffMember}
+              onRemoveMember={removeMember}
+              askPrompt={askPrompt}
+            />
+          )}
+
           {page === 'Settings' && (
             <SettingsPage
               data={data}
@@ -2888,12 +3150,15 @@ function App() {
               fileRef={fileRef}
               go={go}
               onReloadSeed={() => {
-                if (!guardEdit()) return;
+                if (!isAdmin) {
+                  setToast('Only an administrator can reset academy data.');
+                  return;
+                }
                 setData(hydrateAndRepairData(seed));
                 setToast('Default academy data restored');
               }}
               onRestoreBackup={(parsed) => {
-                if (!guardEdit()) return;
+                if (!guardPerm('manageBackups', 'restore backups')) return;
                 if (!parsed || !Array.isArray(parsed.students)) {
                   setToast('Invalid backup file');
                   return;
@@ -2905,6 +3170,7 @@ function App() {
               onEnterLogin={() => setPreviewMode(false)}
             />
           )}
+          </ErrorBoundary>
         </div>
       </main>
 
@@ -3050,7 +3316,11 @@ function App() {
         />
       )}
       {modal?.type === 'invite' && isAdmin && (
-        <InviteModal onInvite={inviteUser} onClose={() => setModal(null)} />
+        <StaffAccountModal
+          mode="create"
+          onCreateMember={createStaffMember}
+          onClose={() => setModal(null)}
+        />
       )}
 
       <Toast
@@ -3137,7 +3407,11 @@ function LoginScreen({ email, setEmail, password, setPassword, busy, error, onLo
   );
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+);
 
 
 

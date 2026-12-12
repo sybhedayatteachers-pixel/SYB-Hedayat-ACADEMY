@@ -22,7 +22,8 @@ export function SettingsPage({
   onReloadSeed,
   onRestoreBackup,
 }) {
-  const { canEdit, canManageStaff, member } = usePermissions();
+  const { canEdit, canManageStaff, can, member } = usePermissions();
+  const canManageBackups = can ? can('manageBackups') : canEdit;
   const [aiHealth, setAiHealth] = useState({ loading: true, configured: false, models: [], error: '' });
   const [testingAi, setTestingAi] = useState(false);
   const [aiTestMsg, setAiTestMsg] = useState('');
@@ -196,11 +197,9 @@ export function SettingsPage({
                 <span className="text-[11px] text-muted">Only invited staff can sign in</span>
               </div>
             </div>
-            {canManageStaff && (
-              <Button size="sm" variant="secondary" onClick={() => go('Staff Access')}>
-                Manage Staff
-              </Button>
-            )}
+            <Button size="sm" variant="secondary" onClick={() => go('Staff Access')}>
+              {canManageStaff ? 'Manage Staff' : 'View Staff'}
+            </Button>
           </div>
 
           <input
@@ -236,7 +235,7 @@ export function SettingsPage({
             >
               <Download size={14} /> Save Backup
             </Button>
-            {canEdit && (
+            {canManageBackups && (
               <>
                 <Button size="sm" variant="secondary" onClick={() => backupInputRef.current?.click()}>
                   <Upload size={14} /> Restore Backup
@@ -253,12 +252,12 @@ export function SettingsPage({
               <div className="text-[11px] text-muted">
                 Academy Data · {(data.students || []).length} students · {(data.demos || []).length} demos · {(data.tasks || []).length} tasks · {(data.events || []).length} events
               </div>
-              {canEdit && onReloadSeed && !confirmSeedReset && (
+              {canManageStaff && onReloadSeed && !confirmSeedReset && (
                 <Button size="sm" variant="ghost" onClick={() => setConfirmSeedReset(true)}>
                   <RefreshCw size={13} /> Reset to Default Data
                 </Button>
               )}
-              {canEdit && onReloadSeed && confirmSeedReset && (
+              {canManageStaff && onReloadSeed && confirmSeedReset && (
                 <div className="flex items-center gap-1.5">
                   <Button size="sm" variant="secondary" onClick={() => setConfirmSeedReset(false)}>
                     Cancel

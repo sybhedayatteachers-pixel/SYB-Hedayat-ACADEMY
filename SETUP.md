@@ -154,3 +154,21 @@ A few class times are blank in the spreadsheets (Lisa Ahmed, Raful Khan, Muhamma
 - Mark the student and teacher with **P / A / E**. Each click saves immediately.
 - **Mark all present** records both marks for every row on that day.
 - **Week** shows a seven-day summary. **Overdue** lists past sessions that still need a student mark.
+
+## 12. Zoom integration
+
+1. In the [Zoom App Marketplace](https://marketplace.zoom.us/develop/create), create a **Server-to-Server OAuth** app. Copy its **Account ID**, **Client ID**, and **Client Secret**.
+2. Add the Zoom scopes you need on the app's **Scopes** page. Typical set:
+   - `user:read:user:admin` (read the account / users)
+   - `meeting:write:meeting:admin`, `meeting:read:meeting:admin` (create/read meetings)
+   - `meeting:write:registrant:admin` (invite the teacher/student as registrants)
+   - `report:read:list_meeting_participants:admin` (participant report for attendance)
+   - `meeting:read:participant:admin` (participant webhook events)
+3. Run the Zoom tables from [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor (`zoom_settings`, `zoom_events`).
+4. Add these as **Cloudflare secrets** (or connect from **Zoom Meetings** inside the app while signed in as an Admin):
+   - `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET`
+   - `ZOOM_USER_ID` (optional, default `me`)
+   - `ZOOM_WEBHOOK_SECRET_TOKEN` (Secret Token from the Zoom app's Event Subscriptions)
+5. In the Zoom app, enable **Event Subscriptions** and set the endpoint to `https://YOUR-DOMAIN/api/zoom/webhook` with events `meeting.started`, `meeting.ended`, `meeting.participant_joined`, and `meeting.participant_left`. Click **Validate**.
+6. Open **Zoom Meetings** in the app, create a test meeting, and join it from the student and teacher devices for at least 5 minutes to verify automatic attendance. Classes hosted directly on a teacher's own Zoom account are marked manually in **Attendance**.
+7. Local check: `node scripts/zoom-selftest.mjs`.

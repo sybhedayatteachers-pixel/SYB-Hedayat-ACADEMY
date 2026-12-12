@@ -11,7 +11,7 @@ alwaysApply: true
 
 - **Single Source of Truth**: `AGENTS.md` is the authoritative specification for all project rules, coding standards, and user-defined system requirements across **every AI assistant** (Antigravity, Claude Code, Cursor, Codex, GitHub Copilot, Gemini CLI, OpenCode, Trae, Devin, Windsurf, etc.).
 - **Strict Adherence**: Every rule and requirement in this document is **mandatory** during all development, refactoring, UI changes, and bug fixes.
-- **Immutability Until Changed by User**: Never silently ignore, weaken, bypass, or delete any requirement. Every rule remains in effect indefinitely until the user explicitly instructs a change.
+- **Immutability Until Changed by User**: Never silently ignore, weaken, bypass, or delete a requirement; every rule stays in effect until the user explicitly changes it.
 - **Conflict Handling**: If a new user request conflicts with an existing rule in `AGENTS.md`, stop and notify the user before proceeding, asking whether to update the rule or follow the existing one.
 - **Living Document Maintenance & Automatic Multi-AI Sync**: Whenever the user asks to add, edit, or remove a rule or requirement, update `AGENTS.md` directly in the appropriate section (adding subsections as needed), keep entries concise and testable, append a dated entry to **Section 8 (Change Log)**, and **immediately run `npm run sync:rules`** (without waiting for the user to ask) so every AI tool's rule file stays 100% synced:
   - `AGENTS.md` — Master file (Antigravity, Devin, OpenCode, Codex, Windsurf)
@@ -23,7 +23,7 @@ alwaysApply: true
   - `opencode.json` — OpenCode config (`instructions` referencing `AGENTS.md` and any split `docs/rules/*.md` files)
   If `npm run sync:rules` cannot be run in an environment, update all listed target files directly so they remain identical to `AGENTS.md`.
 - **Size Management**: Keep `AGENTS.md` under **15 KB** so it always fits cleanly inside **Devin's 16 KiB** auto-load limit as well as Antigravity's 24 KB limit. If it approaches 15 KB, split detailed domain specs into `docs/rules/<topic>.md`, reference them from `AGENTS.md` with a mandatory instruction to read them before editing related code, and run `npm run sync:rules` so `opencode.json` includes them automatically.
-- **Proactive Engineering Care**: While implementing user requirements, also take care of data validation, edge cases (loading, empty, and error states), auth/security hygiene, responsive behavior, avoiding regressions in existing features, and verifying the build (`npm run build`) after code changes.
+- **Proactive Engineering Care**: While implementing requirements, cover data validation, edge cases (loading/empty/error), auth/security, responsiveness, regressions, and verify the build (`npm run build`).
 - **Mandatory SYB Agent Capability Parity**: After **every** new feature, rule, field, or improvement, update the SYB Agent (`src/lib/aiEngine.js`) in the same change with snapshot visibility, clear prompt instructions, and real executable actions (`describeAiAction` + `executeAiAction`), and verify them — so the AI can actually perform every task and never says "done" for an unsupported or unapplied action.
 
 ---
@@ -60,7 +60,7 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 
 ### 3.2 Events & Calendar
 
-- Today's Events always include regular classes, demos, and academy events by default (`classes` enabled), matching real daily activity even with no manual events.
+- Today's Events always include regular classes, demos, and academy events by default (`classes` enabled), with no manual events.
 
 ### 3.3 Teacher Schedule & Conflict Prevention
 
@@ -76,7 +76,7 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 
 ### 3.4 Teacher Payouts, Conducted Classes & Punctuality
 
-- **Conducted Regular & Coverup Classes Only**: Pay counts only conducted non-demo classes (`!cancelled`, `studentMark === 'Present'`, `teacherMark === 'Present'`, `conducted !== false`). Teacher attendance alone is not payable; demos are unpaid; teacher attendance tracks punctuality & progress only.
+- **Conducted Regular & Coverup Classes Only**: Pay counts only conducted non-demo classes (`!cancelled`, `studentMark === 'Present'`, `teacherMark === 'Present'`, `conducted !== false`). Teacher attendance alone is not payable; demos are unpaid; it tracks punctuality only.
 - **Dedicated `Teacher Payouts` Page**: Shows payable conducted classes, non-conducted classes, unpaid demos, punctuality %, breakdown, month/all-time filter, and `.xlsx` export.
 
 ### 3.5 Demo Status, Follow-ups, Enrollment Payment Gate & Pending Tasks
@@ -89,7 +89,13 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 ### 3.6 Payment Details, Fee Plans & Quick Share
 
 - **Standard Fee Plans**: `2 days a week = 3,000 PKR/month`, `3 days a week = 4,000 PKR/month`, `4 days a week = 5,000 PKR/month`, `5 days a week = 6,000 PKR/month` (auto-suggested on plan/day selection).
-- **Dedicated `Payment Details` Page**: Displays HBL QR code (`/hbl-qr.png`), Bank (`HBL`), Account Title (`Shaheryaar`), Account Number (`53117000249203`), IBAN (`PK53HABB0053117000249203`), Branch (`IBB LAKE CITY BR, LHR`), and a plain-text **Quick Share** generator (no links) for fee plans and bank details.
+- **Dedicated `Payment Details` Page**: Displays the HBL QR code, bank details (title `Shaheryaar`, account `53117000249203`, IBAN `PK53HABB0053117000249203`, branch `IBB LAKE CITY BR, LHR`), and a plain-text **Quick Share** generator (no links) for fee plans and bank details.
+
+### 3.7 Zoom Integration
+
+> **Detailed Spec**: Read [zoom-integration.md](docs/rules/zoom-integration.md) before editing Zoom, meeting, webhook, or auto-attendance code.
+
+- Manage Zoom meetings from the app and SYB Agent (create/invite/share links on WhatsApp); auto-mark attendance only when teacher and student both join a system meeting for 5+ minutes, never for classes hosted directly on Zoom outside the system.
 
 ---
 
@@ -147,3 +153,4 @@ _(Add user-defined role, access control, and permission requirements here.)_
 
 - Older entries are archived in [docs/change-log.md](docs/change-log.md).
 - **2026-12-12**: Added **Page-Level Pending Issue Banners** rule in Section 6.2 (`getPagePendingIssues` + `PageIssueBanner` with 1-click `Fix` navigation across all pages, `AttendancePage` tab jumping, and `aiDataSnapshot.currentPageIssues` parity), upgraded `CoursesPage` + Command Palette (`⌘K`) + Global Undo + SYB Agent parity, archived older entries, and synced all AI rule files.
+- **2026-12-12**: Added Zoom integration (meetings, WhatsApp links, live auto-attendance, agent actions); synced all AI rule files.

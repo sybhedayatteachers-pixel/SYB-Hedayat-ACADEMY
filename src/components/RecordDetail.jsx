@@ -48,8 +48,9 @@ export function RecordDetail({
   askPrompt,
   onClose,
 }) {
-  const { canEdit, canManageStaff, member } = usePermissions();
-  const canModifyThisRecord = table === 'users' ? canManageStaff : canEdit;
+  const { canEdit, canManageStaff, can, canEditTable, member } = usePermissions();
+  const canModifyThisRecord = table === 'users' ? canManageStaff : (canEditTable ? canEditTable(table) : canEdit);
+  const canDeleteThisRecord = table === 'users' ? canManageStaff : (can ? can('deleteRecords') : canEdit);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedPayment, setCopiedPayment] = useState(false);
   const [copiedEmail, setCopiedEmail] = useState(false);
@@ -937,7 +938,7 @@ export function RecordDetail({
         )}
 
         {/* Delete with Confirmation */}
-        {canModifyThisRecord && (
+        {canDeleteThisRecord && (
         <div className="mt-6 border-t border-line pt-4">
           {!confirmDelete ? (
             <button

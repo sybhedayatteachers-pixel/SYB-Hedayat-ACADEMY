@@ -517,7 +517,7 @@ function MeetingCard({
   setConfirming,
 }) {
   const isPast = meeting.status === 'Ended' || (meeting.date && meeting.date < todayISO());
-  const targets = meetingShareTargets(data, meeting);
+  const targets = meeting.joinUrl ? meetingShareTargets(data, meeting) : [];
   const participants = Array.isArray(meeting.participants) ? meeting.participants : [];
 
   return (
