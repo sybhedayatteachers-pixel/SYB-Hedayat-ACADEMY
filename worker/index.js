@@ -75,13 +75,21 @@ async function proxyWhatsAppWeb(request, env, pathname) {
 
   if (request.headers.get('Upgrade') === 'websocket') {
     const upstreamUrl = new URL(subPath + requestUrl.search, targetBase);
-    upstreamUrl.protocol = upstreamUrl.protocol === 'https:' ? 'wss:' : 'ws:';
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
     server.accept();
 
-    const upstream = new WebSocket(upstreamUrl.toString());
+    // Workers has no WebSocket constructor: upgrade an outbound fetch instead.
+    const upstreamResponse = await fetch(upstreamUrl.toString(), {
+      headers: { Upgrade: 'websocket' },
+    });
+    const upstream = upstreamResponse.webSocket;
+    if (!upstream) {
+      try { server.close(); } catch { /* ignore */ }
+      return new Response('Upstream did not upgrade to WebSocket.', { status: 502 });
+    }
+    upstream.accept();
     upstream.addEventListener('message', (ev) => {
       try { server.send(ev.data); } catch { /* ignore */ }
     });
@@ -92,7 +100,14 @@ async function proxyWhatsAppWeb(request, env, pathname) {
     });
     server.addEventListener('close', () => { try { upstream.close(); } catch { /* ignore */ } });
 
-    return new Response(null, { status: 101, webSocket: client });
+    // Echo the requested subprotocol (noVNC asks for "binary") so the
+    // browser accepts the upgraded connection.
+    const requestedProtocol = request.headers.get('Sec-WebSocket-Protocol') || '';
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+      headers: requestedProtocol ? { 'Sec-WebSocket-Protocol': requestedProtocol } : undefined,
+    });
   }
 
   const targetUrl = new URL(subPath + requestUrl.search, targetBase);
