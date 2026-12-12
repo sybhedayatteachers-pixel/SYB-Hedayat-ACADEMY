@@ -84,6 +84,11 @@ export function startWebServer({ port, botState, config, onLogout, onSend }) {
       });
     }
 
+    if (req.method === "GET" && url.pathname === "/api/chats") {
+      const chats = typeof botState.getChats === "function" ? botState.getChats() : [];
+      return sendJson(res, 200, { ok: true, chats });
+    }
+
     if (req.method === "GET" && url.pathname === "/api/events") {
       // Server-Sent Events for live updates
       res.writeHead(200, {

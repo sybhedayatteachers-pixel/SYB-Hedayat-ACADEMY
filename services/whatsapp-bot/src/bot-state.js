@@ -10,7 +10,7 @@ export function createBotState() {
   const recentMessages = [];
   const listeners = new Set();
   const MAX_LOGS = 200;
-  const MAX_MESSAGES = 100;
+  const MAX_MESSAGES = 300;
 
   function snapshot() {
     return {
@@ -62,12 +62,28 @@ export function createBotState() {
       ts: new Date().toISOString(),
       direction,
       jid,
-      text: String(text).slice(0, 500)
+      text: String(text).slice(0, 1000)
     });
     if (recentMessages.length > MAX_MESSAGES) {
       recentMessages.splice(0, recentMessages.length - MAX_MESSAGES);
     }
     emit();
+  }
+
+  function getChats() {
+    const map = new Map();
+    for (const m of recentMessages) {
+      const jid = m.jid || "unknown";
+      const prev = map.get(jid) || { jid, lastText: "", lastTs: "", lastDirection: "in", messages: [] };
+      prev.lastText = m.text;
+      prev.lastTs = m.ts;
+      prev.lastDirection = m.direction;
+      prev.messages.push(m);
+      map.set(jid, prev);
+    }
+    return Array.from(map.values())
+      .map((c) => ({ ...c, messages: c.messages.slice(-80) }))
+      .sort((a, b) => String(b.lastTs).localeCompare(String(a.lastTs)));
   }
 
   function subscribe(fn) {
@@ -82,6 +98,7 @@ export function createBotState() {
     setStatus,
     setQr,
     addMessage,
+    getChats,
     subscribe,
     getStatus: () => status,
     getQr: () => qr

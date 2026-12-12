@@ -55,6 +55,36 @@ function resolveSessionTarget(data, { sessionId, studentName, date } = {}) {
   );
 }
 
+
+function resolveWhatsAppTarget(data, action = {}) {
+  const direct = String(action.number || action.whatsapp || action.contact || action.phone || '').trim();
+  const nameHint = String(action.name || action.studentName || action.teacherName || action.person || '').trim();
+  const role = String(action.role || '').toLowerCase();
+
+  const pools = [];
+  const push = (arr, kind) => { for (const r of arr || []) pools.push({ kind, r }); };
+  if (role === 'teacher') push(data.teachers, 'teacher');
+  else if (role === 'student') push(data.students, 'student');
+  else if (role === 'lead') push(data.leads, 'lead');
+  else if (role === 'demo') push(data.demos, 'demo');
+  else {
+    push(data.students, 'student');
+    push(data.teachers, 'teacher');
+    push(data.leads, 'lead');
+    push(data.demos, 'demo');
+    push(data.intake, 'intake');
+  }
+
+  const byId = String(action.studentId || action.teacherId || action.leadId || action.demoId || action.id || '').trim();
+  let row = null;
+  if (byId) row = pools.find((p) => p.r?.id === byId)?.r || null;
+  const n = normalize(nameHint);
+  if (!row && n) row = pools.find((p) => normalize(p.r?.name || p.r?.person || p.r?.studentName) === n)?.r || null;
+
+  const name = String(row?.name || row?.person || row?.studentName || nameHint || '').trim();
+  const number = String(direct || row?.whatsapp || row?.contact || row?.phone || row?.guardianWhatsapp || row?.parentContact || '').trim();
+  return { name, number, row };
+}
 function resolvePersonLabel(data, action = {}) {
   if (action.studentName) return action.studentName;
   if (action.name) return action.name;
@@ -203,7 +233,7 @@ export function aiDataSnapshot(data, context = {}) {
       relationType,
       studyTogether: Boolean(studyTogether),
     })),
-    teachers: cap(data.teachers, 60).map(({ id, name, status, subjects, languages, preferences, zoom }) => ({
+    teachers: cap(data.teachers, 60).map(({ id, name, status, subjects, languages, preferences, zoom, contact, whatsapp }) => ({
       id,
       name,
       status,
@@ -211,6 +241,8 @@ export function aiDataSnapshot(data, context = {}) {
       languages,
       preferences,
       zoom,
+      contact,
+      whatsapp,
     })),
     slots: cap(data.slots, 100).map(({ id, studentId, studentName, teacher, weekday, time, duration, status }) => ({
       id,
@@ -457,6 +489,8 @@ Supported action schemas:
   {"action":"convert_lead_to_demo","leadId":"L-...","record":{"date":"YYYY-MM-DD","time":"17:00","teacher":"..."}}
 - Audit and auto-repair relational sync issues:
   {"action":"sync_database_audit","applyFix":true}
+- Send a WhatsApp message (to a student/teacher by name or by number). Use this when admin asks to message/remind someone on WhatsApp:
+  {"action":"send_whatsapp_message","name":"Student or Teacher Name","role":"student|teacher|lead","number":"92300...","message":"Assalamu Alaikum ..."}
 - Multiple operations at once:
   {"action":"batch_actions","actions":[...]}
 - Assign a whole Zoom account list at once (updates students/teachers, adds missing accounts; never include passwords):
@@ -954,6 +988,13 @@ export function describeAiAction(action, data) {
       `Run database sync repair (${audit.autoFixableCount} auto-fixable link/status updates across ${audit.totalIssues} detected items)`,
     ];
   }
+  if (action.action === 'send_whatsapp_message') {
+    const target = resolveWhatsAppTarget(data, action);
+    const name = target?.name || action.name || action.studentName || action.teacherName || 'recipient';
+    const number = target?.number || action.number || action.whatsapp || action.contact || '';
+    const preview = String(action.message || '').trim().replace(/\s+/g, ' ').slice(0, 90);
+    return [`Send WhatsApp message to ${name}${number ? ` (${number})` : ''}${preview ? `: "${preview}${String(action.message || '').trim().length > 90 ? '...' : ''}"` : ''}`];
+  }
   return [`Run action: ${action.action}`];
 }
 
@@ -964,6 +1005,7 @@ export function executeAiAction(action, data) {
     let working = data;
     const summaries = [];
     const skipped = [];
+    const sideEffects = [];
     for (const sub of action.actions) {
       const res = executeAiAction(sub, working);
       if (!res.ok) {
@@ -974,12 +1016,14 @@ export function executeAiAction(action, data) {
       }
       working = res.data;
       summaries.push(res.summary);
+      if (res.sideEffect) sideEffects.push(res.sideEffect);
+      if (Array.isArray(res.sideEffects)) sideEffects.push(...res.sideEffects);
     }
     if (!summaries.length) {
       return { ok: false, data, summary: skipped.join(' ') || 'No changes were applied.' };
     }
     const tail = skipped.length ? `Skipped ${skipped.length}: ${skipped.join(' ')}` : '';
-    return { ok: true, data: working, summary: [...summaries, tail].filter(Boolean).join(' ') };
+    return { ok: true, data: working, summary: [...summaries, tail].filter(Boolean).join(' '), sideEffects };
   }
 
   if (action.action === 'assign_zoom_accounts') {
@@ -1220,6 +1264,25 @@ export function executeAiAction(action, data) {
       ok: true,
       data: res.data,
       summary: `Marked ${resolvePersonLabel(data, action)} as Not joining.`,
+    };
+  }
+
+  if (action.action === 'send_whatsapp_message') {
+    const target = resolveWhatsAppTarget(data, action);
+    const number = String(action.number || action.whatsapp || action.contact || action.phone || target.number || '').trim();
+    const message = String(action.message || action.text || '').trim();
+    const name = target.name || action.name || action.studentName || action.teacherName || 'recipient';
+    if (!number) {
+      return { ok: false, data, summary: `No WhatsApp number found for ${name}. Please add a number first.` };
+    }
+    if (!message) {
+      return { ok: false, data, summary: `No message text was provided for ${name}.` };
+    }
+    return {
+      ok: true,
+      data,
+      summary: `Ready to send WhatsApp message to ${name} (${number}).`,
+      sideEffect: { type: 'send_whatsapp', payload: { number, message, name } },
     };
   }
 

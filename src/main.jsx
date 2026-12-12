@@ -92,6 +92,7 @@ import { RecordsPage } from './components/RecordsPage.jsx';
 import { ImportModal, InviteModal, QuickAddModal, RecordFormModal } from './components/Modals.jsx';
 import { SettingsPage } from './components/SettingsPage.jsx';
 import { WhatsAppBotPage } from './components/WhatsAppBotPage.jsx';
+import { WhatsAppInboxPage } from './components/WhatsAppInboxPage.jsx';
 import { Toast, useBodyScrollLock } from './components/ui.jsx';
 import {
   PermissionsProvider,
@@ -1501,7 +1502,29 @@ function App() {
     }
   }
 
-  function confirmPendingAiAction() {
+  async function runAiSideEffects(sideEffects = []) {
+    const results = [];
+    for (const fx of sideEffects || []) {
+      if (fx?.type === 'send_whatsapp') {
+        const p = fx.payload || {};
+        try {
+          const res = await fetch('/api/whatsapp/api/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ number: p.number, message: p.message }),
+          });
+          const json = await res.json().catch(() => ({}));
+          if (!res.ok || json.ok === false) throw new Error(json.error || 'WhatsApp send failed');
+          results.push({ ok: true, text: `WhatsApp message sent to ${p.name || p.number}.` });
+        } catch (e) {
+          results.push({ ok: false, text: `Could not send WhatsApp message to ${p.name || p.number}: ${e?.message || 'unknown error'}` });
+        }
+      }
+    }
+    return results;
+  }
+
+  async function confirmPendingAiAction() {
     if (!pendingAction) return;
     if (!guardEdit()) return;
     const snapshotBefore = data;
@@ -1515,13 +1538,26 @@ function App() {
     setData(result.data);
     setLastAppliedUndo(snapshotBefore);
     setPendingAction(null);
-    setToast(result.summary);
-    setChat((c) => [...c, { role: 'assistant', content: `Done â€” ${result.summary}` }]);
+
+    let summary = result.summary;
+    const sideFx = [...(result.sideEffects || []), ...(result.sideEffect ? [result.sideEffect] : [])];
+    if (sideFx.length) {
+      setToast('Applying action...');
+      const fxResults = await runAiSideEffects(sideFx);
+      const fxText = fxResults.map((r) => r.text).join(' ');
+      if (fxText) summary = `${summary} ${fxText}`.trim();
+      setToast(fxResults.some((r) => !r.ok) ? 'Action applied, but some WhatsApp messages failed.' : summary);
+    } else {
+      setToast(summary);
+    }
+
+    const doneMsg = `Done - ${summary}`;
+    setChat((c) => [...c, { role: 'assistant', content: doneMsg }]);
     const conversation = (data.agentChats || []).find((c) => c.id === activeChatId);
     if (conversation) {
       saveConversation(
         appendMessages(conversation, [
-          { role: 'assistant', content: `Done â€” ${result.summary}`, createdAt: new Date().toISOString() },
+          { role: 'assistant', content: doneMsg, createdAt: new Date().toISOString() },
         ])
       );
     }
@@ -2057,6 +2093,7 @@ function App() {
 
           {page === 'Payment Details' && <PaymentDetailsPage data={data} onNotify={setToast} />}
 
+          {page === 'WhatsApp Inbox' && <WhatsAppInboxPage onNotify={setToast} />}
           {page === 'WhatsApp Bot' && <WhatsAppBotPage onNotify={setToast} />}
 
           {page === 'Issues' && (
