@@ -349,15 +349,15 @@ async function getStatus(env) {
   }
 }
 
-async function handleConnect(request, env) {
+async function handleConnect(request, env, body = null) {
   const auth = await requireAdmin(request, env);
   if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
 
-  const body = await readJson(request);
-  const accountId = clean(body.accountId);
-  const clientId = clean(body.clientId);
-  const clientSecret = clean(body.clientSecret);
-  const userId = clean(body.userId) || 'me';
+  const payload = body || (await readJson(request));
+  const accountId = clean(payload.accountId);
+  const clientId = clean(payload.clientId);
+  const clientSecret = clean(payload.clientSecret);
+  const userId = clean(payload.userId) || 'me';
   if (!accountId || !clientId || !clientSecret) {
     return jsonResponse(
       { ok: false, error: 'Account ID, Client ID, and Client Secret are required.' },
@@ -430,10 +430,10 @@ function buildMeetingPayload(input = {}) {
   return payload;
 }
 
-async function handleCreateMeeting(request, env) {
-  const body = await readJson(request);
+async function handleCreateMeeting(request, env, body = null) {
+  const payloadInput = body || (await readJson(request));
   const settings = await resolveSettings(env);
-  const payload = buildMeetingPayload(body);
+  const payload = buildMeetingPayload(payloadInput);
   const res = await zoomApi(env, `/users/${encodeURIComponent(settings.userId)}/meetings`, {
     method: 'POST',
     body: payload,
@@ -441,7 +441,7 @@ async function handleCreateMeeting(request, env) {
   const meeting = publicMeeting(res.data);
 
   const warnings = [];
-  const registrants = Array.isArray(body.registrants) ? body.registrants : [];
+  const registrants = Array.isArray(payloadInput.registrants) ? payloadInput.registrants : [];
   for (const person of registrants) {
     const email = clean(person?.email);
     if (!email || !email.includes('@')) continue;
@@ -508,9 +508,9 @@ async function handleZoomRequest({ request, env = {}, pathname = '/api/zoom' }) 
     if (request.method === 'POST') {
       const body = await readJson(request);
       const action = clean(body.action);
-      if (action === 'connect') return await handleConnect(request, env);
+      if (action === 'connect') return await handleConnect(request, env, body);
       if (action === 'disconnect') return await handleDisconnect(request, env);
-      if (action === 'create_meeting') return await handleCreateMeeting(request, env);
+      if (action === 'create_meeting') return await handleCreateMeeting(request, env, body);
       if (action === 'update_meeting') {
         if (!body.meetingId) return jsonResponse({ ok: false, error: 'meetingId is required.' }, 400);
         await zoomApi(env, `/meetings/${encodeURIComponent(body.meetingId)}`, {
@@ -521,7 +521,16 @@ async function handleZoomRequest({ request, env = {}, pathname = '/api/zoom' }) 
       }
       if (action === 'delete_meeting') {
         if (!body.meetingId) return jsonResponse({ ok: false, error: 'meetingId is required.' }, 400);
-        await zoomApi(env, `/meetings/${encodeURIComponent(body.meetingId)}`, { method: 'DELETE' });
+        const meetingPath = `/meetings/${encodeURIComponent(body.meetingId)}`;
+        try {
+          await zoomApi(env, meetingPath, { method: 'DELETE' });
+        } catch (err) {
+          // Zoom refuses to delete a meeting that is still in progress. End it
+          // first, then delete, so admins can always clean up a meeting.
+          if (String(err?.code) !== '3002') throw err;
+          await zoomApi(env, `${meetingPath}/status`, { method: 'PUT', body: { action: 'end' } });
+          await zoomApi(env, meetingPath, { method: 'DELETE' });
+        }
         return jsonResponse({ ok: true, message: 'Zoom meeting deleted.' });
       }
       if (action === 'add_registrants') {

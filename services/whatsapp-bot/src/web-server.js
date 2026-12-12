@@ -1,4 +1,5 @@
 ﻿import http from "node:http";
+import net from "node:net";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, extname, join } from "node:path";
@@ -77,6 +78,41 @@ function parseDataUrl(dataUrl) {
   const payload = m[3] || "";
   const buffer = m[2] ? Buffer.from(payload, "base64") : Buffer.from(decodeURIComponent(payload), "utf8");
   return { mimetype, buffer };
+}
+
+const WA_WEB_HOST = process.env.WA_WEB_HOST || "127.0.0.1";
+const WA_WEB_PORT = Number(process.env.WA_WEB_PORT || 6080);
+
+// Forwards the noVNC viewer (Chrome running WhatsApp Web on the VM) through the
+// bot's own port so only one public port is ever needed.
+function proxyToWaWeb(req, res) {
+  const upstream = http.request(
+    { host: WA_WEB_HOST, port: WA_WEB_PORT, path: req.url, method: req.method, headers: { ...req.headers, host: `${WA_WEB_HOST}:${WA_WEB_PORT}` } },
+    (upRes) => {
+      res.writeHead(upRes.statusCode || 502, upRes.headers);
+      upRes.pipe(res);
+    }
+  );
+  upstream.on("error", () => {
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Not found");
+  });
+  req.pipe(upstream);
+}
+
+function proxyWaWebSocket(req, socket, head) {
+  const upstream = net.connect(WA_WEB_PORT, WA_WEB_HOST, () => {
+    upstream.write(`${req.method} ${req.url} HTTP/${req.httpVersion}\r\n`);
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      upstream.write(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`);
+    }
+    upstream.write("\r\n");
+    if (head && head.length) upstream.write(head);
+    socket.pipe(upstream);
+    upstream.pipe(socket);
+  });
+  upstream.on("error", () => socket.destroy());
+  socket.on("error", () => upstream.destroy());
 }
 
 /**
@@ -254,8 +290,21 @@ export function startWebServer({ port, botState, config, store, onLogout, onSend
       res.writeHead(204); res.end(); return;
     }
 
+    if (req.method === "GET" || req.method === "HEAD") {
+      return proxyToWaWeb(req, res);
+    }
+
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Not found");
+  });
+
+  server.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url || "/", "http://localhost");
+    if (url.pathname.startsWith("/api/")) {
+      socket.destroy();
+      return;
+    }
+    proxyWaWebSocket(req, socket, head);
   });
 
   return new Promise((resolve, reject) => {

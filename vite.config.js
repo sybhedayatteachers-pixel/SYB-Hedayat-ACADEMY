@@ -183,7 +183,7 @@ function localStaffProxyPlugin() {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const whatsappBotTarget = env.WHATSAPP_BOT_PROXY_TARGET || 'http://140.245.2.93:3000';
-  const whatsappWebTarget = env.WHATSAPP_WEB_PROXY_TARGET || 'http://140.245.2.93:6080';
+  const whatsappWebTarget = env.WHATSAPP_WEB_PROXY_TARGET || 'http://140.245.2.93:3000';
 
   return {
     plugins: [react(), tailwindcss(), localAiProxyPlugin(), localZoomProxyPlugin(), localStaffProxyPlugin()],

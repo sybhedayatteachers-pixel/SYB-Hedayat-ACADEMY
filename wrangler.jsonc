@@ -10,6 +10,8 @@
   },
   "vars": {
     "ZENMUX_BASE_URL": "https://zenmux.ai/api/v1",
+    "WHATSAPP_BOT_URL": "http://140-245-2-93.sslip.io:3000",
+    "WHATSAPP_WEB_URL": "http://140-245-2-93.sslip.io:3000",
     "ZENMUX_MODELS": "meta/muse-ember-1.1,inclusionai/lingsante-3.1-air-vl,sapiens-ai/agnes-2.5-flash,dots-studio/dots3-note-prev,z-ai/glm-4.7-flash-free,z-ai/glm-4.6v-flash-free"
   },
   "observability": {
