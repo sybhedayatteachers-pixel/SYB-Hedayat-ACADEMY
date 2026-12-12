@@ -64,15 +64,37 @@ const json = (value, status = 200) =>
     headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
   });
 
+function resolveSupabaseEnv(env = {}) {
+  const supabaseUrl = String(env.SUPABASE_URL || env.VITE_SUPABASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const supabaseAnonKey = String(env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || '').trim();
+  const serviceRoleKey = String(env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  return { supabaseUrl, supabaseAnonKey, serviceRoleKey };
+}
+
 async function authenticateCaller(request, env) {
   const auth = request.headers.get('Authorization') || '';
   const token = auth.replace(/^Bearer\s+/i, '').trim();
-  if (!token || !env.SUPABASE_URL || !env.SUPABASE_ANON_KEY || !env.SUPABASE_SERVICE_ROLE_KEY) {
-    return { error: json({ error: 'Member service is not configured.' }, 503) };
+  const { supabaseUrl, supabaseAnonKey, serviceRoleKey } = resolveSupabaseEnv(env);
+
+  if (!token) {
+    return { error: json({ error: 'Please sign in again to manage staff accounts.' }, 401) };
+  }
+  if (!supabaseUrl || !supabaseAnonKey || !serviceRoleKey) {
+    return {
+      error: json(
+        {
+          error:
+            'Staff account service needs SUPABASE_SERVICE_ROLE_KEY in your server environment (or in .env.local when running locally).',
+        },
+        503
+      ),
+    };
   }
 
-  const userResponse = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
-    headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` },
+  const userResponse = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${token}` },
   });
   if (!userResponse.ok) {
     return { error: json({ error: 'Please sign in again.' }, 401) };
@@ -80,21 +102,21 @@ async function authenticateCaller(request, env) {
   const actor = await userResponse.json();
 
   const adminHeaders = {
-    apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-    Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+    apikey: serviceRoleKey,
+    Authorization: `Bearer ${serviceRoleKey}`,
   };
 
   const actorResponse = await fetch(
-    `${env.SUPABASE_URL}/rest/v1/academy_members?select=user_id,email,name,role,status&user_id=eq.${encodeURIComponent(actor.id)}`,
+    `${supabaseUrl}/rest/v1/academy_members?select=user_id,email,name,role,status&user_id=eq.${encodeURIComponent(actor.id)}`,
     { headers: adminHeaders }
   );
   const actorRows = await actorResponse.json().catch(() => []);
   const actorMember = actorRows?.[0] || null;
 
-  return { actor, actorMember, adminHeaders };
+  return { actor, actorMember, adminHeaders, supabaseUrl };
 }
 
-async function upsertMemberRow(env, adminHeaders, row) {
+async function upsertMemberRow(supabaseUrl, adminHeaders, row) {
   const payload = {
     user_id: row.user_id,
     email: row.email,
@@ -102,7 +124,7 @@ async function upsertMemberRow(env, adminHeaders, row) {
     role: row.role,
     status: row.status || 'Active',
   };
-  let res = await fetch(`${env.SUPABASE_URL}/rest/v1/academy_members?on_conflict=user_id`, {
+  let res = await fetch(`${supabaseUrl}/rest/v1/academy_members?on_conflict=user_id`, {
     method: 'POST',
     headers: {
       ...adminHeaders,
@@ -114,7 +136,7 @@ async function upsertMemberRow(env, adminHeaders, row) {
 
   // Compatibility fallback if existing DB check constraint only allows Admin/Manager/Attendance
   if (!res.ok && row.role === 'Viewer') {
-    res = await fetch(`${env.SUPABASE_URL}/rest/v1/academy_members?on_conflict=user_id`, {
+    res = await fetch(`${supabaseUrl}/rest/v1/academy_members?on_conflict=user_id`, {
       method: 'POST',
       headers: {
         ...adminHeaders,
@@ -139,14 +161,14 @@ export async function handleMembersRequest({ request, env }) {
 export async function onRequestGet({ request, env }) {
   const ctx = await authenticateCaller(request, env);
   if (ctx.error) return ctx.error;
-  const { actorMember, adminHeaders } = ctx;
+  const { actorMember, adminHeaders, supabaseUrl } = ctx;
 
   if (!actorMember || actorMember.status !== 'Active') {
     return json({ error: 'Only active team members can view the staff directory.' }, 403);
   }
 
   const membersRes = await fetch(
-    `${env.SUPABASE_URL}/rest/v1/academy_members?select=user_id,email,name,role,status,created_at&order=created_at.asc`,
+    `${supabaseUrl}/rest/v1/academy_members?select=user_id,email,name,role,status,created_at&order=created_at.asc`,
     { headers: adminHeaders }
   );
   if (!membersRes.ok) {
@@ -157,7 +179,7 @@ export async function onRequestGet({ request, env }) {
   let authUsersById = new Map();
   if (actorMember.role === 'Admin') {
     try {
-      const authRes = await fetch(`${env.SUPABASE_URL}/auth/v1/admin/users?page=1&per_page=200`, {
+      const authRes = await fetch(`${supabaseUrl}/auth/v1/admin/users?page=1&per_page=200`, {
         headers: adminHeaders,
       });
       if (authRes.ok) {
@@ -206,7 +228,7 @@ export async function onRequestGet({ request, env }) {
 export async function onRequestPost({ request, env }) {
   const ctx = await authenticateCaller(request, env);
   if (ctx.error) return ctx.error;
-  const { actorMember, adminHeaders } = ctx;
+  const { actorMember, adminHeaders, supabaseUrl } = ctx;
 
   if (!actorMember || actorMember.status !== 'Active' || actorMember.role !== 'Admin') {
     return json({ error: 'Only an active administrator can create staff accounts.' }, 403);
@@ -239,7 +261,7 @@ export async function onRequestPost({ request, env }) {
 
   let createdUser;
   if (mode === 'password') {
-    const createRes = await fetch(`${env.SUPABASE_URL}/auth/v1/admin/users`, {
+    const createRes = await fetch(`${supabaseUrl}/auth/v1/admin/users`, {
       method: 'POST',
       headers: { ...adminHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -258,7 +280,7 @@ export async function onRequestPost({ request, env }) {
     }
     createdUser = created.user || created;
   } else {
-    const inviteRes = await fetch(`${env.SUPABASE_URL}/auth/v1/invite`, {
+    const inviteRes = await fetch(`${supabaseUrl}/auth/v1/invite`, {
       method: 'POST',
       headers: { ...adminHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -280,7 +302,7 @@ export async function onRequestPost({ request, env }) {
     return json({ error: 'Account response did not include a user ID.' }, 500);
   }
 
-  const memberRes = await upsertMemberRow(env, adminHeaders, {
+  const memberRes = await upsertMemberRow(supabaseUrl, adminHeaders, {
     user_id: createdUser.id,
     email,
     name,
@@ -317,7 +339,7 @@ export async function onRequestPost({ request, env }) {
 export async function onRequestPatch({ request, env }) {
   const ctx = await authenticateCaller(request, env);
   if (ctx.error) return ctx.error;
-  const { actor, actorMember, adminHeaders } = ctx;
+  const { actor, actorMember, adminHeaders, supabaseUrl } = ctx;
 
   if (!actorMember || actorMember.status !== 'Active' || actorMember.role !== 'Admin') {
     return json({ error: 'Only an active administrator can update staff roles and permissions.' }, 403);
@@ -334,7 +356,7 @@ export async function onRequestPatch({ request, env }) {
   if (!targetId) return json({ error: 'Choose a staff member to update.' }, 400);
 
   const targetRes = await fetch(
-    `${env.SUPABASE_URL}/rest/v1/academy_members?select=user_id,email,name,role,status&user_id=eq.${encodeURIComponent(targetId)}`,
+    `${supabaseUrl}/rest/v1/academy_members?select=user_id,email,name,role,status&user_id=eq.${encodeURIComponent(targetId)}`,
     { headers: adminHeaders }
   );
   const targetRows = await targetRes.json().catch(() => []);
@@ -364,10 +386,9 @@ export async function onRequestPatch({ request, env }) {
 
   const permissions = resolvePermissions(nextRole, body?.permissions);
 
-  // Fetch existing auth metadata so we preserve unrelated keys
   let existingMeta = {};
   try {
-    const existingAuthRes = await fetch(`${env.SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(targetId)}`, {
+    const existingAuthRes = await fetch(`${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(targetId)}`, {
       headers: adminHeaders,
     });
     if (existingAuthRes.ok) {
@@ -390,7 +411,7 @@ export async function onRequestPatch({ request, env }) {
   if (newPassword) authPatch.password = newPassword;
 
   const authUpdateRes = await fetch(
-    `${env.SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(targetId)}`,
+    `${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(targetId)}`,
     {
       method: 'PUT',
       headers: { ...adminHeaders, 'Content-Type': 'application/json' },
@@ -405,7 +426,7 @@ export async function onRequestPatch({ request, env }) {
     );
   }
 
-  const memberPatchRes = await upsertMemberRow(env, adminHeaders, {
+  const memberPatchRes = await upsertMemberRow(supabaseUrl, adminHeaders, {
     user_id: targetId,
     email: targetMember.email,
     name: nextName,
@@ -430,7 +451,7 @@ export async function onRequestPatch({ request, env }) {
 export async function onRequestDelete({ request, env }) {
   const ctx = await authenticateCaller(request, env);
   if (ctx.error) return ctx.error;
-  const { actor, actorMember, adminHeaders } = ctx;
+  const { actor, actorMember, adminHeaders, supabaseUrl } = ctx;
 
   if (!actorMember || actorMember.status !== 'Active' || !RANK[actorMember.role]) {
     return json({ error: 'You do not have permission to manage team access.' }, 403);
@@ -448,7 +469,7 @@ export async function onRequestDelete({ request, env }) {
   if (targetId === actor.id) return json({ error: 'You cannot remove your own account.' }, 403);
 
   const targetResponse = await fetch(
-    `${env.SUPABASE_URL}/rest/v1/academy_members?select=role,email&user_id=eq.${encodeURIComponent(targetId)}`,
+    `${supabaseUrl}/rest/v1/academy_members?select=role,email&user_id=eq.${encodeURIComponent(targetId)}`,
     { headers: adminHeaders }
   );
   const targetRows = await targetResponse.json().catch(() => []);
@@ -463,7 +484,7 @@ export async function onRequestDelete({ request, env }) {
   }
 
   const deleteResponse = await fetch(
-    `${env.SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(targetId)}`,
+    `${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(targetId)}`,
     { method: 'DELETE', headers: adminHeaders }
   );
   if (!deleteResponse.ok && deleteResponse.status !== 404) {
@@ -475,7 +496,7 @@ export async function onRequestDelete({ request, env }) {
   }
 
   await fetch(
-    `${env.SUPABASE_URL}/rest/v1/academy_members?user_id=eq.${encodeURIComponent(targetId)}`,
+    `${supabaseUrl}/rest/v1/academy_members?user_id=eq.${encodeURIComponent(targetId)}`,
     { method: 'DELETE', headers: adminHeaders }
   ).catch(() => {});
 

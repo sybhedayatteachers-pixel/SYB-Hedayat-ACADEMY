@@ -5,7 +5,8 @@
   getContentType,
   useMultiFileAuthState
 } from "@whiskeysockets/baileys";
-import { rm } from "node:fs/promises";
+import { rm, readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { Boom } from "@hapi/boom";
 import pino from "pino";
 import qrcode from "qrcode-terminal";
@@ -436,11 +437,26 @@ export async function startWhatsAppBot(config, botState, store) {
       } catch {
         // Ignore close errors.
       }
-      try {
-        await rm("auth_info_baileys", { recursive: true, force: true });
-      } catch (err) {
-        log("error", `[RELINK] Could not clear session: ${err.message}`);
+      await delay(1000);
+
+      // auth_info_baileys is a Docker volume mount point, so only its
+      // contents can be removed - never the directory itself.
+      const authDir = "auth_info_baileys";
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        try {
+          const entries = await readdir(authDir, { withFileTypes: true });
+          if (!entries.length) break;
+          for (const entry of entries) {
+            await rm(join(authDir, entry.name), { recursive: true, force: true });
+          }
+        } catch (err) {
+          log("error", `[RELINK] Could not clear session (attempt ${attempt + 1}): ${err.message}`);
+        }
+        await delay(800);
+        const left = await readdir(authDir).catch(() => []);
+        if (!left.length) break;
       }
+
       store?.reset?.();
       botState?.setStatus("connecting", { qr: null, lastError: null });
       shouldReconnect = true;

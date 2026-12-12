@@ -13,6 +13,20 @@ function jsonError(message, status = 502) {
   });
 }
 
+
+// Cloudflare answers requests whose Host is an IP with "error code: 1003".
+// Surface that clearly instead of a bare 403.
+async function explainUpstreamError(upstream, targetUrl) {
+  if (!upstream || upstream.status !== 403) return null;
+  let text = '';
+  try { text = await upstream.clone().text(); } catch { text = ''; }
+  if (!/1003/.test(text)) return null;
+  return jsonError(
+    `The WhatsApp service URL is misconfigured. "${targetUrl}" is being served by Cloudflare instead of your Oracle server (error 1003). Set WHATSAPP_BOT_URL / WHATSAPP_WEB_URL to the Oracle server address, or connect it through a Cloudflare Tunnel.`,
+    502
+  );
+}
+
 function passthroughHeaders(upstream) {
   const out = new Headers(upstream.headers);
   out.set('cache-control', 'no-store');
@@ -37,6 +51,8 @@ async function proxyWhatsAppBot(request, env, pathname) {
       body,
       redirect: 'manual',
     });
+    const explained = await explainUpstreamError(upstream, targetUrl.toString());
+    if (explained) return explained;
     return new Response(upstream.body, {
       status: upstream.status,
       statusText: upstream.statusText,
@@ -91,6 +107,8 @@ async function proxyWhatsAppWeb(request, env, pathname) {
       body,
       redirect: 'manual',
     });
+    const explained = await explainUpstreamError(upstream, targetUrl.toString());
+    if (explained) return explained;
     return new Response(upstream.body, {
       status: upstream.status,
       statusText: upstream.statusText,
@@ -133,6 +151,16 @@ export default {
 
     if (pathname === '/api/zoom' || pathname.startsWith('/api/zoom/')) {
       return handleZoomRequest({ request, env, pathname });
+    }
+
+    if (pathname === '/api/whatsapp-config') {
+      return new Response(
+        JSON.stringify({
+          whatsappBotUrl: String(env.WHATSAPP_BOT_URL || DEFAULT_WHATSAPP_BOT_URL),
+          whatsappWebUrl: String(env.WHATSAPP_WEB_URL || DEFAULT_WHATSAPP_WEB_URL),
+        }),
+        { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }
+      );
     }
 
     if (pathname === '/api/whatsapp' || pathname.startsWith('/api/whatsapp/')) {

@@ -472,7 +472,7 @@ async function handleZoomRequest({ request, env = {}, pathname = '/api/zoom' }) 
       if (request.method !== 'POST') {
         return jsonResponse({ ok: false, error: 'Method not allowed.' }, 405);
       }
-      return handleZoomWebhook(request, env);
+      return await handleZoomWebhook(request, env);
     }
 
     const url = new URL(request.url);
@@ -508,9 +508,9 @@ async function handleZoomRequest({ request, env = {}, pathname = '/api/zoom' }) 
     if (request.method === 'POST') {
       const body = await readJson(request);
       const action = clean(body.action);
-      if (action === 'connect') return handleConnect(request, env);
-      if (action === 'disconnect') return handleDisconnect(request, env);
-      if (action === 'create_meeting') return handleCreateMeeting(request, env);
+      if (action === 'connect') return await handleConnect(request, env);
+      if (action === 'disconnect') return await handleDisconnect(request, env);
+      if (action === 'create_meeting') return await handleCreateMeeting(request, env);
       if (action === 'update_meeting') {
         if (!body.meetingId) return jsonResponse({ ok: false, error: 'meetingId is required.' }, 400);
         await zoomApi(env, `/meetings/${encodeURIComponent(body.meetingId)}`, {

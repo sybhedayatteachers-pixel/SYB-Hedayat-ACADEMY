@@ -1584,21 +1584,15 @@ function App() {
 
   async function createStaffMember(person) {
     if (!isAdmin) {
-      const msg = 'Only an administrator can create staff accounts.';
-      setToast(msg);
-      return { ok: false, error: msg };
+      return { ok: false, error: 'Only an administrator can create staff accounts.' };
     }
     if (!backend || !authState.user) {
-      const msg = 'Please sign in as an administrator before creating staff accounts.';
-      setToast(msg);
-      return { ok: false, error: msg };
+      return { ok: false, error: 'Please sign in as an administrator before creating staff accounts.' };
     }
     const { data: sessionData } = await backend.auth.getSession();
     const token = sessionData.session?.access_token;
     if (!token) {
-      const msg = 'Sign in again to create staff accounts.';
-      setToast(msg);
-      return { ok: false, error: msg };
+      return { ok: false, error: 'Sign in again to create staff accounts.' };
     }
     try {
       const response = await fetch('/api/members', {
@@ -1609,11 +1603,16 @@ function App() {
         },
         body: JSON.stringify(person),
       });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        return {
+          ok: false,
+          error: 'Staff access API is not active on this server. Restart the dev server or use the live deployed site.',
+        };
+      }
       const result = await response.json().catch(() => ({}));
       if (!response.ok) {
-        const msg = result.error || 'Could not create staff account.';
-        setToast(msg);
-        return { ok: false, error: msg };
+        return { ok: false, error: result.error || 'Could not create staff account.' };
       }
       setData((prev) => ({
         ...prev,
@@ -1626,29 +1625,24 @@ function App() {
       );
       return { ok: true, member: result };
     } catch {
-      const msg = 'Unable to reach the staff access service right now.';
-      setToast(msg);
-      return { ok: false, error: msg };
+      return {
+        ok: false,
+        error: 'Unable to reach the staff access server right now. Check that the app server is running and try again.',
+      };
     }
   }
 
   async function updateStaffMember(patch) {
     if (!isAdmin) {
-      const msg = 'Only an administrator can update staff roles and permissions.';
-      setToast(msg);
-      return { ok: false, error: msg };
+      return { ok: false, error: 'Only an administrator can update staff roles and permissions.' };
     }
     if (!backend || !authState.user) {
-      const msg = 'Please sign in as an administrator to manage staff access.';
-      setToast(msg);
-      return { ok: false, error: msg };
+      return { ok: false, error: 'Please sign in as an administrator to manage staff access.' };
     }
     const { data: sessionData } = await backend.auth.getSession();
     const token = sessionData.session?.access_token;
     if (!token) {
-      const msg = 'Sign in again to manage staff access.';
-      setToast(msg);
-      return { ok: false, error: msg };
+      return { ok: false, error: 'Sign in again to manage staff access.' };
     }
     try {
       const response = await fetch('/api/members', {
@@ -1659,11 +1653,16 @@ function App() {
         },
         body: JSON.stringify(patch),
       });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        return {
+          ok: false,
+          error: 'Staff access API is not active on this server. Restart the dev server or use the live deployed site.',
+        };
+      }
       const result = await response.json().catch(() => ({}));
       if (!response.ok) {
-        const msg = result.error || 'Could not update staff role.';
-        setToast(msg);
-        return { ok: false, error: msg };
+        return { ok: false, error: result.error || 'Could not update staff role.' };
       }
       setData((prev) => ({
         ...prev,
@@ -1679,9 +1678,10 @@ function App() {
       setToast(`Updated access for ${result.name || result.email}`);
       return { ok: true, member: result };
     } catch {
-      const msg = 'Unable to reach the staff access service right now.';
-      setToast(msg);
-      return { ok: false, error: msg };
+      return {
+        ok: false,
+        error: 'Unable to reach the staff access server right now. Check that the app server is running and try again.',
+      };
     }
   }
 

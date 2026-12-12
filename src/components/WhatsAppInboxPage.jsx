@@ -8,6 +8,7 @@ import {
   ExternalLink,
   FileText,
   Globe,
+  History,
   Image as ImageIcon,
   LoaderCircle,
   LogOut,
@@ -265,6 +266,20 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
     finally { setBusy(''); }
   };
 
+  const relink = async () => {
+    if (!canControl) return;
+    if (!confirm('Import chats again? Aapko QR dobara scan karna hoga. Is ke baad WhatsApp se purani chats sync ho jayengi.')) return;
+    setBusy('relink');
+    try {
+      const res = await fetch(api('/api/relink'), { method: 'POST' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.ok === false) throw new Error(json.error || 'Could not reset the session');
+      onNotify?.('Session reset. Scan the new QR code to import your chats.');
+      await load(true);
+    } catch (e) { onNotify?.(e?.message || 'Could not import chats.'); }
+    finally { setBusy(''); }
+  };
+
   const openOfficialWeb = () => window.open('https://web.whatsapp.com', '_blank', 'noopener,noreferrer');
   const startCall = (kind) => {
     setTab('web');
@@ -356,6 +371,14 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
               <p className="mt-3 rounded-lg border border-line bg-pale/60 p-2 text-[11px] leading-relaxed text-muted">
                 For voice/video calls use the <b>WhatsApp Web</b> tab - calls cannot run inside the messages inbox.
               </p>
+              {canControl && (
+                <div className="mt-3">
+                  <Button variant="secondary" size="sm" onClick={relink} disabled={busy === 'relink'}>
+                    {busy === 'relink' ? <LoaderCircle size={14} className="animate-spin" /> : <History size={14} />} Import chats
+                  </Button>
+                  <p className="mt-1.5 text-[10px] text-muted">Purani chats laane ke liye QR dobara scan karna hota hai.</p>
+                </div>
+              )}
             </div>
           </div>
         </Card>
