@@ -507,6 +507,8 @@ function App() {
         'Follow-ups',
         'Teacher Payouts',
         'Payment Details',
+        'WhatsApp Inbox',
+        'WhatsApp Bot',
       ].includes(page)
     ) {
       return null;
@@ -631,6 +633,8 @@ function App() {
       'Teacher Payouts',
       'Zoom Accounts',
       'Staff Access',
+      'WhatsApp Inbox',
+      'WhatsApp Bot',
       'Settings',
     ];
     const applyHash = () => {
