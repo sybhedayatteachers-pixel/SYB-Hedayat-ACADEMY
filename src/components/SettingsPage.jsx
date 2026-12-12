@@ -9,6 +9,7 @@ import {
   Sparkles,
   Upload,
   Users,
+  Video,
 } from 'lucide-react';
 import { CONFIG, todayISO } from '../lib/constants.js';
 import { Badge, Button, Card, PageHeader } from './ui.jsx';
@@ -275,6 +276,33 @@ export function SettingsPage({
                 </div>
               )}
             </div>
+          </div>
+        </Card>
+
+        <Card className="p-5 lg:col-span-2">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-mint text-brand">
+                <Video size={19} />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold text-ink">Zoom Meetings</h2>
+                <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted">
+                  Connect the academy Zoom account, create demo and class meetings, send join
+                  links on WhatsApp, and automatically mark attendance when both the teacher and
+                  student join. Classes hosted directly on a teacher's own Zoom call are marked
+                  manually.
+                </p>
+                <p className="mt-2 text-[11px] text-muted">
+                  {(data.zoomMeetings || []).length} meeting
+                  {(data.zoomMeetings || []).length === 1 ? '' : 's'} saved · Zoom accounts on
+                  file: {(data.zoom || []).length}
+                </p>
+              </div>
+            </div>
+            <Button size="sm" variant="primary" onClick={() => go('Zoom Meetings')}>
+              <Video size={14} /> Open Zoom Meetings
+            </Button>
           </div>
         </Card>
       </div>

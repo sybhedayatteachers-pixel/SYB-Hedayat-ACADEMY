@@ -136,7 +136,8 @@ export async function startWhatsAppBot(config, botState, store) {
     if (info.type === "reaction") return;
     const id = msg.key?.id || "";
     const fromMe = Boolean(msg.key?.fromMe);
-    const ts = (Number(msg.messageTimestamp) || Math.floor(Date.now() / 1000)) * 1000;
+    const rawTs = msg.messageTimestamp?.toNumber ? msg.messageTimestamp.toNumber() : Number(msg.messageTimestamp);
+    const ts = (Number(rawTs) || Math.floor(Date.now() / 1000)) * 1000;
     let media = "";
     if (info.isMedia && download) {
       media = await storeMedia(sock, msg, id, info.mime);

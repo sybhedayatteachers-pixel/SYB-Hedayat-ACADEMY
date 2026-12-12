@@ -3,11 +3,11 @@ import { AlertTriangle, ArrowRight, ChevronDown, Sparkles, Wrench } from 'lucide
 import { Badge, Button } from './ui.jsx';
 
 export function PageIssueBanner({ page, issues = [], canEdit = true, onRunAction, askPrompt }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
   const [showAll, setShowAll] = useState(false);
 
   useEffect(() => {
-    setCollapsed(false);
+    setCollapsed(true);
     setShowAll(false);
   }, [page]);
 

@@ -9,6 +9,7 @@ import {
   todayISO,
 } from './constants.js';
 import { getCourseMetricsMap, getMergedCourseCatalog } from './courses.js';
+import { buildMeetingTopic, findZoomMeeting, resolveMeetingTarget } from './zoom.js';
 import {
   addTaskChecklistItem,
   approveReviewSlot,
@@ -371,6 +372,31 @@ export function aiDataSnapshot(data, context = {}) {
       notes,
     })),
     zoom: cap(data.zoom, 120).map(({ id, person, type, status }) => ({ id, person, type, status })),
+    zoomIntegration: {
+      configured: Boolean(context.zoomConfigured),
+      account: context.zoomAccount || '',
+    },
+    zoomMeetings: cap(data.zoomMeetings, 40).map(
+      ({ id, zoomId, topic, kind, demoId, studentId, studentName, teacher, date, time, duration, joinUrl, status, attendanceApplied, attendanceNote, hostedOutside, participants }) => ({
+        id,
+        zoomId,
+        topic,
+        kind,
+        demoId,
+        studentId,
+        studentName,
+        teacher,
+        date,
+        time,
+        duration,
+        joinUrl,
+        status,
+        attendanceApplied: Boolean(attendanceApplied),
+        attendanceNote,
+        hostedOutside: Boolean(hostedOutside),
+        participantsCount: Array.isArray(participants) ? participants.length : 0,
+      })
+    ),
     tasks: cap(data.tasks, 60).map(({ id, title, category, priority, status, dueDate, dueTime, assignee, linkedTable, linkedName, checklist }) => ({
       id,
       title,
@@ -522,6 +548,7 @@ RESPONSE STYLE (CRITICAL):
 - FREE TEACHER RECOMMENDATIONS: When asked which teachers are available at a given day/time or for a course, cross-check snapshot teacherWorkloads, slots, sessions, and demos while respecting the 1-hour teacher buffer window, and prioritize subject-matched active teachers with lighter weekly workloads.
 - TEACHER PAYOUT & PUNCTUALITY RULE: Teacher pay is strictly based on conducted regular and coverup classes (both student and teacher present, class conducted — never teacher attendance alone). Demos are tracked as unpaid and excluded from payable counts. Teacher attendance is tracked strictly for punctuality and progress records.
 - ZOOM ACCOUNTS RULE: When the admin pastes a Zoom account list, match every entry to the exact student/teacher name shown in the snapshot and prepare ONE assign_zoom_accounts action for the whole list (never one update per person). Existing accounts are updated, missing accounts are added automatically, and students/teachers get the email assigned. Never store, repeat, or ask for Zoom passwords. For 5 or more accounts, keep your visible reply to a brief 2-4 line summary (do not repeat every row in a large markdown table before the action block) so the action block completes cleanly.
+- ZOOM MEETINGS, LINKS & AUTO ATTENDANCE: Use create_zoom_meeting to create a real Zoom meeting for a demo or class; when the admin also asks to inform people, set sendLinks:true (or use send_zoom_links for an existing meeting). Always name the student and teacher properly. Attendance is auto-marked ONLY when both the teacher and the student join a SYB Zoom meeting for at least 5 minutes (snapshot zoomMeetings shows attendanceApplied/attendanceNote). If a class happened directly on the teacher's own Zoom call outside the system, there are no participants to verify - tell the admin to mark that attendance manually in Attendance. Never claim a Zoom meeting or link was created/sent unless the action was really applied.
 
 DATABASE SNAPSHOT (JSON):
 ${JSON.stringify(snapshot)}
@@ -576,6 +603,10 @@ Supported action schemas:
   {"action":"batch_actions","actions":[...]}
 - Assign a whole Zoom account list at once (updates students/teachers, adds missing accounts; never include passwords):
   {"action":"assign_zoom_accounts","accounts":[{"student":"Exact student name","email":"student001@sybhedayat.com"},{"teacher":"Exact teacher name","email":"tutor001@sybhedayat.com"},{"person":"SYB Hedayat","type":"Admin","email":"admin@sybhedayat.com"}]}
+- Create a real Zoom meeting for a demo or class, optionally WhatsApp the join link to the student and teacher:
+  {"action":"create_zoom_meeting","kind":"Demo|Class","demoId":"D-...","studentId":"P-...","teacher":"Exact teacher name","date":"YYYY-MM-DD","time":"HH:MM","duration":30,"topic":"Demo Class - Student Name","sendLinks":true}
+- Send the Zoom join link for an existing meeting on WhatsApp (student, teacher, or both):
+  {"action":"send_zoom_links","meetingId":"ZM-...","recipients":["student","teacher"]}
 
 PHONE NUMBER UPDATES: A person's number lives only in "contact" (contact number) and "whatsapp" (WhatsApp number). Never invent keys like "number", "phone", or "mobile" in a patch - put one given number in both contact and whatsapp unless the admin says they differ.
 
@@ -1364,6 +1395,24 @@ export function describeAiAction(action, data) {
     const res = assignZoomAccounts(data, entries);
     return res.details?.length ? res.details : [res.summary];
   }
+  if (action.action === 'create_zoom_meeting') {
+    const kind = action.kind === 'Class' ? 'Class' : 'Demo';
+    const target = resolveMeetingTarget(data, action);
+    const name = target.name || 'selected person';
+    const teacher = action.teacher || target.teacherName || 'unassigned teacher';
+    return [
+      `Create Zoom meeting for ${kind === 'Demo' ? 'demo' : 'class'} of ${name} on ${action.date || target.date}${
+        action.time || target.time ? ` at ${fmtTime(action.time || target.time)}` : ''
+      } with ${teacher}${action.sendLinks ? ' and send the join link to student & teacher on WhatsApp' : ''}`,
+    ];
+  }
+  if (action.action === 'send_zoom_links') {
+    const meeting = findZoomMeeting(data, action.meetingId || action.id);
+    const who = Array.isArray(action.recipients) && action.recipients.length
+      ? action.recipients.join(' & ')
+      : 'student & teacher';
+    return [`Send Zoom join link${meeting?.topic ? ` for "${meeting.topic}"` : ''} to ${who} on WhatsApp`];
+  }
   if (action.action === 'mark_attendance') {
     const sess = resolveSessionTarget(data, action);
     const target = sess?.name || action.studentName || 'selected class';
@@ -1535,6 +1584,72 @@ export function executeAiAction(action, data) {
     const res = assignZoomAccounts(data, entries);
     if (!res.ok) return { ok: false, data, summary: res.summary };
     return { ok: true, data: res.data, summary: res.summary };
+  }
+
+  if (action.action === 'create_zoom_meeting') {
+    const kind = action.kind === 'Class' ? 'Class' : 'Demo';
+    const target = resolveMeetingTarget(data, { ...action, kind });
+    if (kind === 'Demo' && !target.demo) {
+      return { ok: false, data, summary: 'Could not find that demo. Choose an existing demo first.' };
+    }
+    if (kind === 'Class' && !target.student) {
+      return { ok: false, data, summary: 'Could not find that student. Choose an existing student first.' };
+    }
+    const date = action.date || target.date;
+    const time = action.time || target.time;
+    if (!date || !time) {
+      return { ok: false, data, summary: 'A meeting date and start time are required.' };
+    }
+    const teacher = action.teacher || target.teacherName || '';
+    if (!teacher) {
+      return { ok: false, data, summary: `No teacher is assigned to ${target.name} yet. Assign a teacher first.` };
+    }
+    const topic = action.topic || buildMeetingTopic(kind, target.name);
+    return {
+      ok: true,
+      data,
+      summary: `Ready to create a Zoom meeting for ${target.name} on ${date} at ${time} with ${teacher}.`,
+      sideEffects: [
+        {
+          type: 'create_zoom_meeting',
+          payload: {
+            kind,
+            demoId: target.demo?.id || action.demoId || '',
+            studentId: target.student?.id || action.studentId || '',
+            studentName: target.name,
+            teacher,
+            date,
+            time,
+            duration: Number(action.duration) || 30,
+            topic,
+            sendLinks: Boolean(action.sendLinks),
+            agenda: action.agenda || '',
+          },
+        },
+      ],
+    };
+  }
+
+  if (action.action === 'send_zoom_links') {
+    const meeting = findZoomMeeting(data, action.meetingId || action.id);
+    if (!meeting) {
+      return { ok: false, data, summary: 'Could not find that Zoom meeting. Create it first.' };
+    }
+    if (!meeting.joinUrl) {
+      return { ok: false, data, summary: `The Zoom meeting for ${meeting.studentName || meeting.topic} has no join link yet.` };
+    }
+    return {
+      ok: true,
+      data,
+      summary: `Ready to send the Zoom link for ${meeting.topic || meeting.studentName} on WhatsApp.`,
+      sideEffect: {
+        type: 'send_zoom_links',
+        payload: {
+          meetingId: meeting.id,
+          recipients: Array.isArray(action.recipients) ? action.recipients : ['student', 'teacher'],
+        },
+      },
+    };
   }
 
   if (action.action === 'mark_attendance') {

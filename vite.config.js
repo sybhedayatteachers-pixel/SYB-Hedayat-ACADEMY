@@ -2,6 +2,7 @@
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { onRequestGet, onRequestOptions, onRequestPost } from './functions/api/ai.js';
+import { handleZoomRequest } from './functions/api/zoom.js';
 
 function localAiProxyPlugin() {
   let envVars = {};
@@ -72,13 +73,69 @@ function localAiProxyPlugin() {
   };
 }
 
+function localZoomProxyPlugin() {
+  let envVars = {};
+  return {
+    name: 'local-zoom-proxy',
+    configResolved(config) {
+      envVars = loadEnv(config.mode, config.root, '');
+    },
+    configureServer(server) {
+      server.middlewares.use('/api/zoom', async (req, res, next) => {
+        try {
+          const method = (req.method || 'GET').toUpperCase();
+          const url = new URL(`/api/zoom${req.url || ''}`, 'http://localhost');
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const body = chunks.length ? Buffer.concat(chunks) : undefined;
+          const headers = { 'content-type': req.headers['content-type'] || 'application/json' };
+          if (req.headers.authorization) headers.authorization = req.headers.authorization;
+
+          const webReq = new Request(url.toString(), {
+            method,
+            headers,
+            body: ['GET', 'HEAD'].includes(method) ? undefined : body,
+          });
+          const response = await handleZoomRequest({
+            request: webReq,
+            env: envVars,
+            pathname: url.pathname,
+          });
+
+          res.statusCode = response.status;
+          response.headers.forEach((value, key) => res.setHeader(key, value));
+          if (!response.body) {
+            res.end();
+            return;
+          }
+          const reader = response.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            res.write(Buffer.from(value));
+          }
+          res.end();
+        } catch (err) {
+          if (!res.headersSent) {
+            res.statusCode = 500;
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify({ ok: false, error: err?.message || 'Local Zoom proxy error' }));
+          } else {
+            res.end();
+          }
+        }
+      });
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const whatsappBotTarget = env.WHATSAPP_BOT_PROXY_TARGET || 'http://140.245.2.93:3000';
   const whatsappWebTarget = env.WHATSAPP_WEB_PROXY_TARGET || 'http://140.245.2.93:6080';
 
   return {
-    plugins: [react(), tailwindcss(), localAiProxyPlugin()],
+    plugins: [react(), tailwindcss(), localAiProxyPlugin(), localZoomProxyPlugin()],
     server: {
       proxy: {
         '/api/whatsapp': {

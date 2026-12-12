@@ -285,7 +285,6 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
               <span className={`size-1.5 rounded-full ${connected ? 'bg-brand' : 'bg-gold'}`} />
               {connected ? 'Connected' : (status?.status || 'Connecting')}
             </span>
-            <Button variant="secondary" size="sm" onClick={openOfficialWeb}><ExternalLink size={14} /> Open WhatsApp Web</Button>
             <Button variant="secondary" size="sm" onClick={() => load()}><RefreshCw size={14} /> Refresh</Button>
           </div>
         }
@@ -372,7 +371,6 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                 <b className="block truncate text-sm font-bold text-ink">WhatsApp</b>
                 <span className="block text-[10px] text-muted">Web inbox - same session as bot</span>
               </div>
-              <button type="button" title="Open official WhatsApp Web" onClick={openOfficialWeb} className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-white hover:text-brand"><ExternalLink size={16} /></button>
               {canControl && (
                 <button type="button" title="Log out WhatsApp" onClick={logout} disabled={busy === 'logout'} className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-white hover:text-danger disabled:opacity-40">
                   {busy === 'logout' ? <LoaderCircle size={15} className="animate-spin" /> : <LogOut size={15} />}
@@ -427,7 +425,6 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                 <b className="mt-5 font-display text-lg font-bold text-ink">WhatsApp Inbox</b>
                 <p className="mt-1 max-w-sm text-xs leading-relaxed text-muted">Select a chat on the left to read and reply. Messages here use the same WhatsApp connection as the SYB bot.</p>
                 <div className="mt-5 flex flex-wrap justify-center gap-2">
-                  <Button variant="secondary" size="sm" onClick={openOfficialWeb}><ExternalLink size={14} /> Open WhatsApp Web</Button>
                   {connected && <Badge status="Connected">Connected</Badge>}
                 </div>
               </div>

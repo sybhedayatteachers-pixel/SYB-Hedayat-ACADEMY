@@ -58,6 +58,12 @@ const cloneData = (d) => ({
         highlights: Array.isArray(c?.highlights) ? [...c.highlights] : [],
       }))
     : [],
+  zoomMeetings: Array.isArray(d?.zoomMeetings)
+    ? d.zoomMeetings.map((m) => ({
+        ...m,
+        participants: Array.isArray(m?.participants) ? m.participants.map((p) => ({ ...p })) : [],
+      }))
+    : [],
 });
 
 const toMinutes = (t) => {

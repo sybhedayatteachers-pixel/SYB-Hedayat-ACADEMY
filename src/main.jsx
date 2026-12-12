@@ -104,6 +104,24 @@ import { ImportModal, InviteModal, QuickAddModal, RecordFormModal } from './comp
 import { SettingsPage } from './components/SettingsPage.jsx';
 import { WhatsAppBotPage } from './components/WhatsAppBotPage.jsx';
 import { WhatsAppInboxPage } from './components/WhatsAppInboxPage.jsx';
+import { ZoomPage } from './components/ZoomPage.jsx';
+import {
+  addZoomMeeting,
+  applyZoomAttendance,
+  buildStoredMeeting,
+  createZoomMeeting,
+  deleteZoomMeeting,
+  findZoomMeeting,
+  getZoomParticipants,
+  getZoomStatus,
+  meetingShareTargets,
+  participantsFromReport,
+  patchZoomMeeting,
+  pktDateTimeToIso,
+  reconcileZoomEvents,
+  removeZoomMeeting,
+  sendWhatsAppMessage,
+} from './lib/zoom.js';
 import { Toast, useBodyScrollLock } from './components/ui.jsx';
 import {
   PermissionsProvider,
@@ -245,6 +263,7 @@ function App() {
   const [loginPassword, setLoginPassword] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
   const [previewMode, setPreviewMode] = useState(false);
+  const [zoomStatus, setZoomStatus] = useState({ configured: false, loading: true, account: null });
   const lastSavedAtRef = useRef(0);
   const skipNextUploadRef = useRef(false);
 
@@ -426,6 +445,34 @@ function App() {
     return () => clearTimeout(t);
   }, [toastState.message, toastState.onUndo]);
 
+  // Zoom connection status (for the Zoom page and the AI assistant).
+  useEffect(() => {
+    refreshZoomStatus();
+  }, []);
+
+  // Live Zoom attendance: Zoom webhooks are stored in Supabase by /api/zoom/webhook.
+  // Poll them while the app is open and auto-mark attendance once both joined.
+  useEffect(() => {
+    if (!backend || !authState.user || !cloudLoaded) return undefined;
+    if (!(data.zoomMeetings || []).length) return undefined;
+    let cancelled = false;
+    const poll = async () => {
+      const { data: rows, error } = await backend
+        .from('zoom_events')
+        .select('meeting_id,event,event_ts,payload,created_at')
+        .order('created_at', { ascending: false })
+        .limit(300);
+      if (cancelled || error || !rows?.length) return;
+      setData((prev) => reconcileZoomEvents(prev, rows).data);
+    };
+    poll();
+    const timer = setInterval(poll, 30000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [backend, authState.user, cloudLoaded, (data.zoomMeetings || []).length]);
+
   // Keep the latest chat in a ref so sends never use a stale history.
   useEffect(() => {
     chatRef.current = chat;
@@ -551,6 +598,7 @@ function App() {
         'Courses',
         'WhatsApp Inbox',
         'WhatsApp Bot',
+        'Zoom Meetings',
       ].includes(page)
     ) {
       return null;
@@ -589,6 +637,7 @@ function App() {
           ['Teachers', BookOpen],
           ['Teacher Payouts', Wallet],
           ['Zoom Accounts', Video],
+          ['Zoom Meetings', Video],
           ['Staff Access', Shield],
           ['WhatsApp Inbox', MessageCircle],
           ['WhatsApp Bot', Bot],
@@ -680,6 +729,7 @@ function App() {
       'Teachers',
       'Teacher Payouts',
       'Zoom Accounts',
+      'Zoom Meetings',
       'Staff Access',
       'WhatsApp Inbox',
       'WhatsApp Bot',
@@ -1082,6 +1132,184 @@ function App() {
     setModal({ type: 'record', table: 'demos', record: res.record });
   }
 
+  // --- Zoom Integration ---
+  async function zoomAccessToken() {
+    if (!backend) return '';
+    try {
+      const { data: sessionData } = await backend.auth.getSession();
+      return sessionData.session?.access_token || '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function refreshZoomStatus() {
+    try {
+      const status = await getZoomStatus();
+      setZoomStatus({ ...status, loading: false });
+      return status;
+    } catch (err) {
+      const status = {
+        configured: false,
+        loading: false,
+        account: null,
+        error: err?.message || 'Zoom is unavailable.',
+      };
+      setZoomStatus(status);
+      return status;
+    }
+  }
+
+  async function handleConnectZoom(credentials) {
+    if (!guardEdit()) return { ok: false };
+    const token = await zoomAccessToken();
+    if (!token) {
+      setToast('Sign in as an academy Admin to connect Zoom.');
+      return { ok: false, error: 'Sign-in required.' };
+    }
+    try {
+      const res = await connectZoom(credentials, token);
+      await refreshZoomStatus();
+      setToast(res.message || 'Zoom connected');
+      return { ok: true };
+    } catch (err) {
+      setToast(err?.message || 'Could not connect Zoom.');
+      return { ok: false, error: err?.message };
+    }
+  }
+
+  async function handleDisconnectZoom() {
+    if (!guardEdit()) return { ok: false };
+    const token = await zoomAccessToken();
+    try {
+      await disconnectZoom(token);
+      await refreshZoomStatus();
+      setToast('Zoom disconnected');
+      return { ok: true };
+    } catch (err) {
+      setToast(err?.message || 'Could not disconnect Zoom.');
+      return { ok: false, error: err?.message };
+    }
+  }
+
+  async function handleCreateZoomMeeting(payload = {}) {
+    if (!guardEdit()) return { ok: false, error: 'Sign-in required.' };
+    const date = payload.date || todayISO();
+    const time = payload.time || '00:00';
+    const teacherRow = (data.teachers || []).find(
+      (t) => normalize(t.name) === normalize(payload.teacher)
+    );
+    const studentRow =
+      findStudentFor(data.students || [], payload.studentId || payload.studentName) ||
+      (data.demos || []).find((d) => d.id === payload.demoId);
+
+    try {
+      setToast('Creating Zoom meeting…');
+      const res = await createZoomMeeting({
+        topic: payload.topic,
+        startTime: pktDateTimeToIso(date, time),
+        duration: Number(payload.duration) || 30,
+        timezone: 'Asia/Karachi',
+        agenda: payload.agenda || 'SYB Hedayat Academy',
+        registrants: [
+          teacherRow?.zoom ? { email: teacherRow.zoom, firstName: teacherRow.name, name: teacherRow.name } : null,
+          studentRow?.zoom ? { email: studentRow.zoom, firstName: studentRow.name, name: studentRow.name } : null,
+        ].filter(Boolean),
+      });
+      const meeting = buildStoredMeeting({
+        zoom: res.meeting,
+        payload: { ...payload, date, time },
+        data,
+      });
+      setData((prev) => addZoomMeeting(prev, meeting));
+      setToast(
+        `Zoom meeting created for ${meeting.studentName || 'the class'}${res.warnings?.length ? ' (some Zoom invites need attention)' : ''}`
+      );
+      if (payload.sendLinks) await handleSendZoomLinks(meeting);
+      return { ok: true, meeting, warnings: res.warnings || [] };
+    } catch (err) {
+      setToast(err?.message || 'Could not create the Zoom meeting.');
+      return { ok: false, error: err?.message || 'Could not create the Zoom meeting.' };
+    }
+  }
+
+  async function handleSendZoomLinks(meeting, recipients = ['student', 'teacher']) {
+    if (!guardEdit()) return { ok: false };
+    if (!meeting?.joinUrl) {
+      setToast('This meeting has no Zoom join link yet.');
+      return { ok: false, error: 'No join link.' };
+    }
+    const targets = meetingShareTargets(data, meeting).filter((t) => recipients.includes(t.role));
+    if (!targets.length) {
+      setToast('No WhatsApp number found for the student or teacher.');
+      return { ok: false, error: 'No WhatsApp number.' };
+    }
+    let sent = 0;
+    const failed = [];
+    for (const target of targets) {
+      try {
+        await sendWhatsAppMessage(target.number, target.message);
+        sent += 1;
+      } catch (err) {
+        failed.push(`${target.name}: ${err?.message || 'send failed'}`);
+      }
+    }
+    if (sent && !failed.length) setToast(`Zoom link sent to ${targets.map((t) => t.name).join(' and ')} on WhatsApp`);
+    else if (sent) setToast(`Sent ${sent} of ${targets.length} Zoom links. Failed: ${failed.join('; ')}`);
+    else setToast(`Could not send the Zoom link. ${failed.join('; ')}`);
+    return { ok: !failed.length, sent, failed };
+  }
+
+  async function handleSyncZoomMeeting(meeting) {
+    if (!guardEdit()) return { ok: false };
+    if (!meeting?.zoomId) {
+      setToast('This meeting has no Zoom ID to sync.');
+      return { ok: false };
+    }
+    try {
+      setToast('Fetching Zoom participants…');
+      const res = await getZoomParticipants(meeting.zoomId);
+      const participants = participantsFromReport(res.participants);
+      const applied = applyZoomAttendance(data, meeting, participants);
+      if (applied.ok) {
+        setData(applied.data);
+        setToast(applied.summary);
+        return { ok: true, summary: applied.summary };
+      }
+      setData((prev) => patchZoomMeeting(prev, meeting.id, { participants }));
+      setToast(applied.summary);
+      return { ok: false, summary: applied.summary };
+    } catch (err) {
+      setToast(err?.message || 'Could not fetch Zoom participants.');
+      return { ok: false, error: err?.message };
+    }
+  }
+
+  async function handleDeleteZoomMeeting(meeting) {
+    if (!guardEdit() || !meeting) return;
+    try {
+      if (meeting.zoomId) await deleteZoomMeeting(meeting.zoomId);
+      setData((prev) => removeZoomMeeting(prev, meeting.id));
+      setToast('Zoom meeting deleted');
+    } catch (err) {
+      setData((prev) => removeZoomMeeting(prev, meeting.id));
+      setToast(`Removed locally. Zoom said: ${err?.message || 'could not delete'}`);
+    }
+  }
+
+  function handlePatchZoomMeeting(meetingId, patch) {
+    if (!guardEdit()) return;
+    setData((prev) => patchZoomMeeting(prev, meetingId, patch));
+  }
+
+  function handleManualZoomAttendance(meeting) {
+    if (!meeting) return;
+    go('Attendance', { date: meeting.date });
+    setToast(
+      `Mark ${meeting.studentName || 'the student'}'s attendance manually for ${prettyDate(meeting.date)}.`
+    );
+  }
+
   // --- Spreadsheet Import / Export ---
   function handleImportFile(file) {
     if (!file || !guardEdit()) return;
@@ -1365,6 +1593,8 @@ function App() {
           mode: aiMode,
           replyStyle,
           canEdit,
+          zoomConfigured: Boolean(zoomStatus.configured),
+          zoomAccount: zoomStatus.account?.email || '',
         },
         mode: aiMode,
         signal: ctl.signal,
@@ -1534,6 +1764,8 @@ function App() {
               mode: aiMode,
               replyStyle,
               canEdit,
+              zoomConfigured: Boolean(zoomStatus.configured),
+              zoomAccount: zoomStatus.account?.email || '',
             },
             mode: aiMode,
             skipModels: res.model ? [res.model] : [],
@@ -1797,17 +2029,32 @@ function App() {
       if (fx?.type === 'send_whatsapp') {
         const p = fx.payload || {};
         try {
-          const res = await fetch('/api/whatsapp/api/send', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ number: p.number, message: p.message }),
-          });
-          const json = await res.json().catch(() => ({}));
-          if (!res.ok || json.ok === false) throw new Error(json.error || 'WhatsApp send failed');
+          await sendWhatsAppMessage(p.number, p.message);
           results.push({ ok: true, text: `WhatsApp message sent to ${p.name || p.number}.` });
         } catch (e) {
           results.push({ ok: false, text: `Could not send WhatsApp message to ${p.name || p.number}: ${e?.message || 'unknown error'}` });
         }
+      }
+      if (fx?.type === 'create_zoom_meeting') {
+        const res = await handleCreateZoomMeeting(fx.payload || {});
+        results.push(
+          res.ok
+            ? {
+                ok: true,
+                text: `Zoom meeting created${res.meeting?.joinUrl ? ` (${res.meeting.joinUrl})` : ''}.`,
+              }
+            : { ok: false, text: `Zoom meeting was not created: ${res.error || 'unknown error'}` }
+        );
+      }
+      if (fx?.type === 'send_zoom_links') {
+        const meeting = findZoomMeeting(data, fx.payload?.meetingId);
+        const res = await handleSendZoomLinks(meeting, fx.payload?.recipients || ['student', 'teacher']);
+        results.push({
+          ok: Boolean(res.ok),
+          text: res.ok
+            ? 'Zoom join links sent on WhatsApp.'
+            : `Zoom links could not all be sent (${(res.failed || []).join('; ') || 'no WhatsApp number'}).`,
+        });
       }
     }
     return results;
@@ -1829,18 +2076,25 @@ function App() {
     setPendingAction(null);
 
     let summary = result.summary;
+    let fxFailed = false;
     const sideFx = [...(result.sideEffects || []), ...(result.sideEffect ? [result.sideEffect] : [])];
     if (sideFx.length) {
       setToast('Applying action...');
       const fxResults = await runAiSideEffects(sideFx);
+      fxFailed = fxResults.some((r) => !r.ok);
       const fxText = fxResults.map((r) => r.text).join(' ');
       if (fxText) summary = `${summary} ${fxText}`.trim();
-      setToast(fxResults.some((r) => !r.ok) ? 'Action applied, but some WhatsApp messages failed.' : summary);
+      setToast(fxFailed ? 'Action partly applied - review the details below.' : summary);
     } else {
       setToast(summary);
     }
 
-    const doneMsg = `Done - ${summary}`;
+    const dataChanged = result.data !== data;
+    const doneMsg = fxFailed
+      ? dataChanged
+        ? `Applied with issues - ${summary}`
+        : `Could not complete - ${summary}`
+      : `Done - ${summary}`;
     setChat((c) => [...c, { role: 'assistant', content: doneMsg }]);
     const conversation = (data.agentChats || []).find((c) => c.id === activeChatId);
     if (conversation) {
@@ -2547,6 +2801,27 @@ function App() {
           {page === 'WhatsApp Inbox' && <WhatsAppInboxPage onNotify={setToast} initialTab="inbox" />}
           {page === 'WhatsApp Web' && <WhatsAppInboxPage onNotify={setToast} initialTab="web" />}
           {page === 'WhatsApp Bot' && <WhatsAppBotPage onNotify={setToast} />}
+
+          {page === 'Zoom Meetings' && (
+            <ZoomPage
+              data={data}
+              canEdit={canEdit}
+              isAdmin={isAdmin}
+              zoomStatus={zoomStatus}
+              onRefreshStatus={refreshZoomStatus}
+              onConnect={handleConnectZoom}
+              onDisconnect={handleDisconnectZoom}
+              onCreateMeeting={handleCreateZoomMeeting}
+              onSendLinks={handleSendZoomLinks}
+              onSyncMeeting={handleSyncZoomMeeting}
+              onDeleteMeeting={handleDeleteZoomMeeting}
+              onPatchMeeting={handlePatchZoomMeeting}
+              onManualAttendance={handleManualZoomAttendance}
+              go={go}
+              askPrompt={askPrompt}
+              onNotify={setToast}
+            />
+          )}
 
           {page === 'Issues' && (
             <IssuesPage

@@ -126,6 +126,10 @@ export default {
       });
     }
 
+    if (pathname === '/api/zoom' || pathname.startsWith('/api/zoom/')) {
+      return handleZoomRequest({ request, env, pathname });
+    }
+
     if (pathname === '/api/whatsapp' || pathname.startsWith('/api/whatsapp/')) {
       return proxyWhatsAppBot(request, env, pathname);
     }
