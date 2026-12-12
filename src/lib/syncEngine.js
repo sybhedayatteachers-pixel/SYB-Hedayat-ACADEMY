@@ -7,9 +7,12 @@ import {
   normalize,
   pad2,
   parseWeekdays,
+  pktClock,
+  prettyDate,
   shiftDate,
   todayISO,
 } from './constants.js';
+import { SYB_COURSE_CATEGORIES, slugifyCourse } from './courses.js';
 
 export const isPaymentConfirmed = (payment) => payment === 'Paid' || payment === 'Free';
 
@@ -47,6 +50,12 @@ const cloneData = (d) => ({
     ? d.agentChats.map((c) => ({
         ...c,
         messages: Array.isArray(c?.messages) ? c.messages.map((m) => ({ ...m })) : [],
+      }))
+    : [],
+  courses: Array.isArray(d?.courses)
+    ? d.courses.map((c) => ({
+        ...c,
+        highlights: Array.isArray(c?.highlights) ? [...c.highlights] : [],
       }))
     : [],
 });
@@ -4904,4 +4913,942 @@ export function scheduleCoverupClass(data, payload = {}) {
       String(payload.notes || '').trim() ||
       (payload.makeupForDate ? `Coverup for missed class on ${payload.makeupForDate}` : 'Coverup class'),
   });
+}
+
+function findBuiltInCourseBySlugOrTitle(slugOrTitle) {
+  const s = String(slugOrTitle || '').trim();
+  const sNorm = normalize(s);
+  if (!sNorm) return null;
+  for (const cat of SYB_COURSE_CATEGORIES) {
+    for (const c of cat.courses) {
+      if (c.slug === s || normalize(c.slug) === sNorm || normalize(c.title) === sNorm) {
+        return { category: cat, course: c };
+      }
+    }
+  }
+  return null;
+}
+
+export function upsertCourse(data, courseInput = {}) {
+  const title = String(courseInput.title || '').trim();
+  if (!title) {
+    return { ok: false, data, error: 'Course title is required.' };
+  }
+
+  const rawSlug = String(courseInput._existingSlug || courseInput.slug || '').trim();
+  const builtInMatch =
+    findBuiltInCourseBySlugOrTitle(rawSlug) || findBuiltInCourseBySlugOrTitle(title);
+  const slug = builtInMatch?.course.slug || rawSlug || slugifyCourse(title);
+  const isCustom = !builtInMatch;
+
+  const program =
+    String(courseInput.program || '').trim() ||
+    builtInMatch?.category?.name ||
+    'Academy Programs';
+  const programBadge =
+    String(courseInput.programBadge || '').trim() ||
+    builtInMatch?.category?.badge ||
+    '';
+
+  const rawHighlights = courseInput.highlights;
+  const highlights = Array.isArray(rawHighlights)
+    ? rawHighlights.map((h) => String(h || '').trim()).filter(Boolean)
+    : String(rawHighlights || '')
+        .split(/\r?\n/)
+        .map((h) => h.replace(/^\s*[-•*]\s*/, '').trim())
+        .filter(Boolean);
+
+  const next = cloneData(data);
+  const existingIdx = next.courses.findIndex((c) => c.slug === slug);
+  const prev = existingIdx >= 0 ? next.courses[existingIdx] : null;
+
+  const record = {
+    ...(prev || {}),
+    slug,
+    title,
+    program,
+    programBadge,
+    tagline: String(courseInput.tagline ?? prev?.tagline ?? builtInMatch?.course?.tagline ?? '').trim(),
+    short: String(courseInput.short ?? courseInput.details ?? prev?.short ?? builtInMatch?.course?.short ?? '').trim(),
+    level: String(courseInput.level ?? prev?.level ?? builtInMatch?.course?.level ?? 'All Ages').trim(),
+    audience: String(courseInput.audience ?? prev?.audience ?? builtInMatch?.course?.audience ?? 'All Ages').trim(),
+    recommendedPlan: String(
+      courseInput.recommendedPlan ?? prev?.recommendedPlan ?? builtInMatch?.course?.recommendedPlan ?? '3 days a week'
+    ).trim(),
+    highlights:
+      rawHighlights !== undefined
+        ? highlights
+        : prev?.highlights || builtInMatch?.course?.highlights || [],
+    archived: false,
+    isCustom,
+    updatedAt: todayISO(),
+  };
+
+  if (existingIdx >= 0) next.courses[existingIdx] = record;
+  else next.courses.push(record);
+
+  return { ok: true, data: next, course: record };
+}
+
+export function deleteCourse(data, slugOrTitle) {
+  const key = String(slugOrTitle || '').trim();
+  const keyNorm = normalize(key);
+  if (!keyNorm) return { ok: false, data, error: 'Specify a course to remove.' };
+
+  const next = cloneData(data);
+  const builtInMatch = findBuiltInCourseBySlugOrTitle(key);
+  const customIdx = next.courses.findIndex(
+    (c) =>
+      !c.archived &&
+      (c.slug === key || normalize(c.slug) === keyNorm || normalize(c.title) === keyNorm)
+  );
+
+  if (!builtInMatch && customIdx < 0) {
+    return { ok: false, data, error: `Could not find course "${key}".` };
+  }
+
+  if (builtInMatch) {
+    const slug = builtInMatch.course.slug;
+    const existingIdx = next.courses.findIndex((c) => c.slug === slug);
+    const removedTitle =
+      (existingIdx >= 0 && next.courses[existingIdx].title) || builtInMatch.course.title;
+    if (existingIdx >= 0) {
+      if (next.courses[existingIdx].archived) {
+        return { ok: false, data, error: `"${removedTitle}" is already removed.` };
+      }
+      next.courses[existingIdx] = { ...next.courses[existingIdx], archived: true, updatedAt: todayISO() };
+    } else {
+      next.courses.push({ slug, title: builtInMatch.course.title, archived: true, isCustom: false, updatedAt: todayISO() });
+    }
+    return { ok: true, data: next, removedTitle };
+  }
+
+  const removedTitle = next.courses[customIdx]?.title || key;
+  next.courses.splice(customIdx, 1);
+  return { ok: true, data: next, removedTitle };
+}
+
+export function restoreDefaultCourses(data, { clearCustom = false } = {}) {
+  const next = cloneData(data);
+  next.courses = clearCustom ? [] : next.courses.filter((c) => c.isCustom && !c.archived);
+  return { ok: true, data: next };
+}
+
+export function findAvailableTeachers(
+  data,
+  {
+    date = '',
+    weekday = '',
+    weekdays = [],
+    time = '',
+    end = '',
+    duration = 30,
+    bookingKind = 'demo',
+    course = '',
+    excludeStudentId = '',
+    excludeStudentName = '',
+  } = {}
+) {
+  const activeTeachers = (data?.teachers || []).filter((t) => !t.status || t.status === 'Active');
+  const dayList = weekdays.length ? weekdays : weekday ? [weekday] : [];
+  const courseWords = String(course || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !['course', 'quran', 'islamic', 'studies'].includes(w));
+  const courseNorm = normalize(course);
+
+  return activeTeachers
+    .map((t) => {
+      let avail = { available: true, label: 'Available' };
+      if (date && time) {
+        avail = checkTeacherAvailability(data, t.name, date, time, end, '', {
+          bookingKind,
+          duration,
+          excludeStudentId,
+          excludeStudentName,
+        });
+      } else if (dayList.length && time) {
+        avail = checkTeacherWeeklyAvailability(data, t.name, dayList, time, duration, {
+          excludeStudentId,
+          excludeStudentName,
+        });
+      }
+
+      const subjNorm = normalize(t.subjects);
+      const subjLower = String(t.subjects || '').toLowerCase();
+      const subjectMatch = Boolean(
+        courseNorm &&
+          subjNorm &&
+          (subjNorm.includes(courseNorm) ||
+            courseNorm.includes(subjNorm) ||
+            courseWords.some((w) => subjLower.includes(w)))
+      );
+
+      const tNorm = normalize(t.name);
+      const studentCount = (data?.students || []).filter(
+        (s) => s.status === 'Enrolled' && normalize(s.teacher) === tNorm
+      ).length;
+      const weeklySlotCount = (data?.slots || []).filter(
+        (sl) => ['Active', 'Review'].includes(sl.status) && normalize(sl.teacher) === tNorm
+      ).length;
+
+      return {
+        id: t.id,
+        name: t.name,
+        subjects: t.subjects || '',
+        languages: t.languages || '',
+        preferences: t.preferences || '',
+        available: Boolean(avail?.available),
+        label: avail?.label || (avail?.available ? 'Available' : 'Busy'),
+        subjectMatch,
+        studentCount,
+        weeklySlotCount,
+      };
+    })
+    .sort((a, b) => {
+      if (a.available !== b.available) return a.available ? -1 : 1;
+      if (a.subjectMatch !== b.subjectMatch) return a.subjectMatch ? -1 : 1;
+      if (a.weeklySlotCount !== b.weeklySlotCount) return a.weeklySlotCount - b.weeklySlotCount;
+      return a.name.localeCompare(b.name);
+    });
+}
+
+export function bulkUpdateRecords(data, table, ids = [], patch = {}) {
+  if (!ENTITY_KEYS.includes(table) || table === 'users') {
+    return { ok: false, data, updatedCount: 0, skipped: [], summary: 'That section cannot be bulk-updated.' };
+  }
+  const cleanIds = Array.isArray(ids) ? ids.filter(Boolean) : [];
+  if (!cleanIds.length) {
+    return { ok: false, data, updatedCount: 0, skipped: [], summary: 'No records selected.' };
+  }
+  if (!patch || !Object.keys(patch).length) {
+    return { ok: false, data, updatedCount: 0, skipped: [], summary: 'No fields provided to update.' };
+  }
+
+  let working = data;
+  let updatedCount = 0;
+  const skipped = [];
+
+  for (const id of cleanIds) {
+    const row = (working[table] || []).find((r) => r.id === id);
+    if (!row) {
+      skipped.push(`Record ${id} was not found.`);
+      continue;
+    }
+    const res = upsertRecord(working, table, { ...row, ...patch, _existing: row.id });
+    if (!res.ok) {
+      const label = row.name || row.title || row.studentName || row.person || id;
+      skipped.push(`${label}: ${res.error}`);
+      continue;
+    }
+    working = res.data;
+    updatedCount += 1;
+  }
+
+  if (!updatedCount) {
+    return {
+      ok: false,
+      data,
+      updatedCount: 0,
+      skipped,
+      summary: skipped[0] || 'No records could be updated.',
+    };
+  }
+
+  const summary = `Updated ${updatedCount} record${updatedCount === 1 ? '' : 's'}${
+    skipped.length ? ` (${skipped.length} skipped: ${skipped.join('; ')})` : ''
+  }.`;
+
+  return { ok: true, data: working, updatedCount, skipped, summary };
+}
+
+const ISSUE_SEVERITY_RANK = { urgent: 0, warning: 1, info: 2 };
+
+/**
+ * Returns structured page-specific pending items / issues for the top contextual
+ * alert banner on every page, with direct Fix actions jumping to the exact
+ * record, modal, date, or tab.
+ */
+export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = todayISO()) {
+  const issues = [];
+  const push = (item) => {
+    if (item && item.id && item.title && item.action) {
+      issues.push({
+        severity: 'warning',
+        badge: 'Pending',
+        detail: '',
+        fixLabel: 'Fix',
+        ...item,
+      });
+    }
+  };
+
+  const today = refDate || todayISO();
+  const overdue = getOverdueSessions(data, today);
+  const todaySessions = getDaySessions(today, data);
+  const todayUnmarked = todaySessions.filter((s) => !s.studentMark || !s.teacherMark);
+  const conflicts = getScheduleConflicts(data);
+  const followUps = getFollowUpPipeline(data, today);
+  const coverups = getAllCoverupOverview(data);
+
+  const enrolledStudents = (data.students || []).filter((s) => s.status === 'Enrolled');
+  const activeTeachers = (data.teachers || []).filter((t) => !t.status || t.status === 'Active');
+  const activeDemos = (data.demos || []).filter((d) => d.status !== 'Cancelled');
+  const pastScheduledDemos = activeDemos.filter(
+    (d) => d.date && d.date < today && (!d.status || d.status === 'Scheduled')
+  );
+  const unassignedDemos = activeDemos.filter(
+    (d) => (!d.status || d.status === 'Scheduled') && !d.teacher
+  );
+  const openTasks = (data.tasks || []).filter((t) => t.status !== 'Done');
+  const overdueTasks = openTasks.filter((t) => t.dueDate && t.dueDate < today);
+  const reviewSlots = (data.slots || []).filter((sl) => sl.status === 'Review');
+
+  const incompleteStudents = enrolledStudents
+    .map((stu) => ({ stu, check: getStudentMissingEnrollmentFields(stu, data) }))
+    .filter(({ check }) => !check.isComplete);
+
+  const studentsNeedingScheduleOrPay = incompleteStudents.filter(
+    ({ stu, check }) =>
+      check.missingFields.some((f) => f !== 'Personal email') || check.paymentPending || check.partialPayment
+  );
+  const unpaidInStudents = followUps.items.filter((f) => f.category === 'unpaid-roster');
+
+  const timeLabel = (t) => (t ? `${pktClock(t) || t} PKT` : '');
+
+  switch (page) {
+    case 'Dashboard': {
+      if (overdue.length > 0) {
+        const first = overdue[0];
+        push({
+          id: 'dash-overdue-att',
+          severity: 'urgent',
+          badge: 'Overdue',
+          title: `${overdue.length} past class${overdue.length === 1 ? '' : 'es'} still need attendance`,
+          detail: `Oldest unmarked: ${sessionStudentName(first)} on ${prettyDate(first.date)}${first.teacher ? ` with ${first.teacher}` : ''}.`,
+          fixLabel: 'Mark Attendance',
+          action: { type: 'attendance_view', view: 'Overdue', date: first.date },
+        });
+      }
+      if (conflicts.length > 0) {
+        const c0 = conflicts[0];
+        push({
+          id: 'dash-conflicts',
+          severity: 'urgent',
+          badge: 'Conflict',
+          title: `${conflicts.length} teacher schedule conflict${conflicts.length === 1 ? '' : 's'} detected`,
+          detail: `${c0.teacher}: ${c0.itemA.name} & ${c0.itemB.name} (${c0.date ? prettyDate(c0.date) : c0.weekday} at ${timeLabel(c0.time)}).`,
+          fixLabel: 'Resolve Conflicts',
+          action: { type: 'go', page: 'Issues' },
+        });
+      }
+      if (pastScheduledDemos.length > 0) {
+        const d0 = pastScheduledDemos[0];
+        push({
+          id: 'dash-past-demos',
+          severity: 'warning',
+          badge: 'Demo Status',
+          title: `${pastScheduledDemos.length} past demo${pastScheduledDemos.length === 1 ? '' : 's'} still marked Scheduled`,
+          detail: `${d0.name} (${prettyDate(d0.date)}) needs outcome updated.`,
+          fixLabel: 'Update Demo',
+          action: { type: 'edit_record', table: 'demos', record: d0 },
+          secondaryAction: { label: 'All Demos', action: { type: 'go', page: 'Demos' } },
+        });
+      }
+      if (unassignedDemos.length > 0) {
+        const d0 = unassignedDemos[0];
+        push({
+          id: 'dash-unassigned-demos',
+          severity: 'warning',
+          badge: 'Teacher Needed',
+          title: `${unassignedDemos.length} scheduled demo${unassignedDemos.length === 1 ? '' : 's'} missing a teacher`,
+          detail: `Next: ${d0.name}${d0.date ? ` on ${prettyDate(d0.date)}` : ''}${d0.time ? ` at ${timeLabel(d0.time)}` : ''}.`,
+          fixLabel: 'Assign Teacher',
+          action: { type: 'edit_record', table: 'demos', record: d0 },
+        });
+      }
+      if (followUps.counts.total > 0) {
+        push({
+          id: 'dash-followups',
+          severity: followUps.counts.overdue > 0 ? 'urgent' : 'warning',
+          badge: 'Follow-ups',
+          title: `${followUps.counts.total} student${followUps.counts.total === 1 ? '' : 's'} awaiting payment or follow-up`,
+          detail: `${followUps.counts.overdue} overdue · ${followUps.counts.awaitingPayment} awaiting payment.`,
+          fixLabel: 'Open Follow-ups',
+          action: { type: 'go', page: 'Follow-ups' },
+        });
+      }
+      if (studentsNeedingScheduleOrPay.length > 0) {
+        const s0 = studentsNeedingScheduleOrPay[0];
+        push({
+          id: 'dash-students-incomplete',
+          severity: 'warning',
+          badge: 'Missing Info',
+          title: `${studentsNeedingScheduleOrPay.length} enrolled student${studentsNeedingScheduleOrPay.length === 1 ? '' : 's'} missing details or fee`,
+          detail: `${s0.stu.name}: ${[
+            ...(s0.check.paymentPending ? ['Payment status'] : []),
+            ...(s0.check.partialPayment ? [`Balance PKR ${s0.check.partialPayment.balance}`] : []),
+            ...s0.check.missingFields,
+          ].join(', ')}.`,
+          fixLabel: 'Fix Student',
+          action: { type: 'edit_record', table: 'students', record: s0.stu },
+        });
+      }
+      if (coverups.counts.needsCoverup > 0) {
+        const cu0 = coverups.needsCoverup[0];
+        push({
+          id: 'dash-coverups',
+          severity: 'warning',
+          badge: 'Coverup',
+          title: `${coverups.counts.needsCoverup} missed class${coverups.counts.needsCoverup === 1 ? '' : 'es'} need a coverup`,
+          detail: `${cu0.student.name} missed ${prettyDate(cu0.missedSession.date)} (${cu0.missedSession.studentMark}).`,
+          fixLabel: 'Schedule Coverup',
+          action: {
+            type: 'open_calendar',
+            student: cu0.student,
+            initialDate: cu0.missedSession.date,
+            initialCoverupForDate: cu0.missedSession.date,
+          },
+        });
+      }
+      if (overdueTasks.length > 0) {
+        const t0 = overdueTasks[0];
+        push({
+          id: 'dash-overdue-tasks',
+          severity: 'warning',
+          badge: 'Overdue Task',
+          title: `${overdueTasks.length} overdue open task${overdueTasks.length === 1 ? '' : 's'}`,
+          detail: `${t0.title} (due ${prettyDate(t0.dueDate)}).`,
+          fixLabel: 'Open Tasks',
+          action: { type: 'go', page: 'Tasks', options: { selected: t0 } },
+        });
+      }
+      break;
+    }
+
+    case 'Attendance': {
+      for (const sess of overdue.slice(0, 6)) {
+        const name = sessionStudentName(sess);
+        const missingWho = [
+          !sess.studentMark ? 'Student' : '',
+          !sess.teacherMark ? 'Teacher' : '',
+        ]
+          .filter(Boolean)
+          .join(' & ');
+        push({
+          id: `att-overdue-${sess.id}`,
+          severity: 'urgent',
+          badge: 'Overdue',
+          title: `${name} — unmarked attendance on ${prettyDate(sess.date)}`,
+          detail: `${missingWho || 'Attendance'} mark pending${sess.teacher ? ` · ${sess.teacher}` : ''}${sess.time ? ` · ${timeLabel(sess.time)}` : ''}.`,
+          fixLabel: 'Mark Now',
+          action: {
+            type: 'open_calendar',
+            student: sess.student || name,
+            initialDate: sess.date,
+          },
+          secondaryAction: {
+            label: 'Overdue Tab',
+            action: { type: 'attendance_view', view: 'Overdue', date: sess.date },
+          },
+        });
+      }
+
+      if (todayUnmarked.length > 0) {
+        const first = todayUnmarked[0];
+        push({
+          id: 'att-today-unmarked',
+          severity: 'warning',
+          badge: 'Today',
+          title: `${todayUnmarked.length} class${todayUnmarked.length === 1 ? '' : 'es'} today still unmarked`,
+          detail:
+            todayUnmarked.length <= 2
+              ? todayUnmarked.map((s) => `${sessionStudentName(s)}${s.time ? ` (${timeLabel(s.time)})` : ''}`).join(', ')
+              : `Includes ${sessionStudentName(first)} and ${todayUnmarked.length - 1} more scheduled today.`,
+          fixLabel: 'Mark Today',
+          action: { type: 'attendance_view', view: 'Day', date: today },
+        });
+      }
+
+      for (const cu of coverups.needsCoverup.slice(0, 4)) {
+        push({
+          id: `att-coverup-${cu.missedSession.id}`,
+          severity: 'warning',
+          badge: 'Coverup Needed',
+          title: `${cu.student.name} needs a coverup for ${prettyDate(cu.missedSession.date)}`,
+          detail: `Marked ${cu.missedSession.studentMark}${cu.missedSession.teacher ? ` · ${cu.missedSession.teacher}` : ''}.`,
+          fixLabel: 'Schedule Coverup',
+          action: {
+            type: 'open_calendar',
+            student: cu.student,
+            initialDate: cu.missedSession.date,
+            initialCoverupForDate: cu.missedSession.date,
+          },
+        });
+      }
+      break;
+    }
+
+    case 'Demos': {
+      for (const d of pastScheduledDemos.slice(0, 5)) {
+        push({
+          id: `demo-past-${d.id}`,
+          severity: 'urgent',
+          badge: 'Update Outcome',
+          title: `${d.name} — demo on ${prettyDate(d.date)} is still Scheduled`,
+          detail: `Update status to Done, Successful, No show, Not joining, or Cancelled.`,
+          fixLabel: 'Update Demo',
+          action: { type: 'edit_record', table: 'demos', record: d },
+        });
+      }
+      for (const d of unassignedDemos.slice(0, 5)) {
+        push({
+          id: `demo-no-teacher-${d.id}`,
+          severity: 'warning',
+          badge: 'No Teacher',
+          title: `${d.name} — demo has no confirmed teacher`,
+          detail: `${d.date ? prettyDate(d.date) : 'Date TBD'}${d.time ? ` at ${timeLabel(d.time)}` : ''}${d.course ? ` · ${d.course}` : ''}.`,
+          fixLabel: 'Assign Teacher',
+          action: { type: 'edit_record', table: 'demos', record: d },
+        });
+      }
+      for (const c of conflicts.filter((x) => x.type !== 'regular-regular').slice(0, 3)) {
+        push({
+          id: `demo-conflict-${c.id}`,
+          severity: 'urgent',
+          badge: 'Conflict',
+          title: `Demo clash for ${c.teacher} (${c.date ? prettyDate(c.date) : c.weekday})`,
+          detail: `${c.itemA.name} & ${c.itemB.name} overlap around ${timeLabel(c.time)}.`,
+          fixLabel: 'Resolve Conflict',
+          action: { type: 'go', page: 'Issues' },
+        });
+      }
+      const postDemoPending = followUps.items.filter((f) => f.category === 'post-demo');
+      if (postDemoPending.length > 0) {
+        push({
+          id: 'demo-post-pending',
+          severity: 'info',
+          badge: 'Follow-up',
+          title: `${postDemoPending.length} completed demo${postDemoPending.length === 1 ? '' : 's'} awaiting enrollment decision`,
+          detail: `Includes ${postDemoPending.slice(0, 3).map((x) => x.name).join(', ')}.`,
+          fixLabel: 'Open Follow-ups',
+          action: { type: 'go', page: 'Follow-ups' },
+        });
+      }
+      break;
+    }
+
+    case 'Students': {
+      for (const { stu, check } of incompleteStudents.slice(0, 6)) {
+        const parts = [];
+        if (check.paymentPending) parts.push(`Payment (${stu.payment || 'Pending'})`);
+        if (check.partialPayment) parts.push(`Balance PKR ${check.partialPayment.balance}`);
+        parts.push(...check.missingFields);
+        const onlyEmail = parts.length === 1 && parts[0] === 'Personal email';
+        push({
+          id: `stu-missing-${stu.id}`,
+          severity: onlyEmail ? 'info' : 'warning',
+          badge: check.paymentPending || check.partialPayment ? 'Due / Missing' : 'Incomplete',
+          title: `${stu.name} — missing ${parts.slice(0, 3).join(', ')}`,
+          detail: `${stu.course || 'Course TBD'}${stu.teacher ? ` · ${stu.teacher}` : ''}.`,
+          fixLabel: 'Fix Student',
+          action: { type: 'edit_record', table: 'students', record: stu },
+          secondaryAction: {
+            label: 'Calendar',
+            action: { type: 'open_calendar', student: stu },
+          },
+        });
+      }
+      if (unpaidInStudents.length > 0) {
+        const first = unpaidInStudents[0];
+        push({
+          id: 'stu-unpaid-noclass',
+          severity: 'warning',
+          badge: 'Payment Gate',
+          title: `${unpaidInStudents.length} unpaid student${unpaidInStudents.length === 1 ? '' : 's'} with no active classes`,
+          detail: `${first.name} (${first.payment || 'Pending'}) should be tracked in Follow-ups until paid.`,
+          fixLabel: 'Open Follow-ups',
+          action: { type: 'go', page: 'Follow-ups' },
+        });
+      }
+      for (const cu of coverups.needsCoverup.slice(0, 3)) {
+        push({
+          id: `stu-coverup-${cu.missedSession.id}`,
+          severity: 'warning',
+          badge: 'Coverup Needed',
+          title: `${cu.student.name} missed class on ${prettyDate(cu.missedSession.date)}`,
+          detail: `Needs a coverup class scheduled.`,
+          fixLabel: 'Schedule Coverup',
+          action: {
+            type: 'open_calendar',
+            student: cu.student,
+            initialDate: cu.missedSession.date,
+            initialCoverupForDate: cu.missedSession.date,
+          },
+        });
+      }
+      break;
+    }
+
+    case 'Teachers': {
+      for (const c of conflicts.slice(0, 4)) {
+        push({
+          id: `tea-conflict-${c.id}`,
+          severity: 'urgent',
+          badge: 'Conflict',
+          title: `${c.teacher} has an overlapping booking (${c.date ? prettyDate(c.date) : c.weekday})`,
+          detail: `${c.itemA.name} vs ${c.itemB.name} at ${timeLabel(c.time)}.`,
+          fixLabel: 'Resolve Conflict',
+          action: { type: 'go', page: 'Issues' },
+        });
+      }
+      for (const t of activeTeachers) {
+        const missing = [];
+        if (!t.zoom) missing.push('Zoom account');
+        if (!t.subjects) missing.push('Subjects');
+        if (!t.contact) missing.push('Contact number');
+        if (missing.length) {
+          push({
+            id: `tea-missing-${t.id}`,
+            severity: 'warning',
+            badge: 'Missing Info',
+            title: `${t.name} — missing ${missing.join(', ')}`,
+            detail: `Complete teacher profile so assignments and payouts stay accurate.`,
+            fixLabel: 'Edit Teacher',
+            action: { type: 'edit_record', table: 'teachers', record: t },
+          });
+        }
+      }
+      if (overdue.length > 0) {
+        const teacherNames = [...new Set(overdue.map((s) => s.teacher).filter(Boolean))];
+        push({
+          id: 'tea-overdue-att',
+          severity: 'warning',
+          badge: 'Attendance',
+          title: `${overdue.length} unmarked past class${overdue.length === 1 ? '' : 'es'} affecting teacher logs`,
+          detail: teacherNames.length ? `Teachers: ${teacherNames.slice(0, 4).join(', ')}.` : 'Mark student & teacher attendance.',
+          fixLabel: 'Mark Attendance',
+          action: { type: 'attendance_view', view: 'Overdue', date: overdue[0]?.date },
+        });
+      }
+      break;
+    }
+
+    case 'Schedule': {
+      for (const c of conflicts.slice(0, 4)) {
+        push({
+          id: `sch-conflict-${c.id}`,
+          severity: 'urgent',
+          badge: 'Conflict',
+          title: `${c.teacher} overlap: ${c.itemA.name} & ${c.itemB.name}`,
+          detail: `${c.date ? prettyDate(c.date) : `Every ${c.weekday}`} at ${timeLabel(c.time)}.`,
+          fixLabel: 'Resolve Conflict',
+          action: { type: 'go', page: 'Issues' },
+        });
+      }
+      for (const sl of reviewSlots.slice(0, 4)) {
+        push({
+          id: `sch-review-${sl.id}`,
+          severity: 'warning',
+          badge: 'Needs Review',
+          title: `${sl.studentName} — ${sl.weekday} class needs confirmation`,
+          detail: `${sl.teacher || 'No teacher assigned'}${sl.time ? ` · ${timeLabel(sl.time)}` : ' · Time missing'}.`,
+          fixLabel: 'Review Class',
+          action: { type: 'edit_record', table: 'slots', record: sl },
+          secondaryAction: {
+            label: 'Weekly Classes',
+            action: { type: 'go', page: 'Schedule', options: { scheduleTab: 'Slots' } },
+          },
+        });
+      }
+      const noSlotsStudents = enrolledStudents.filter((stu) => !studentHasActiveSlots(data, stu));
+      for (const stu of noSlotsStudents.slice(0, 3)) {
+        push({
+          id: `sch-noslot-${stu.id}`,
+          severity: 'warning',
+          badge: 'No Schedule',
+          title: `${stu.name} has no active weekly classes`,
+          detail: `${stu.teacher || 'No teacher'} · ${stu.days || 'Days not set'}${stu.time ? ` · ${timeLabel(stu.time)}` : ''}.`,
+          fixLabel: 'Set Schedule',
+          action: { type: 'edit_record', table: 'students', record: stu },
+        });
+      }
+      break;
+    }
+
+    case 'Follow-ups': {
+      for (const f of followUps.items.filter((x) => x.isOverdue).slice(0, 5)) {
+        const targetTable = f.studentObj ? 'students' : f.demoObj ? 'demos' : null;
+        const targetRec = f.studentObj || f.demoObj || null;
+        push({
+          id: `fu-overdue-${f.id}`,
+          severity: 'urgent',
+          badge: 'Overdue',
+          title: `${f.name} — follow-up date (${prettyDate(f.followupDate)}) has passed`,
+          detail: `${f.categoryLabel}${f.plan ? ` · ${f.plan}` : ''}${f.fee ? ` · PKR ${f.fee}` : ''}.`,
+          fixLabel: targetRec ? 'Edit Record' : 'Review',
+          action: targetRec
+            ? { type: 'edit_record', table: targetTable, record: targetRec }
+            : { type: 'go', page: 'Follow-ups' },
+        });
+      }
+      for (const f of unpaidInStudents.slice(0, 4)) {
+        push({
+          id: `fu-unpaid-roster-${f.id}`,
+          severity: 'warning',
+          badge: 'Unpaid in Students',
+          title: `${f.name} is still in Students without confirmed payment or classes`,
+          detail: `Confirm payment below or move out of active Students.`,
+          fixLabel: 'Open Student',
+          action: { type: 'go', page: 'Students', options: { selected: f.studentObj } },
+        });
+      }
+      for (const f of followUps.items.filter((x) => x.category === 'post-demo').slice(0, 3)) {
+        push({
+          id: `fu-postdemo-${f.id}`,
+          severity: 'info',
+          badge: 'Decision Needed',
+          title: `${f.name} — demo completed, awaiting enrollment decision`,
+          detail: `${f.course || 'Course TBD'}${f.demoDate ? ` · Demo on ${prettyDate(f.demoDate)}` : ''}.`,
+          fixLabel: 'Review Demo',
+          action: { type: 'go', page: 'Demos', options: { selected: f.demoObj } },
+        });
+      }
+      break;
+    }
+
+    case 'Leads': {
+      const activeLeads = (data.leads || []).filter((l) => !['Converted', 'Not Interested'].includes(l.status));
+      for (const l of activeLeads.slice(0, 6)) {
+        const missing = [];
+        if (!l.whatsapp && !l.contact) missing.push('Phone/WhatsApp');
+        if (!l.course) missing.push('Course');
+        if (l.status === 'New' || missing.length) {
+          push({
+            id: `lead-pending-${l.id}`,
+            severity: l.status === 'New' ? 'warning' : 'info',
+            badge: l.status === 'New' ? 'New Lead' : 'Missing Info',
+            title: `${l.name}${l.status === 'New' ? ' — new inquiry waiting for contact or demo' : ` — missing ${missing.join(', ')}`}`,
+            detail: `${l.course || 'Course TBD'}${l.source ? ` · Source: ${l.source}` : ''}.`,
+            fixLabel: missing.length ? 'Complete Lead' : 'Open Lead',
+            action: missing.length
+              ? { type: 'edit_record', table: 'leads', record: l }
+              : { type: 'go', page: 'Leads', options: { selected: l } },
+          });
+        }
+      }
+      break;
+    }
+
+    case 'Enrollment Intake': {
+      for (const item of (data.intake || []).filter((i) => i.needsAttention).slice(0, 8)) {
+        push({
+          id: `intake-att-${item.id}`,
+          severity: 'warning',
+          badge: 'Needs Attention',
+          title: `${item.name} — ${item.needsAttention}`,
+          detail: `${item.rosterStatus || 'Lead'} · Payment: ${item.payment || 'Pending'}${item.teacher ? ` · ${item.teacher}` : ''}.`,
+          fixLabel: 'Fix Intake',
+          action: { type: 'edit_record', table: 'intake', record: item },
+        });
+      }
+      break;
+    }
+
+    case 'Tasks': {
+      for (const t of overdueTasks.slice(0, 6)) {
+        push({
+          id: `task-overdue-${t.id}`,
+          severity: 'urgent',
+          badge: 'Overdue',
+          title: `${t.title}`,
+          detail: `Due ${prettyDate(t.dueDate)} · ${t.priority} · ${t.category}${t.linkedName ? ` · ${t.linkedName}` : ''}.`,
+          fixLabel: 'Open Task',
+          action: { type: 'go', page: 'Tasks', options: { selected: t } },
+        });
+      }
+      const urgentNonOverdue = openTasks.filter(
+        (t) => t.priority === 'Urgent' && !(t.dueDate && t.dueDate < today)
+      );
+      for (const t of urgentNonOverdue.slice(0, 4)) {
+        push({
+          id: `task-urgent-${t.id}`,
+          severity: 'warning',
+          badge: 'Urgent',
+          title: t.title,
+          detail: `${t.category}${t.dueDate ? ` · Due ${prettyDate(t.dueDate)}` : ''}${t.linkedName ? ` · ${t.linkedName}` : ''}.`,
+          fixLabel: 'Open Task',
+          action: { type: 'go', page: 'Tasks', options: { selected: t } },
+        });
+      }
+      break;
+    }
+
+    case 'Events': {
+      const pendingEvents = (data.events || []).filter(
+        (ev) => ev.status === 'Scheduled' && ev.date && ev.date <= today
+      );
+      for (const ev of pendingEvents.slice(0, 5)) {
+        push({
+          id: `ev-pending-${ev.id}`,
+          severity: ev.date < today ? 'urgent' : 'warning',
+          badge: ev.date < today ? 'Past Event' : 'Today',
+          title: `${ev.title} (${prettyDate(ev.date)})`,
+          detail: `${ev.category}${ev.time ? ` · ${timeLabel(ev.time)}` : ''} — still marked Scheduled.`,
+          fixLabel: 'Update Event',
+          action: { type: 'edit_record', table: 'events', record: ev },
+        });
+      }
+      for (const d of unassignedDemos.filter((x) => x.date === today).slice(0, 3)) {
+        push({
+          id: `ev-demo-${d.id}`,
+          severity: 'warning',
+          badge: 'Today Demo',
+          title: `Demo today for ${d.name} has no teacher assigned`,
+          detail: `${d.time ? timeLabel(d.time) : 'Time TBD'}${d.course ? ` · ${d.course}` : ''}.`,
+          fixLabel: 'Assign Teacher',
+          action: { type: 'edit_record', table: 'demos', record: d },
+        });
+      }
+      break;
+    }
+
+    case 'Teacher Payouts': {
+      if (overdue.length > 0) {
+        push({
+          id: 'pay-overdue-att',
+          severity: 'urgent',
+          badge: 'Affects Payouts',
+          title: `${overdue.length} unmarked past class${overdue.length === 1 ? '' : 'es'} not yet counted in payouts`,
+          detail: `Only classes marked Present for both student & teacher and Conducted count as payable.`,
+          fixLabel: 'Mark Attendance',
+          action: { type: 'attendance_view', view: 'Overdue', date: overdue[0]?.date },
+        });
+      }
+      if (conflicts.length > 0) {
+        push({
+          id: 'pay-conflicts',
+          severity: 'warning',
+          badge: 'Conflict',
+          title: `${conflicts.length} teacher schedule conflict${conflicts.length === 1 ? '' : 's'} need review`,
+          detail: `${conflicts[0].teacher}: ${conflicts[0].itemA.name} & ${conflicts[0].itemB.name}.`,
+          fixLabel: 'View Issues',
+          action: { type: 'go', page: 'Issues' },
+        });
+      }
+      break;
+    }
+
+    case 'Payment Details': {
+      const dueStudents = enrolledStudents.filter((s) => {
+        const chk = getStudentMissingEnrollmentFields(s, data);
+        return chk.paymentPending || Boolean(chk.partialPayment);
+      });
+      for (const stu of dueStudents.slice(0, 5)) {
+        const chk = getStudentMissingEnrollmentFields(stu, data);
+        push({
+          id: `paydet-due-${stu.id}`,
+          severity: stu.payment === 'Due' ? 'urgent' : 'warning',
+          badge: stu.payment || 'Pending',
+          title: `${stu.name} — ${chk.partialPayment ? `PKR ${chk.partialPayment.balance} remaining balance` : `fee ${stu.payment || 'Pending'}`}`,
+          detail: `${stu.plan || 'Plan TBD'}${stu.fee ? ` · Monthly PKR ${stu.fee}` : ''}.`,
+          fixLabel: 'Update Payment',
+          action: { type: 'edit_record', table: 'students', record: stu },
+        });
+      }
+      if (followUps.counts.awaitingPayment > 0) {
+        push({
+          id: 'paydet-followups',
+          severity: 'info',
+          badge: 'Follow-ups',
+          title: `${followUps.counts.awaitingPayment} student${followUps.counts.awaitingPayment === 1 ? '' : 's'} in Follow-ups awaiting payment`,
+          detail: `Confirm payment in Follow-ups to promote them into active Students.`,
+          fixLabel: 'Open Follow-ups',
+          action: { type: 'go', page: 'Follow-ups' },
+        });
+      }
+      break;
+    }
+
+    case 'Courses': {
+      for (const stu of enrolledStudents.filter((s) => !s.course).slice(0, 4)) {
+        push({
+          id: `crs-stu-${stu.id}`,
+          severity: 'warning',
+          badge: 'Missing Course',
+          title: `${stu.name} (Enrolled) has no course selected`,
+          detail: `Assign a course so curriculum tracking and teacher matching stay accurate.`,
+          fixLabel: 'Assign Course',
+          action: { type: 'edit_record', table: 'students', record: stu },
+        });
+      }
+      for (const dm of activeDemos.filter((d) => !d.course).slice(0, 3)) {
+        push({
+          id: `crs-demo-${dm.id}`,
+          severity: 'info',
+          badge: 'Missing Course',
+          title: `${dm.name} (Demo) has no course selected`,
+          detail: `${dm.date ? prettyDate(dm.date) : 'Scheduled demo'}.`,
+          fixLabel: 'Assign Course',
+          action: { type: 'edit_record', table: 'demos', record: dm },
+        });
+      }
+      break;
+    }
+
+    case 'Zoom Accounts': {
+      for (const stu of enrolledStudents.filter((s) => !s.zoom).slice(0, 4)) {
+        push({
+          id: `zoom-stu-${stu.id}`,
+          severity: 'warning',
+          badge: 'No Zoom',
+          title: `${stu.name} (Student) has no Zoom account assigned`,
+          detail: `${stu.teacher ? `Teacher: ${stu.teacher}` : 'No teacher assigned yet'}.`,
+          fixLabel: 'Assign Zoom',
+          action: { type: 'edit_record', table: 'students', record: stu },
+        });
+      }
+      for (const tea of activeTeachers.filter((t) => !t.zoom).slice(0, 4)) {
+        push({
+          id: `zoom-tea-${tea.id}`,
+          severity: 'warning',
+          badge: 'No Zoom',
+          title: `${tea.name} (Teacher) has no Zoom account assigned`,
+          detail: `Assign a Zoom account email on their teacher profile.`,
+          fixLabel: 'Assign Zoom',
+          action: { type: 'edit_record', table: 'teachers', record: tea },
+        });
+      }
+      break;
+    }
+
+    case 'Issues': {
+      for (const c of conflicts.filter((x) => x.isUpcoming).slice(0, 5)) {
+        const target = c.itemB.record ? c.itemB : c.itemA;
+        push({
+          id: `iss-up-${c.id}`,
+          severity: 'urgent',
+          badge: c.typeLabel,
+          title: `${c.teacher} — ${c.itemA.name} & ${c.itemB.name}`,
+          detail: `${c.date ? prettyDate(c.date) : `Every ${c.weekday}`} at ${timeLabel(c.time)}.`,
+          fixLabel: c.canFreeByAbsence ? 'Mark Absent / Fix' : `Edit ${target.kindLabel}`,
+          action: c.canFreeByAbsence
+            ? {
+                type: 'open_calendar',
+                student: c.itemA.kindLabel === 'Demo' ? c.itemB.name : c.itemA.name,
+                initialDate: c.date,
+              }
+            : { type: 'edit_record', table: target.table, record: target.record },
+        });
+      }
+      break;
+    }
+
+    default:
+      break;
+  }
+
+  return issues
+    .sort((a, b) => (ISSUE_SEVERITY_RANK[a.severity] ?? 9) - (ISSUE_SEVERITY_RANK[b.severity] ?? 9))
+    .slice(0, 15);
 }

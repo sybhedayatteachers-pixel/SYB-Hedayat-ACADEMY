@@ -4,6 +4,7 @@ import {
   Copy,
   CreditCard,
   Download,
+  ExternalLink,
   Landmark,
   MessageSquareText,
   QrCode,
@@ -14,10 +15,11 @@ import {
   ACADEMY_PAYMENT_DETAILS,
   buildPaymentShareText,
   normalize,
+  whatsappHref,
 } from '../lib/constants.js';
 import { Badge, Button, Card, CardHeader, PageHeader } from './ui.jsx';
 
-export function PaymentDetailsPage({ data, onNotify }) {
+export function PaymentDetailsPage({ data, onNotify, askPrompt }) {
   const [studentName, setStudentName] = useState('');
   const [shareMode, setShareMode] = useState('both'); // 'both' | 'plans' | 'account'
   const [selectedPlan, setSelectedPlan] = useState('all'); // 'all' | '2 days a week' ...
@@ -29,17 +31,17 @@ export function PaymentDetailsPage({ data, onNotify }) {
     const map = new Map();
     for (const s of data?.students || []) {
       if (s.name) {
-        map.set(normalize(s.name), { name: s.name, plan: s.plan || '', fee: s.fee || '', kind: 'Student' });
+        map.set(normalize(s.name), { name: s.name, plan: s.plan || '', fee: s.fee || '', phone: s.whatsapp || s.contact || '', kind: 'Student' });
       }
     }
     for (const d of data?.demos || []) {
       if (d.name && !map.has(normalize(d.name))) {
-        map.set(normalize(d.name), { name: d.name, plan: d.plan || '', fee: d.fee || '', kind: 'Demo' });
+        map.set(normalize(d.name), { name: d.name, plan: d.plan || '', fee: d.fee || '', phone: d.whatsapp || d.contact || '', kind: 'Demo' });
       }
     }
     for (const l of data?.leads || []) {
       if (l.name && !map.has(normalize(l.name))) {
-        map.set(normalize(l.name), { name: l.name, plan: '', fee: '', kind: 'Lead' });
+        map.set(normalize(l.name), { name: l.name, plan: '', fee: '', phone: l.whatsapp || l.contact || '', kind: 'Lead' });
       }
     }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
@@ -127,6 +129,20 @@ export function PaymentDetailsPage({ data, onNotify }) {
         eyebrow="FEES & BANK ACCOUNT"
         title="Payment Details"
         sub="Monthly fee plans, HBL QR code, bank account details, and quick plain-text copy-paste messages for students."
+        action={
+          askPrompt ? (
+            <Button
+              variant="soft"
+              onClick={() =>
+                askPrompt(
+                  'List enrolled students with pending or due fees in a table and prepare polite plain-text WhatsApp payment reminders with our fee plans.'
+                )
+              }
+            >
+              <Sparkles size={14} /> Ask SYB Agent
+            </Button>
+          ) : null
+        }
       />
 
       {/* Monthly Fee Plans */}
@@ -362,15 +378,29 @@ export function PaymentDetailsPage({ data, onNotify }) {
               <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
                 <Landmark size={13} className="text-brand-2" /> Plain text only — no link generated.
               </span>
-              <Button
-                variant="primary"
-                onClick={() =>
-                  copyText(messageDraft, 'quick-share', 'Payment message copied — ready to paste')
-                }
-              >
-                {copiedKey === 'quick-share' ? <Check size={14} /> : <Copy size={14} />}
-                {copiedKey === 'quick-share' ? 'Copied!' : 'Copy Message'}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  disabled={!messageDraft}
+                  onClick={() => {
+                    const matched = personOptions.find((p) => normalize(p.name) === normalize(studentName));
+                    const direct = matched?.phone ? whatsappHref(matched.phone, messageDraft) : '';
+                    const url = direct || `https://wa.me/?text=${encodeURIComponent(messageDraft)}`;
+                    window.open(url, '_blank', 'noopener');
+                  }}
+                >
+                  <ExternalLink size={14} /> Open WhatsApp
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() =>
+                    copyText(messageDraft, 'quick-share', 'Payment message copied — ready to paste')
+                  }
+                >
+                  {copiedKey === 'quick-share' ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedKey === 'quick-share' ? 'Copied!' : 'Copy Message'}
+                </Button>
+              </div>
             </div>
           </div>
         </Card>

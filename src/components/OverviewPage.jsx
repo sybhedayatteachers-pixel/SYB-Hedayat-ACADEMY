@@ -3,14 +3,17 @@ import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
+  BookOpenText,
   CalendarDays,
   CalendarRange,
   Check,
+  CheckCheck,
   CheckSquare,
   ChevronRight,
   Clock3,
   GraduationCap,
   ListChecks,
+  PhoneCall,
   Plus,
   Sparkles,
   Users,
@@ -22,8 +25,10 @@ import {
   getAutoOperationalTasks,
   getDayActivity,
   getDaySessions,
+  getFollowUpPipeline,
   getOverdueSessions,
   getPendingAttendance,
+  getScheduleConflicts,
 } from '../lib/syncEngine.js';
 import { Badge, Button, Card, CardHeader, EmptyState, SortControl, StatCard, TimeTag } from './ui.jsx';
 import { usePermissions } from '../lib/permissions.js';
@@ -74,12 +79,15 @@ export function OverviewPage({
   setModal,
   askPrompt,
   onQuickMark,
+  onMarkAllPresent,
+  onOpenStudentCalendar,
   onToggleTaskStatus,
 }) {
   const { canEdit } = usePermissions();
   const today = todayISO();
   const nextWeek = shiftDate(today, 7);
   const greeting = getGreetingPKT();
+  const [agendaFilter, setAgendaFilter] = useState('All');
   const [agendaSort, setAgendaSort] = useState({ key: 'time', dir: 'asc' });
   const [eventsSort, setEventsSort] = useState({ key: 'date', dir: 'asc' });
   const [tasksSort, setTasksSort] = useState({ key: 'priority', dir: 'asc' });
@@ -143,6 +151,8 @@ export function OverviewPage({
     () => enrolledStudents.filter((x) => !x.teacher || !x.time),
     [enrolledStudents]
   );
+  const followUpCount = useMemo(() => getFollowUpPipeline(data, today).counts.total, [data, today]);
+  const conflictsCount = useMemo(() => getScheduleConflicts(data).length, [data]);
 
   // Health & Funnel metrics
   const totalLeads = (data.leads || []).length;
@@ -170,11 +180,27 @@ export function OverviewPage({
     [sessionsToday, demosToday, eventsToday, agendaSort]
   );
 
+  const visibleAgenda = useMemo(() => {
+    if (agendaFilter === 'All') return agendaToday;
+    if (agendaFilter === 'Pending') {
+      return agendaToday.filter((s) => s.agendaType === 'Class' && (!s.studentMark || !s.teacherMark));
+    }
+    const targetType = agendaFilter === 'Classes' ? 'Class' : agendaFilter === 'Demos' ? 'Demo' : 'Event';
+    return agendaToday.filter((s) => s.agendaType === targetType);
+  }, [agendaToday, agendaFilter]);
+
+  const unmarkedTodayCount = useMemo(
+    () => sessionsToday.filter((s) => !s.studentMark || !s.teacherMark).length,
+    [sessionsToday]
+  );
+
   const attentionCount =
     pendingList.length +
     unassignedDemos.length +
     incompleteStudents.length +
-    reviewSlotsCount;
+    reviewSlotsCount +
+    followUpCount +
+    conflictsCount;
 
   const pct = (part, total) => (total > 0 ? Math.min(100, Math.round((part / total) * 100)) : 0);
 
@@ -293,6 +319,16 @@ export function OverviewPage({
               sub={`${dateLabel} · Classes, demos & academy events (PKT)`}
               action={
                 <>
+                  {canEdit && onMarkAllPresent && unmarkedTodayCount > 0 && (
+                    <Button
+                      size="sm"
+                      variant="soft"
+                      onClick={() => onMarkAllPresent(today, '')}
+                      title="Mark all today's scheduled classes as Present"
+                    >
+                      <CheckCheck size={13} /> Mark All Present
+                    </Button>
+                  )}
                   {agendaToday.length > 1 && (
                     <SortControl
                       compact
@@ -311,13 +347,39 @@ export function OverviewPage({
                 </>
               }
             />
-            {agendaToday.length === 0 ? (
+            {agendaToday.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-line px-4 py-2.5 sm:px-5">
+                {['All', 'Classes', 'Demos', 'Events', 'Pending'].map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setAgendaFilter(f)}
+                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                      agendaFilter === f
+                        ? 'border-brand bg-brand text-white'
+                        : 'border-line bg-pale/60 text-muted hover:text-ink'
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+            )}
+            {visibleAgenda.length === 0 ? (
               <EmptyState
                 icon={CalendarDays}
-                title="Your day is clear"
-                sub="No classes, demos, or events are scheduled for today."
+                title={agendaToday.length ? 'No items match this filter' : 'Your day is clear'}
+                sub={
+                  agendaToday.length
+                    ? 'Switch back to All to see the rest of today’s schedule.'
+                    : 'No classes, demos, or events are scheduled for today.'
+                }
                 action={
-                  canEdit ? (
+                  agendaToday.length ? (
+                    <Button variant="secondary" onClick={() => setAgendaFilter('All')}>
+                      Show all
+                    </Button>
+                  ) : canEdit ? (
                     <Button variant="secondary" onClick={() => setModal({ type: 'quick-add' })}>
                       <Plus size={14} /> Add booking or event
                     </Button>
@@ -326,7 +388,7 @@ export function OverviewPage({
               />
             ) : (
               <div className="divide-y divide-line px-4 sm:px-5">
-                {agendaToday.map((s) => (
+                {visibleAgenda.map((s) => (
                   <div
                     key={`${s.agendaType}-${s.id}`}
                     className="flex flex-wrap items-center justify-between gap-3 py-3 sm:flex-nowrap"
@@ -346,9 +408,23 @@ export function OverviewPage({
                       />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <b className="truncate text-xs font-semibold text-ink sm:text-[13px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (s.agendaType === 'Class' && onOpenStudentCalendar) {
+                                onOpenStudentCalendar(s.name || s.student, { initialDate: today });
+                              } else if (s.agendaType === 'Demo') {
+                                go('Demos', { selected: s });
+                              } else if (s.agendaType === 'Event') {
+                                go('Events', { selected: s });
+                              } else {
+                                go('Attendance');
+                              }
+                            }}
+                            className="truncate text-left text-xs font-semibold text-ink hover:text-brand hover:underline sm:text-[13px]"
+                          >
                             {s.name || s.student}
-                          </b>
+                          </button>
                           <Badge
                             status={
                               s.agendaType === 'Demo'
@@ -592,7 +668,13 @@ export function OverviewPage({
                   sub: 'Open daily attendance & unmarked classes',
                   onClick: () => go('Attendance'),
                 },
-              ].filter((item) => canEdit || item.title === 'Mark attendance').map((item) => {
+                {
+                  icon: BookOpenText,
+                  title: 'Browse & share courses',
+                  sub: 'View curriculum details & send on WhatsApp',
+                  onClick: () => go('Courses'),
+                },
+              ].filter((item) => canEdit || item.title === 'Mark attendance' || item.title === 'Browse & share courses').map((item) => {
                 const Icon = item.icon;
                 return (
                   <button
@@ -748,6 +830,44 @@ export function OverviewPage({
             </div>
             <ArrowRight size={15} className="shrink-0 text-muted" />
           </button>
+
+          {followUpCount > 0 && (
+            <button
+              type="button"
+              onClick={() => go('Follow-ups')}
+              className="flex items-center gap-3 rounded-xl border border-line bg-pale/60 p-3 text-left transition hover:border-brand/30 hover:bg-white"
+            >
+              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-[#f8f1e5] text-gold">
+                <PhoneCall size={17} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <b className="block text-xs font-semibold text-ink">
+                  {followUpCount} follow-ups awaiting payment
+                </b>
+                <span className="mt-0.5 block text-[11px] text-muted">Confirm payment &amp; enroll</span>
+              </div>
+              <ArrowRight size={15} className="shrink-0 text-muted" />
+            </button>
+          )}
+
+          {conflictsCount > 0 && (
+            <button
+              type="button"
+              onClick={() => go('Issues')}
+              className="flex items-center gap-3 rounded-xl border border-line bg-pale/60 p-3 text-left transition hover:border-brand/30 hover:bg-white"
+            >
+              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-danger/10 text-danger">
+                <AlertTriangle size={17} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <b className="block text-xs font-semibold text-ink">
+                  {conflictsCount} schedule conflict{conflictsCount === 1 ? '' : 's'}
+                </b>
+                <span className="mt-0.5 block text-[11px] text-muted">Resolve timing overlap</span>
+              </div>
+              <ArrowRight size={15} className="shrink-0 text-muted" />
+            </button>
+          )}
         </div>
       </Card>
 

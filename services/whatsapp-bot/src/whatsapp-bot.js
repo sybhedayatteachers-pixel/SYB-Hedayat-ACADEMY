@@ -1,6 +1,8 @@
 ﻿import makeWASocket, {
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
+  getContentType,
   useMultiFileAuthState
 } from "@whiskeysockets/baileys";
 import { Boom } from "@hapi/boom";
@@ -14,15 +16,75 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const EXT_BY_MIME = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "audio/ogg": "ogg",
+  "audio/mp4": "m4a",
+  "audio/mpeg": "mp3",
+  "video/mp4": "mp4",
+  "application/pdf": "pdf"
+};
+
+function extFor(mime, fallback = "bin") {
+  const clean = String(mime || "").split(";")[0].trim().toLowerCase();
+  return EXT_BY_MIME[clean] || fallback;
+}
+
+function describeMessage(msg) {
+  const m = msg?.message || {};
+  const rawType = getContentType(m) || "unknown";
+  const content = m[rawType] || {};
+  const map = {
+    conversation: "text",
+    extendedTextMessage: "text",
+    imageMessage: "image",
+    videoMessage: "video",
+    ptvMessage: "video",
+    audioMessage: "audio",
+    documentMessage: "document",
+    stickerMessage: "sticker",
+    locationMessage: "location",
+    contactMessage: "contact",
+    contactsArrayMessage: "contact",
+    reactionMessage: "reaction"
+  };
+  const type = map[rawType] || "other";
+  let text = "";
+  if (rawType === "conversation") text = m.conversation || "";
+  else if (rawType === "extendedTextMessage") text = content.text || "";
+  else if (content.caption) text = content.caption;
+  else if (type === "audio") text = content.ptt ? "Voice message" : "Audio";
+  else if (type === "image") text = "Photo";
+  else if (type === "video") text = "Video";
+  else if (type === "document") text = content.fileName || "Document";
+  else if (type === "sticker") text = "Sticker";
+  else if (type === "location") text = content.name || "Location";
+  else if (type === "reaction") text = content.text || "";
+  else text = `[${rawType.replace("Message", "")}]`;
+  return {
+    rawType,
+    type,
+    text,
+    isMedia: ["image", "video", "audio", "document", "sticker"].includes(type),
+    mime: content.mimetype || "",
+    fileName: content.fileName || ""
+  };
+}
+
 /**
- * Starts the WhatsApp Business socket client and handles incoming messages with AI replies.
+ * Starts the WhatsApp Business socket client, records every chat/message for
+ * the web inbox, and answers incoming text messages with the AI assistant.
  * @param {object} config
- * @param {object} [botState] - optional dashboard state (from createBotState)
- * @returns {Promise<{ logout: () => Promise<void>, sendMessage: (jid: string, text: string) => Promise<void> }>} control handle
+ * @param {object} [botState] - optional dashboard status/log state
+ * @param {object} [store] - persistent chat store (from createWhatsAppStore)
+ * @returns {Promise<object>} control handle
  */
-export async function startWhatsAppBot(config, botState) {
+export async function startWhatsAppBot(config, botState, store) {
   const memory = createMemoryStore(config.maxHistoryMessages);
   const perChatQueues = new Map();
+  const logger = pino({ level: "silent" });
   let currentSock = null;
   let shouldReconnect = true;
 
@@ -31,6 +93,69 @@ export async function startWhatsAppBot(config, botState) {
     else if (level === "error") console.error(msg);
     else console.log(msg);
   };
+
+  const jidToNumber = (jid) => {
+    const s = String(jid || "");
+    if (s.endsWith("@g.us")) return s.replace(/@g\.us$/, "");
+    return s.replace(/@s\.whatsapp\.net$/, "").replace(/@lid$/, "").replace(/@c\.us$/, "");
+  };
+
+  const numberToJid = (input) => {
+    const raw = String(input || "").trim();
+    if (!raw) return "";
+    if (raw.includes("@")) return raw;
+    const digits = raw.replace(/[^0-9]/g, "");
+    if (!digits) return "";
+    return `${digits}@s.whatsapp.net`;
+  };
+
+  async function storeMedia(sock, msg, id, mime) {
+    if (!store) return "";
+    try {
+      const buffer = await downloadMediaMessage(
+        msg,
+        "buffer",
+        {},
+        { logger, reuploadRequest: sock.updateMediaMessage }
+      );
+      if (!buffer) return "";
+      const fileName = `${String(id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, "")}.${extFor(mime)}`;
+      store.saveMedia(fileName, buffer);
+      return fileName;
+    } catch (err) {
+      log("error", `[MEDIA] Could not download media: ${err.message}`);
+      return "";
+    }
+  }
+
+  async function recordMessage(sock, msg, { download = false, read = false } = {}) {
+    if (!store) return;
+    const jid = msg?.key?.remoteJid;
+    if (!jid || jid === "status@broadcast" || jid.endsWith("@newsletter")) return;
+    const info = describeMessage(msg);
+    if (info.type === "reaction") return;
+    const id = msg.key?.id || "";
+    const fromMe = Boolean(msg.key?.fromMe);
+    const ts = (Number(msg.messageTimestamp) || Math.floor(Date.now() / 1000)) * 1000;
+    let media = "";
+    if (info.isMedia && download) {
+      media = await storeMedia(sock, msg, id, info.mime);
+    }
+    store.addMessage({
+      jid,
+      id,
+      fromMe,
+      ts,
+      type: info.type,
+      text: info.text,
+      sender: fromMe ? "You" : msg.pushName || "",
+      pushName: !fromMe && msg.pushName ? msg.pushName : "",
+      media,
+      mediaMime: info.mime,
+      fileName: info.fileName,
+      read
+    });
+  }
 
   async function handleIncomingMessage(sock, msg) {
     if (!shouldReplyToMessage(msg, { allowGroups: config.allowGroups })) {
@@ -59,10 +184,21 @@ export async function startWhatsAppBot(config, botState) {
         });
 
         memory.appendExchange(jid, text, reply);
-        await sock.sendMessage(jid, { text: reply }, { quoted: msg });
+        const sent = await sock.sendMessage(jid, { text: reply }, { quoted: msg });
         await sock.sendPresenceUpdate("paused", jid);
         log("info", `[OUT] ${jid}: ${reply}`);
-        botState?.addMessage("out", jid, reply);
+        if (store && sent) {
+          store.addMessage({
+            jid,
+            id: sent.key?.id,
+            fromMe: true,
+            ts: Date.now(),
+            type: "text",
+            text: reply,
+            sender: "Bot",
+            read: true
+          });
+        }
       })
       .catch(async (err) => {
         log("error", `[ERROR] Failed replying to ${jid}: ${err.message}`);
@@ -89,8 +225,10 @@ export async function startWhatsAppBot(config, botState) {
     const sock = makeWASocket({
       version,
       auth: state,
-      logger: pino({ level: "silent" }),
-      printQRInTerminal: false
+      logger,
+      printQRInTerminal: false,
+      syncFullHistory: true,
+      markOnlineOnConnect: false
     });
     currentSock = sock;
     botState?.setStatus("connecting", { qr: null, lastError: null });
@@ -102,7 +240,6 @@ export async function startWhatsAppBot(config, botState) {
 
       if (qr) {
         log("info", "QR code received. Scan with WhatsApp Business -> Linked Devices.");
-        // Still print to terminal for local use
         console.log("\nScan this QR code with WhatsApp Business -> Linked Devices -> Link a Device:\n");
         qrcode.generate(qr, { small: true });
         if (botState) botState.setQr(qr);
@@ -137,26 +274,59 @@ export async function startWhatsAppBot(config, botState) {
       }
     });
 
+    // Contacts and chat names (live + history sync).
+    const applyContacts = (list) => {
+      for (const c of list || []) {
+        const name = c.name || c.verifiedName || c.notify || "";
+        if (c.id && name) store?.setContactName(c.id, name);
+      }
+    };
+    sock.ev.on("contacts.upsert", applyContacts);
+    sock.ev.on("contacts.update", applyContacts);
+    sock.ev.on("groups.upsert", (groups) => {
+      for (const g of groups || []) if (g.id && g.subject) store?.setContactName(g.id, g.subject);
+    });
+    sock.ev.on("groups.update", (groups) => {
+      for (const g of groups || []) if (g.id && g.subject) store?.setContactName(g.id, g.subject);
+    });
+
+    sock.ev.on("messaging-history.set", async ({ chats, contacts, messages }) => {
+      applyContacts(contacts);
+      for (const c of chats || []) {
+        const name = c.name || c.subject || "";
+        if (c.id && name) store?.setContactName(c.id, name);
+      }
+      let count = 0;
+      for (const msg of messages || []) {
+        if (msg.key?.remoteJid === "status@broadcast") continue;
+        await recordMessage(sock, msg, { download: false, read: true });
+        count += 1;
+      }
+      log("info", `[HISTORY] Synced ${count} old message(s) from phone`);
+      store?.saveNow();
+    });
+
     sock.ev.on("messages.upsert", async ({ messages, type }) => {
       if (!Array.isArray(messages)) return;
 
       for (const msg of messages) {
         if (!msg?.message || msg.key?.remoteJid === "status@broadcast") continue;
-        const jid = msg.key?.remoteJid;
-        if (!jid) continue;
+        // Live messages are downloaded (media) and unread; history is marked read.
+        await recordMessage(sock, msg, { download: type === "notify", read: type !== "notify" });
 
-        // Record every message (incl. own + groups + media) for the web inbox.
-        const caption = extractMessageText(msg);
-        const msgType = Object.keys(msg.message || {})[0] || "message";
-        const text = caption || (msgType === "conversation" ? "" : `[${msgType.replace("Message", "")}]`);
-        const sender = msg.key?.fromMe ? "SYB Hedayat" : "";
-        if (text) botState?.addMessage(msg.key?.fromMe ? "out" : "in", jid, text, sender);
-
-        if (type !== "notify") {
-          // History sync messages must not trigger AI auto-replies.
-          continue;
-        }
+        if (type !== "notify") continue;
         handleIncomingMessage(sock, msg);
+      }
+    });
+
+    sock.ev.on("messages.update", (updates) => {
+      for (const u of updates || []) {
+        const jid = u.key?.remoteJid;
+        const id = u.key?.id;
+        const code = u.update?.status;
+        if (!jid || !id || code == null) continue;
+        const label = code >= 4 ? "read" : code >= 3 ? "delivered" : code >= 2 ? "sent" : "";
+        if (label) store?.setMessageStatus(jid, id, label);
       }
     });
   }
@@ -181,10 +351,76 @@ export async function startWhatsAppBot(config, botState) {
       }
       const cleanText = String(text || "").trim();
       if (!cleanText) throw new Error("Message cannot be empty.");
-      await currentSock.sendMessage(jid, { text: cleanText });
-      botState?.addMessage("out", jid, cleanText);
+      const sent = await currentSock.sendMessage(jid, { text: cleanText });
+      if (store) {
+        store.addMessage({
+          jid,
+          id: sent?.key?.id,
+          fromMe: true,
+          ts: Date.now(),
+          type: "text",
+          text: cleanText,
+          sender: "You",
+          read: true
+        });
+      }
       botState?.addLog("info", `[MANUAL OUT] ${jid}: ${cleanText}`);
       return { jid, sent: true };
-    }
+    },
+    async sendMedia(jid, { buffer, mimetype, fileName, caption }) {
+      if (!currentSock) throw new Error("WhatsApp is not connected yet.");
+      if (botState?.getStatus?.() !== "connected") {
+        throw new Error("WhatsApp is not connected. Scan the QR code first.");
+      }
+      const mime = String(mimetype || "application/octet-stream");
+      const payload = {};
+      let type = "document";
+      if (mime.startsWith("image/")) {
+        type = "image";
+        payload.image = buffer;
+      } else if (mime.startsWith("video/")) {
+        type = "video";
+        payload.video = buffer;
+      } else if (mime.startsWith("audio/")) {
+        type = "audio";
+        payload.audio = buffer;
+        payload.mimetype = mime;
+      } else {
+        payload.document = buffer;
+        payload.fileName = fileName || "file";
+        payload.mimetype = mime;
+      }
+      if (caption) payload.caption = caption;
+      const sent = await currentSock.sendMessage(jid, payload);
+      if (store) {
+        const savedName = `${String(sent?.key?.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, "")}.${extFor(mime)}`;
+        try {
+          store.saveMedia(savedName, buffer);
+        } catch {
+          // Ignore media save failures; message is still sent.
+        }
+        store.addMessage({
+          jid,
+          id: sent?.key?.id,
+          fromMe: true,
+          ts: Date.now(),
+          type,
+          text: caption || fileName || "",
+          sender: "You",
+          media: savedName,
+          mediaMime: mime,
+          fileName: fileName || "",
+          read: true
+        });
+      }
+      botState?.addLog("info", `[MANUAL OUT] ${jid}: sent ${type}`);
+      return { jid, sent: true };
+    },
+    markRead(jid) {
+      store?.markRead(jid);
+      return { ok: true };
+    },
+    jidToNumber,
+    numberToJid
   };
 }

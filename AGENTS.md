@@ -122,6 +122,7 @@ _(Add user-defined role, access control, and permission requirements here.)_
 - Use plain, non-technical academy-administration English everywhere in UI copy (e.g. `Dashboard`, `Enrollment Intake`, `Staff Access`, `Weekly Classes`, `Board View`, `Reminders`, `Save Backup`). Never expose developer, database, or technical jargon (`JSON`, `dataset`, `database audit`, `sync fixes`, `Kanban`, `layers`, `modules`, `tables`, `templates`, `slots`) to academy admins.
 - **Scrollable Modals, Drawers & Sticky Panels**: Every modal (`ModalShell`), slide-over drawer (`SlideOverDrawer`), sticky panel, and popover must use viewport-bounded flex heights (`flex-col`, `shrink-0` header/footer, `min-h-0 flex-1 overflow-y-auto overscroll-contain`), never put `overflow-hidden` on a `sticky` ancestor (use `overflow-clip`), clear floating controls, and lock `html`/`body` scroll (`useBodyScrollLock`, `position: fixed` on `body`) when a full-screen overlay or mobile sidebar is open.
 - **Quick Access & Cross-Entity Linking**: Keep `+ Quick Add` visible in the top bar on all screen sizes, provide the mobile bottom quick-nav bar (`Home`, `Attendance`, `Students`, `Tasks`, `Menu`) below `lg`, keep `RecordDetail` actions compact, and make related entities (students, teachers, demos, Zoom accounts, schedules, tasks) clickable across views.
+- **Page-Level Pending Issue Banners**: Every page displays a top contextual alert banner (`PageIssueBanner` via `getPagePendingIssues`) whenever that page has pending items or issues, with direct `Fix` buttons jumping to the exact record, modal, date, or tab (and stays hidden when clear).
 
 ---
 
@@ -138,5 +139,4 @@ _(Add user-defined role, access control, and permission requirements here.)_
 ## 8. Change Log
 
 - Older entries are archived in [docs/change-log.md](docs/change-log.md).
-- **2026-12-12**: Added Scrollable Modals, Drawers & Sticky Panels rule in Section 6.2; added ref-counted `useBodyScrollLock` and `SlideOverDrawer` in `ui.jsx`, fixed sticky/drawer scrolling across `RecordDetail`, `TasksPage`, `EventsPage` (`overflow-clip`), Global Search, Notifications, `ChatPanel`, and `InviteModal`, and synced all AI rule files.
-- **2026-12-12**: Upgraded `useBodyScrollLock` to mobile-safe fixed-body scroll lock (`touch-none` backdrops, `overscroll-none` sidebar), added always-visible `+ Quick Add`, mobile bottom quick-nav bar, compact `RecordDetail` actions, and 1-click cross-entity links across `RecordDetail`, `AttendancePage`, `SchedulePage`, `TeacherPayoutsPage`, and `StudentAttendanceModal`; synced all rule files.
+- **2026-12-12**: Added **Page-Level Pending Issue Banners** rule in Section 6.2 (`getPagePendingIssues` + `PageIssueBanner` with 1-click `Fix` navigation across all pages, `AttendancePage` tab jumping, and `aiDataSnapshot.currentPageIssues` parity), upgraded `CoursesPage` + Command Palette (`⌘K`) + Global Undo + SYB Agent parity, archived older entries, and synced all AI rule files.

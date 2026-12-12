@@ -8,14 +8,16 @@ import {
   normalize,
   todayISO,
 } from './constants.js';
-import { SYB_COURSE_CATEGORIES, SYB_COURSE_COUNT } from './courses.js';
+import { getCourseMetricsMap, getMergedCourseCatalog } from './courses.js';
 import {
   addTaskChecklistItem,
   approveReviewSlot,
   assignZoomAccounts,
   auditAndRepairDatabase,
+  bulkUpdateRecords,
   confirmPaymentAndEnroll,
   convertLeadToDemo,
+  deleteCourse,
   deleteRecordSynced,
   enrollStudentFromDemo,
   findStudentFor,
@@ -24,6 +26,7 @@ import {
   getDaySessions,
   getFollowUpPipeline,
   getOverdueSessions,
+  getPagePendingIssues,
   getPendingAttendance,
   getScheduleConflicts,
   getTeacherPayoutReport,
@@ -36,6 +39,7 @@ import {
   toggleTaskChecklistItem,
   toggleTaskStatus,
   updateFollowUpDetails,
+  upsertCourse,
   upsertRecord,
 } from './syncEngine.js';
 
@@ -185,12 +189,39 @@ export function aiDataSnapshot(data, context = {}) {
   const conflicts = getScheduleConflicts(data);
   const followUpPipeline = getFollowUpPipeline(data, today);
   const coverupOverview = getAllCoverupOverview(data);
+  const currentPageIssues = getPagePendingIssues(data, context.page || 'Dashboard', today);
   const payoutMonth = getTeacherPayoutReport(data, { month: today.slice(0, 7) });
   const payoutAll = getTeacherPayoutReport(data);
+  const catalog = getMergedCourseCatalog(data);
+  const courseMetrics = getCourseMetricsMap(data, catalog.courses);
+  const activeTeachersList = (data.teachers || []).filter((t) => !t.status || t.status === 'Active');
+  const teacherWorkloads = cap(activeTeachersList, 50).map((t) => {
+    const tNorm = normalize(t.name);
+    const tSlots = (data.slots || []).filter(
+      (sl) => ['Active', 'Review'].includes(sl.status) && normalize(sl.teacher) === tNorm
+    );
+    const tStudents = (data.students || []).filter(
+      (s) => s.status === 'Enrolled' && normalize(s.teacher) === tNorm
+    );
+    return {
+      name: t.name,
+      subjects: t.subjects,
+      languages: t.languages,
+      studentsCount: tStudents.length,
+      weeklyClassesCount: tSlots.length,
+      busySlots: tSlots.slice(0, 20).map((sl) => `${String(sl.weekday || '').slice(0, 3)} ${sl.time || ''}`.trim()),
+    };
+  });
 
   return compactSnapshotValue({
     todayPKT: today,
     currentPage: context.page || 'Dashboard',
+    currentPageIssues: currentPageIssues.map(({ badge, title, detail, fixLabel }) => ({
+      badge,
+      title,
+      detail,
+      fixLabel,
+    })),
     selectedRecord: context.selected
       ? {
           table: context.selectedTable || '',
@@ -401,15 +432,29 @@ export function aiDataSnapshot(data, context = {}) {
         makeupForDate: x.coverupSession.makeupForDate,
       })),
     },
-    courseCatalog: SYB_COURSE_CATEGORIES.map((category) => ({
+    courseCatalog: catalog.categories.map((category) => ({
       program: category.name,
       description: category.badge,
-      courses: category.courses.map((course) => ({
-        title: course.title,
-        tagline: course.tagline,
-        details: course.short,
-      })),
+      courses: category.courses.map((course) => {
+        const m = courseMetrics.get(course.slug) || { students: [], demos: [], leads: [], teachers: [] };
+        return {
+          slug: course.slug,
+          title: course.title,
+          tagline: course.tagline,
+          level: course.level,
+          audience: course.audience,
+          recommendedPlan: course.recommendedPlan,
+          highlights: course.highlights,
+          details: course.short,
+          isCustom: Boolean(course.isCustom),
+          enrolledStudentsCount: m.students.length,
+          activeDemosCount: m.demos.length,
+          leadsCount: m.leads.length,
+          matchingTeachers: m.teachers.map((tea) => tea.name),
+        };
+      }),
     })),
+    teacherWorkloads,
     scheduleConflicts: cap(conflicts, 40).map((c) => ({
       id: c.id,
       typeLabel: c.typeLabel,
@@ -445,6 +490,7 @@ export function aiDataSnapshot(data, context = {}) {
 
 export function buildSystemPrompt(data, context = {}) {
   const snapshot = aiDataSnapshot(data, context);
+  const catalog = getMergedCourseCatalog(data);
   const mode = context.mode === 'deep' ? 'deep' : 'quick';
   const canWrite = context.canEdit !== false;
   const replyStyleNote = context.replyStyle === 'concise'
@@ -461,6 +507,7 @@ RESPONSE STYLE (CRITICAL):
 - ${replyStyleNote}
 - The UI automatically parses clean structured formatting into rich HTML and rich copy-paste. Never talk about Markdown syntax or dump raw JSON in normal text.
 - Be accurate, helpful, proactive, and concise. Include PKT times clearly.
+- LANGUAGE ADAPTABILITY: Seamlessly understand English, Urdu, and Roman Urdu. Reply naturally in the same language or mix the user uses, while keeping all saved academy fields (names, statuses, notes) clean and clear.
 - Always use plain, non-technical academy-administration English. Never mention AI model names, providers, database tables, JSON, templates, slots, or technical jargon to the admin.
 - ALWAYS NAME PEOPLE AND RECORDS: Every time you mention a student, demo, lead, teacher, or task, use their proper human name (e.g. "Ayesha Khan"). Never refer to them by roll number, record ID, or vague wording like "this student" or "this demo". IDs belong only inside action blocks, never in your visible reply.
 - ${canWrite ? "You are the academy admin's operations assistant with full database CRUD rights, not a development or audit tool. Never proactively suggest database audits or sync checks; instead proactively suggest admin tasks: pending student fees, follow-ups, demo bookings, and today's/week's class schedule." : 'You are the academy admin\'s operations assistant in READ-ONLY mode: nobody authorized is signed in. You may read, search, summarize, and explain academy records, but you must NEVER create, update, delete, or mark any record (especially tasks), and you must NEVER emit an academy-action block. If asked to make a change, briefly say the admin must sign in with an authorized account first.'}
@@ -471,7 +518,8 @@ RESPONSE STYLE (CRITICAL):
 - DEMO STATUS & ENROLLMENT COMPLETENESS RULE: Every demo's status must be maintained (update past Scheduled demos to Done, Successful, No show, Not joining, or Cancelled). Fee, paymentAmount, plan (classes per week), and days may be pre-captured on a demo optionally, and are REQUIRED upon enrollment along with confirmed payment (Paid/Free) and personal email (optional on demos/follow-ups; missing email on an Enrolled student opens a Medium-priority task until added). Any unconfirmed/partial payment or missing enrollment field automatically creates open tasks in Tasks.
 - FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
 - PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}. Every update or deletion synchronously updates all linked tables and tasks.
-- COURSE CATALOG & WHATSAPP SHARING: The academy's current programs and courses are in snapshot courseCatalog (also shown on the Courses page): ${SYB_COURSE_CATEGORIES.map((c) => `${c.name} (${c.courses.map((x) => x.title).join(', ')})`).join('; ')}. Use these exact course names when a student asks about courses or when filling a course field; never invent a course that is not listed. When the admin asks to send course details (for example on WhatsApp), write a short, warm, ready-to-paste message using the course title, tagline, and details from courseCatalog - never invent fees, teachers, timings, or promises. If a recipient is named, send it with the send_whatsapp_message action; otherwise reply with the copyable plain text (no links).
+- COURSE CATALOG, MANAGEMENT & WHATSAPP SHARING: The academy's current programs and courses are in snapshot courseCatalog (also shown on the Courses page): ${catalog.categories.map((c) => `${c.name} (${c.courses.map((x) => x.title).join(', ')})`).join('; ')}. Use these exact course names when a student asks about courses or when filling a course field; never invent a course when recommending existing offerings. Admins can also add, edit, or remove courses using add_course, update_course, and delete_course. When the admin asks to send course details (for example on WhatsApp), write a short, warm, ready-to-paste plain-text message (no links) using the course title, tagline, highlights, and details from courseCatalog - never invent fees, teachers, timings, or promises. If a recipient is named, send it with the send_whatsapp_message action; otherwise reply with the copyable plain text (no links).
+- FREE TEACHER RECOMMENDATIONS: When asked which teachers are available at a given day/time or for a course, cross-check snapshot teacherWorkloads, slots, sessions, and demos while respecting the 1-hour teacher buffer window, and prioritize subject-matched active teachers with lighter weekly workloads.
 - TEACHER PAYOUT & PUNCTUALITY RULE: Teacher pay is strictly based on conducted regular and coverup classes (both student and teacher present, class conducted — never teacher attendance alone). Demos are tracked as unpaid and excluded from payable counts. Teacher attendance is tracked strictly for punctuality and progress records.
 - ZOOM ACCOUNTS RULE: When the admin pastes a Zoom account list, match every entry to the exact student/teacher name shown in the snapshot and prepare ONE assign_zoom_accounts action for the whole list (never one update per person). Existing accounts are updated, missing accounts are added automatically, and students/teachers get the email assigned. Never store, repeat, or ask for Zoom passwords. For 5 or more accounts, keep your visible reply to a brief 2-4 line summary (do not repeat every row in a large markdown table before the action block) so the action block completes cleanly.
 
@@ -496,6 +544,12 @@ Supported action schemas:
   {"action":"add_record","table":"intake|students|demos|leads|teachers|sessions|slots|zoom|tasks|events","record":{...}}
 - Update a record (cascades renames, status pauses, slots, zoom, tasks, events, intake):
   {"action":"update_record","table":"intake|students|demos|leads|teachers|sessions|slots|zoom|tasks|events","id":"...","patch":{...}}
+- Bulk update multiple records in one confirmation (respects schedule conflict checks per record):
+  {"action":"bulk_update_records","table":"students|demos|leads|intake|teachers|tasks|events|slots|zoom","ids":["..."],"patch":{...}}
+- Add, update, or remove a course in the academy Courses catalog:
+  {"action":"add_course","course":{"title":"...","program":"...","tagline":"...","short":"...","level":"Beginner|Intermediate|Advanced|All Ages","audience":"...","recommendedPlan":"3 days a week","highlights":["..."]}}
+  {"action":"update_course","slug":"...","course":{"title":"...","tagline":"...","short":"..."}}
+  {"action":"delete_course","slug":"...","title":"..."}
 - Delete a record (cascades cleanup safely):
   {"action":"delete_record","table":"intake|students|demos|leads|teachers|sessions|slots|zoom|tasks|events","id":"...","reason":"..."}
 - Update task status, complete a task, or manage task checklist items:
@@ -1360,6 +1414,39 @@ export function describeAiAction(action, data) {
     const label = existing?.name || existing?.title || existing?.studentName || existing?.person || 'this record';
     return [`Delete ${TABLES[action.table]?.singular || action.table} "${label}"`];
   }
+  if (action.action === 'bulk_update_records') {
+    const ids = Array.isArray(action.ids) ? action.ids : [];
+    const names = ids
+      .map((id) => {
+        const row = (data?.[action.table] || []).find((x) => x.id === id);
+        return row?.name || row?.title || row?.studentName || row?.person || '';
+      })
+      .filter(Boolean);
+    const fields = Object.entries(normalizeUpdatePatch(action.table, action.patch || {}, null))
+      .map(([k, v]) => `${k}: ${v}`)
+      .join(', ');
+    const targetList = names.length ? names.slice(0, 6).join(', ') + (names.length > 6 ? ` (+${names.length - 6} more)` : '') : `${ids.length} selected items`;
+    return [`Update ${ids.length} ${TABLES[action.table]?.title || action.table} (${targetList}) -> ${fields}`];
+  }
+  if (action.action === 'add_course') {
+    const c = action.course || {};
+    return [`Add course "${c.title || 'New course'}" under ${c.program || 'Academy Programs'}`];
+  }
+  if (action.action === 'update_course') {
+    const c = action.course || {};
+    const catalog = getMergedCourseCatalog(data);
+    const existing = catalog.courses.find(
+      (x) => x.slug === action.slug || normalize(x.title) === normalize(c.title || action.title || action.slug)
+    );
+    return [`Update course "${existing?.title || c.title || action.slug || 'selected course'}"`];
+  }
+  if (action.action === 'delete_course') {
+    const catalog = getMergedCourseCatalog(data);
+    const existing = catalog.courses.find(
+      (x) => x.slug === action.slug || normalize(x.title) === normalize(action.title || action.slug)
+    );
+    return [`Remove course "${existing?.title || action.title || action.slug || 'selected course'}" from catalog`];
+  }
   if (action.action === 'complete_task') {
     const t = (data?.tasks || []).find((x) => x.id === action.id);
     return [`Mark task "${t?.title || 'selected task'}" as Done`];
@@ -1604,6 +1691,38 @@ export function executeAiAction(action, data) {
     };
   }
 
+  if (action.action === 'bulk_update_records') {
+    const ids = Array.isArray(action.ids) ? action.ids : [];
+    const patch = normalizeUpdatePatch(action.table, action.patch || {}, null);
+    const res = bulkUpdateRecords(data, action.table, ids, patch);
+    if (!res.ok) return { ok: false, data, summary: res.summary };
+    return { ok: true, data: res.data, summary: res.summary };
+  }
+
+  if (action.action === 'add_course' || action.action === 'update_course') {
+    const payload = {
+      ...(action.course || {}),
+      ...(action.slug ? { _existingSlug: action.slug, slug: action.slug } : {}),
+    };
+    const res = upsertCourse(data, payload);
+    if (!res.ok) return { ok: false, data, summary: res.error };
+    return {
+      ok: true,
+      data: res.data,
+      summary: `${action.action === 'add_course' ? 'Added' : 'Updated'} course "${res.course.title}".`,
+    };
+  }
+
+  if (action.action === 'delete_course') {
+    const res = deleteCourse(data, action.slug || action.title);
+    if (!res.ok) return { ok: false, data, summary: res.error };
+    return {
+      ok: true,
+      data: res.data,
+      summary: `Removed course "${res.removedTitle}" from the academy catalog.`,
+    };
+  }
+
   if (action.action === 'delete_record') {
     if (!ENTITY_KEYS.includes(action.table) || action.table === 'users') {
       return { ok: false, data, summary: 'That record type cannot be deleted by the assistant.' };
@@ -1797,8 +1916,25 @@ export function localFallbackAssistant(text, data) {
       .join('\n')}`;
   }
 
+  if (q.includes('fee') || q.includes('due') || q.includes('payment')) {
+    const due = (data.students || []).filter((s) => s.status === 'Enrolled' && s.payment !== 'Paid' && s.payment !== 'Free');
+    return `### Pending & Due Student Fees (${due.length})\n\n${due
+      .slice(0, 10)
+      .map((s) => `- **${s.name}** — ${s.payment || 'Pending'}${s.fee ? ` · PKR ${s.fee}` : ''}`)
+      .join('\n') || '- All enrolled students are Paid or Free.'}`;
+  }
+
+  if (q.includes('teacher') || q.includes('payout')) {
+    const report = getTeacherPayoutReport(data, { month: today.slice(0, 7) });
+    return `### Teacher Summary This Month (${report.rows.length})\n\n${report.rows
+      .slice(0, 10)
+      .map((r) => `- **${r.name}** — ${r.payableClasses} conducted payable class(es), ${r.demosConducted} unpaid demo(s)`)
+      .join('\n')}`;
+  }
+
   if (q.includes('course') || q.includes('quran') || q.includes('tajweed') || q.includes('hadith') || q.includes('islamic')) {
-    return `### Courses at SYB Hedayat Academy (${SYB_COURSE_COUNT})\n\n${SYB_COURSE_CATEGORIES.map(
+    const catalog = getMergedCourseCatalog(data);
+    return `### Courses at SYB Hedayat Academy (${catalog.totalCount})\n\n${catalog.categories.map(
       (category) =>
         `**${category.name}**\n${category.courses.map((course) => `- ${course.title} — ${course.tagline}`).join('\n')}`
     ).join('\n\n')}`;

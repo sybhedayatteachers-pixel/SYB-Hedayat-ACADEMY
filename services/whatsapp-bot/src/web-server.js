@@ -1,10 +1,26 @@
 ﻿import http from "node:http";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const publicDir = join(__dirname, "..", "public");
+
+const MAX_MEDIA_BODY = 25 * 1024 * 1024;
+
+const MIME_BY_EXT = {
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".mp3": "audio/mpeg",
+  ".mp4": "video/mp4",
+  ".pdf": "application/pdf",
+  ".bin": "application/octet-stream"
+};
 
 function readBody(req, limit = 1024 * 64) {
   return new Promise((resolve, reject) => {
@@ -54,15 +70,23 @@ function normalizeJid(input) {
   return `${digits}@s.whatsapp.net`;
 }
 
+function parseDataUrl(dataUrl) {
+  const m = String(dataUrl || "").match(/^data:([^;,]+)?(;base64)?,([\s\S]*)$/);
+  if (!m) return null;
+  const mimetype = m[1] || "application/octet-stream";
+  const payload = m[3] || "";
+  const buffer = m[2] ? Buffer.from(payload, "base64") : Buffer.from(decodeURIComponent(payload), "utf8");
+  return { mimetype, buffer };
+}
+
 /**
- * Starts a small HTTP server that serves the dashboard UI and status API.
- * @param {{ port: number, botState: any, config: any, onLogout?: () => Promise<void>, onSend?: (payload: {number:string,message:string}) => Promise<any> }} options
+ * Starts the HTTP server that serves the bot dashboard, the inbox API, and media.
+ * @param {{ port: number, botState: any, config: any, store?: any, onLogout?: () => Promise<void>, onSend?: Function, onSendMedia?: Function, onMarkRead?: Function }} options
  */
-export function startWebServer({ port, botState, config, onLogout, onSend }) {
+export function startWebServer({ port, botState, config, store, onLogout, onSend, onSendMedia, onMarkRead }) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
-    // CORS for local dev convenience (harmless in prod behind same origin)
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type");
@@ -85,7 +109,7 @@ export function startWebServer({ port, botState, config, onLogout, onSend }) {
     }
 
     if (req.method === "GET" && url.pathname === "/api/chats") {
-      const chats = typeof botState.getChats === "function" ? botState.getChats() : [];
+      const chats = store ? store.getChats() : [];
       return sendJson(res, 200, { ok: true, chats });
     }
 
@@ -93,12 +117,42 @@ export function startWebServer({ port, botState, config, onLogout, onSend }) {
       const jid = String(url.searchParams.get("jid") || "").trim();
       if (!jid) return sendJson(res, 400, { ok: false, error: "jid is required" });
       const limit = Number(url.searchParams.get("limit") || 300);
-      const messages = typeof botState.getMessages === "function" ? botState.getMessages(jid, limit) : [];
+      const messages = store ? store.getMessages(jid, limit) : [];
       return sendJson(res, 200, { ok: true, jid, messages });
     }
 
+    if (req.method === "POST" && url.pathname === "/api/read") {
+      try {
+        const raw = await readBody(req);
+        const body = raw ? JSON.parse(raw) : {};
+        const jid = normalizeJid(body.jid || body.number || "");
+        if (!jid) return sendJson(res, 400, { ok: false, error: "jid is required" });
+        if (onMarkRead) onMarkRead(jid);
+        else store?.markRead(jid);
+        return sendJson(res, 200, { ok: true });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: err.message });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname.startsWith("/api/media/")) {
+      if (!store) return sendJson(res, 404, { ok: false, error: "No media store" });
+      const name = decodeURIComponent(url.pathname.slice("/api/media/".length));
+      const filePath = store.mediaPath(name);
+      if (!name || !existsSync(filePath) || !statSync(filePath).isFile()) {
+        return sendJson(res, 404, { ok: false, error: "Media not found" });
+      }
+      const mime = MIME_BY_EXT[extname(filePath).toLowerCase()] || "application/octet-stream";
+      const data = readFileSync(filePath);
+      res.writeHead(200, {
+        "Content-Type": mime,
+        "Content-Length": data.length,
+        "Cache-Control": "private, max-age=86400"
+      });
+      return res.end(data);
+    }
+
     if (req.method === "GET" && url.pathname === "/api/events") {
-      // Server-Sent Events for live updates
       res.writeHead(200, {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
@@ -139,6 +193,36 @@ export function startWebServer({ port, botState, config, onLogout, onSend }) {
         return sendJson(res, 200, { ok: true, result });
       } catch (err) {
         return sendJson(res, 500, { ok: false, error: err.message || "Failed to send message" });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/send-media") {
+      if (!onSendMedia) return sendJson(res, 400, { ok: false, error: "Media send not supported" });
+      try {
+        const raw = await readBody(req, MAX_MEDIA_BODY);
+        const body = raw ? JSON.parse(raw) : {};
+        const number = normalizeJid(body.number || body.to || body.jid || "");
+        const caption = String(body.caption || body.message || "").trim();
+        const fileName = String(body.filename || body.fileName || "").trim();
+        let parsed = null;
+        if (body.dataUrl) parsed = parseDataUrl(body.dataUrl);
+        else if (body.data) {
+          parsed = {
+            mimetype: body.mimetype || "application/octet-stream",
+            buffer: Buffer.from(String(body.data), "base64")
+          };
+        }
+        if (!number) return sendJson(res, 400, { ok: false, error: "A valid phone number is required." });
+        if (!parsed?.buffer?.length) return sendJson(res, 400, { ok: false, error: "File data is required." });
+        const result = await onSendMedia(number, {
+          buffer: parsed.buffer,
+          mimetype: body.mimetype || parsed.mimetype,
+          fileName,
+          caption
+        });
+        return sendJson(res, 200, { ok: true, result });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: err.message || "Failed to send media" });
       }
     }
 

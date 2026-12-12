@@ -8,6 +8,7 @@ import {
   Copy,
   ExternalLink,
   GraduationCap,
+  MessageCircle,
   PhoneCall,
   Plus,
   Sparkles,
@@ -17,7 +18,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { TABLES, buildPaymentShareText, fmtFee, normalize, prettyDate, todayISO } from '../lib/constants.js';
+import { TABLES, buildPaymentShareText, fmtFee, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
 import { buildDemoShareContent } from '../lib/demoShare.js';
 import { copyFormattedContent } from '../lib/richCopy.js';
 import {
@@ -313,6 +314,20 @@ export function RecordDetail({
                   onClick={() => go('Teacher Payouts')}
                 >
                   <Wallet size={13} /> View Payouts
+                </Button>
+              )}
+              {askPrompt && ['students', 'demos', 'leads', 'teachers'].includes(table) && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() =>
+                    askPrompt(
+                      `Write a polite, clear plain-text WhatsApp message (no links) for ${cfg.singular} "${displayName}" appropriate for their current status (${row.status || 'Active'}).`
+                    )
+                  }
+                >
+                  <MessageCircle size={13} /> Draft WhatsApp
                 </Button>
               )}
               <Button
@@ -699,6 +714,15 @@ export function RecordDetail({
                     <TimeTag t={row[key]} />
                   ) : key === 'fee' ? (
                     fmtFee(row[key])
+                  ) : key === 'course' && go ? (
+                    <button
+                      type="button"
+                      onClick={() => go('Courses', { course: row[key] })}
+                      className="inline-flex items-center gap-1 text-left text-brand underline-offset-2 hover:underline"
+                    >
+                      <span>{row[key]}</span>
+                      <ExternalLink size={11} className="shrink-0" />
+                    </button>
                   ) : ['teacher', 'backup1', 'backup2', 'backup3'].includes(key) && table !== 'teachers' && go ? (
                     <button
                       type="button"
@@ -738,7 +762,21 @@ export function RecordDetail({
                       </button>
                       <CopyChip value={row[key]} label="Copy" />
                     </div>
-                  ) : ['contact', 'whatsapp', 'email', 'zoom', 'webAccount'].includes(key) ||
+                  ) : ['contact', 'whatsapp'].includes(key) ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <CopyChip value={row[key]} />
+                      {whatsappHref(row[key]) && (
+                        <a
+                          href={whatsappHref(row[key])}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-md border border-brand/25 bg-mint/60 px-2 py-0.5 text-[11px] font-semibold text-brand transition hover:bg-mint"
+                        >
+                          <MessageCircle size={11} /> WhatsApp
+                        </a>
+                      )}
+                    </div>
+                  ) : ['email', 'zoom', 'webAccount'].includes(key) ||
                     (table === 'zoom' && ['id', 'meeting'].includes(key)) ? (
                     <CopyChip value={row[key]} />
                   ) : key === 'paymentProof' && /^https?:\/\//i.test(String(row[key])) ? (

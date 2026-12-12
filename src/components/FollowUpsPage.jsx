@@ -6,6 +6,7 @@ import {
   Clock,
   Copy,
   Edit3,
+  ExternalLink,
   GraduationCap,
   PhoneCall,
   Plus,
@@ -24,7 +25,9 @@ import {
   parseWeekdays,
   prettyDate,
   todayISO,
+  whatsappHref,
 } from '../lib/constants.js';
+import { getAllCourseTitles } from '../lib/courses.js';
 import {
   checkTeacherWeeklyAvailability,
   getFollowUpPipeline,
@@ -81,6 +84,7 @@ function PlanQuickButtons({ plan, onSelectPlan }) {
 }
 
 function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
+  const courseList = useMemo(() => getAllCourseTitles(data), [data]);
   const teacherList = useMemo(
     () =>
       (data?.teachers || [])
@@ -306,12 +310,18 @@ function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
           <div>
             <label className={labelCls}>Course</label>
             <input
+              list="followup-courses-list"
               type="text"
               value={form.course}
               onChange={(e) => setForm((p) => ({ ...p, course: e.target.value }))}
               placeholder="e.g. Noorani Qaida / Nazra"
               className={inputCls}
             />
+            <datalist id="followup-courses-list">
+              {courseList.map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
           </div>
         </div>
 
@@ -356,6 +366,7 @@ function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
 }
 
 function FollowUpEditModal({ item, data, mode = 'edit', onSave, onClose }) {
+  const courseList = useMemo(() => getAllCourseTitles(data), [data]);
   const teacherList = useMemo(
     () =>
       (data?.teachers || [])
@@ -493,12 +504,18 @@ function FollowUpEditModal({ item, data, mode = 'edit', onSave, onClose }) {
           <div>
             <label className={labelCls}>Course</label>
             <input
+              list="followup-courses-list"
               type="text"
               value={form.course}
               onChange={(e) => setForm((p) => ({ ...p, course: e.target.value }))}
               placeholder="e.g. Quran Nazra"
               className={inputCls}
             />
+            <datalist id="followup-courses-list">
+              {courseList.map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
           </div>
           <div>
             <label className={labelCls}>Contact / WhatsApp</label>
@@ -818,6 +835,16 @@ export function FollowUpsPage({
                     >
                       <Copy size={14} /> Copy Payment Info
                     </Button>
+                    {whatsappHref(item.whatsapp || item.contact) && (
+                      <a
+                        href={whatsappHref(item.whatsapp || item.contact)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-brand/25 bg-mint px-2.5 text-xs font-semibold text-brand transition hover:bg-mint/80"
+                      >
+                        <ExternalLink size={13} /> WhatsApp
+                      </a>
+                    )}
                     {canEdit && item.category !== 'awaiting-payment' && (
                       <Button
                         variant="soft"

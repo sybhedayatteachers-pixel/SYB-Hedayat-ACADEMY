@@ -10,9 +10,12 @@ import {
   ChevronDown,
   Columns2,
   Copy,
+  CreditCard,
+  ExternalLink,
   GraduationCap,
   History,
   ListChecks,
+  PhoneCall,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -23,7 +26,9 @@ import {
   Undo2,
   Users,
   Video,
+  Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import { describeAiAction, stripStreamingActionBlock } from '../lib/aiEngine.js';
 import { copyRichResponse } from '../lib/richCopy.js';
@@ -277,6 +282,18 @@ function AssistantMessage({
                 {copied ? 'Copied' : 'Copy'}
               </button>
             )}
+            {!message.error && visibleText && (
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(visibleText)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1 text-[11px] font-medium text-muted transition hover:border-brand/25 hover:bg-mint/40 hover:text-brand"
+                title="Open this response in WhatsApp"
+              >
+                <ExternalLink size={12} />
+                WhatsApp
+              </a>
+            )}
             {isLastAssistant && onRegenerate && !aiBusy && (
               <button
                 type="button"
@@ -335,7 +352,7 @@ export function ChatPanel({
     }
     return 'compact';
   });
-  const [openMenu, setOpenMenu] = useState(null); // 'layout' | 'prefs' | 'history' | null
+  const [openMenu, setOpenMenu] = useState(null); // 'layout' | 'prefs' | 'history' | 'prompts' | null
   const [alwaysExpandThinking, setAlwaysExpandThinking] = useState(false);
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
@@ -425,6 +442,161 @@ export function ChatPanel({
           icon: GraduationCap,
           label: `Check ${label}'s fee & follow-ups`,
           prompt: `Show ${label} fee payment status, any pending dues, and open follow-ups or next actions.`,
+        },
+        {
+          icon: PhoneCall,
+          label: `Draft WhatsApp message for ${label}`,
+          prompt: `Write a warm, polite plain-text WhatsApp message (no links) for ${label} based on their current status.`,
+        },
+      ];
+    }
+
+    if (currentPage === 'Courses') {
+      return [
+        {
+          icon: GraduationCap,
+          label: 'Courses with most students & demos',
+          prompt: 'Which courses currently have the highest enrolled students and active demos? Show a clean summary table.',
+        },
+        {
+          icon: Sparkles,
+          label: 'Write WhatsApp course intro',
+          prompt: 'Write a warm plain-text WhatsApp message (no links) introducing our Noorani Qaida and Nazra Quran courses with standard monthly fee plans.',
+        },
+        {
+          icon: Users,
+          label: 'Recommend course for a beginner kid',
+          prompt: 'Which course and weekly plan should we recommend for a 6-year-old beginner, and which teachers are available for it?',
+        },
+        {
+          icon: CalendarDays,
+          label: 'Add a new academy course',
+          prompt: 'I want to add a new course to the Courses catalog. Ask me for the title, program, level, and description, then prepare it for confirmation.',
+        },
+      ];
+    }
+
+    if (currentPage === 'Follow-ups') {
+      return [
+        {
+          icon: PhoneCall,
+          label: 'Summarize overdue follow-ups',
+          prompt: 'List all overdue follow-ups and awaiting-payment students with their fee plans and recommended next step.',
+        },
+        {
+          icon: CreditCard,
+          label: 'Draft payment reminder messages',
+          prompt: 'Prepare polite plain-text WhatsApp fee payment reminders (with our HBL bank details, no links) for students currently in Follow-ups.',
+        },
+        {
+          icon: GraduationCap,
+          label: 'Confirm payment & enroll a student',
+          prompt: 'Help me confirm payment and enroll a follow-up student. Ask which student paid and confirm the details.',
+        },
+        {
+          icon: CalendarDays,
+          label: 'Post-demo students needing decision',
+          prompt: 'Which completed demos are still awaiting enrollment or fee confirmation?',
+        },
+      ];
+    }
+
+    if (currentPage === 'Demos' || currentPage === 'Leads') {
+      return [
+        {
+          icon: Video,
+          label: 'Past demos needing status update',
+          prompt: 'List all past demos that are still marked Scheduled so I can update their outcomes.',
+        },
+        {
+          icon: Users,
+          label: 'Leads ready for a demo booking',
+          prompt: 'Which New or Contacted leads do not have a demo scheduled yet?',
+        },
+        {
+          icon: CalendarDays,
+          label: 'Find free teachers for a demo',
+          prompt: 'Which active teachers are free at 6:00 PM PKT for a demo class?',
+        },
+        {
+          icon: Video,
+          label: 'Book a new demo class',
+          prompt: 'I want to book a new demo class. Ask me for student name, course, date, PKT time, and preferred teacher.',
+        },
+      ];
+    }
+
+    if (currentPage === 'Teachers' || currentPage === 'Teacher Payouts') {
+      return [
+        {
+          icon: Wallet,
+          label: 'This month conducted payable classes',
+          prompt: 'Show a table of all teachers with their payable conducted regular/coverup classes, unpaid demos, and punctuality percentage this month.',
+        },
+        {
+          icon: Users,
+          label: 'Teacher workload & availability',
+          prompt: 'Compare weekly class counts and enrolled student loads across all active teachers.',
+        },
+        {
+          icon: CalendarDays,
+          label: 'Teachers free in the evening (PKT)',
+          prompt: 'Which active teachers have open 1-hour windows between 5:00 PM and 9:00 PM PKT?',
+        },
+        {
+          icon: ListChecks,
+          label: 'Teachers with pending attendance',
+          prompt: 'Which teachers have unmarked past classes or overdue attendance this week?',
+        },
+      ];
+    }
+
+    if (currentPage === 'Payment Details') {
+      return [
+        {
+          icon: CreditCard,
+          label: 'Enrolled students with due fees',
+          prompt: 'List all enrolled students whose payment status is Due or Pending with their monthly fee and plan.',
+        },
+        {
+          icon: PhoneCall,
+          label: 'Prepare WhatsApp fee reminder text',
+          prompt: 'Write a polite plain-text WhatsApp message (no links) including our monthly fee plans and HBL bank account details.',
+        },
+        {
+          icon: Users,
+          label: 'Unpaid follow-up students',
+          prompt: 'Which committed or post-demo students in Follow-ups are awaiting fee payment?',
+        },
+        {
+          icon: BarChart3,
+          label: 'Monthly fee summary',
+          prompt: 'Summarize Paid vs Due vs Free enrolled students and total monthly fee value.',
+        },
+      ];
+    }
+
+    if (currentPage === 'Tasks' || currentPage === 'Events' || currentPage === 'Issues') {
+      return [
+        {
+          icon: ListChecks,
+          label: 'Prioritize urgent & overdue tasks',
+          prompt: 'Prioritize all urgent, high-priority, and overdue tasks with clear next actions.',
+        },
+        {
+          icon: AlertTriangle,
+          label: 'Help resolve schedule conflicts',
+          prompt: 'Review any teacher schedule conflicts and suggest the cleanest resolution for each.',
+        },
+        {
+          icon: CalendarDays,
+          label: 'Upcoming events & coverups needed',
+          prompt: 'Summarize upcoming events this week and any missed classes that still need a coverup class.',
+        },
+        {
+          icon: GraduationCap,
+          label: 'Students missing email or details',
+          prompt: 'Which enrolled students are missing their personal email, teacher, or weekly class timings?',
         },
       ];
     }
@@ -531,8 +703,31 @@ export function ChatPanel({
     ];
   }, [currentPage, selectedRecord]);
 
-  const followUpPrompts = useMemo(
-    () => ["Today's briefing", 'Due payments', 'Follow-ups due', 'Add a demo'],
+  const followUpPrompts = useMemo(() => {
+    if (currentPage === 'Courses') {
+      return ['Course enrollments', 'Draft WhatsApp intro', 'Beginner recommendation', 'Add a course'];
+    }
+    if (currentPage === 'Follow-ups' || currentPage === 'Payment Details') {
+      return ['Due fees table', 'Awaiting payment', 'Draft fee reminder', 'Fee plans & bank info'];
+    }
+    if (currentPage === 'Attendance') {
+      return ['Pending attendance', 'Overdue classes', 'Coverups needed', 'Mark today present'];
+    }
+    if (currentPage === 'Teacher Payouts' || currentPage === 'Teachers') {
+      return ['Monthly payouts', 'Teacher punctuality', 'Free teachers at 7 PM', 'Teacher workload'];
+    }
+    return ["Today's briefing", 'Due payments', 'Follow-ups due', 'Add a demo'];
+  }, [currentPage]);
+
+  const quickPromptMenu = useMemo(
+    () => [
+      ['Morning Briefing', "Give me today's complete academy briefing: classes, demos, urgent tasks, and pending fees."],
+      ['Due Fees & Reminders', 'List all students with Due or Pending fees and draft polite WhatsApp fee reminders (plain text, no links).'],
+      ['Find Free Teacher', 'Which active teachers have free 1-hour windows this evening (PKT)?'],
+      ['WhatsApp Course Intro', 'Write a warm plain-text WhatsApp message introducing our Quran and Islamic Studies courses with fee plans.'],
+      ['Coverups Needed', 'List all missed classes that still need a coverup class and suggest free teacher times.'],
+      ['Book a New Demo', 'I want to book a new demo class. Ask me for student name, course, date, PKT time, and teacher.'],
+    ],
     []
   );
 
@@ -543,8 +738,9 @@ export function ChatPanel({
 
   const isDestructive =
     pendingAction?.action === 'delete_record' ||
+    pendingAction?.action === 'delete_course' ||
     (pendingAction?.action === 'batch_actions' &&
-      pendingAction.actions?.some((a) => a.action === 'delete_record'));
+      pendingAction.actions?.some((a) => a.action === 'delete_record' || a.action === 'delete_course'));
 
   const lastAssistantIdx = useMemo(() => {
     for (let i = chat.length - 1; i >= 0; i--) {
@@ -1002,29 +1198,71 @@ export function ChatPanel({
           />
 
           <div className="mt-1.5 flex items-center justify-between gap-2 pt-1">
-            {/* Quick / Detailed Segmented Toggle */}
-            <div
-              className="inline-flex items-center rounded-full border border-line bg-white p-0.5"
-              role="group"
-              aria-label="Response depth"
-            >
-              {[
-                ['quick', 'Quick'],
-                ['deep', 'Detailed'],
-              ].map(([val, label]) => (
+            <div className="flex items-center gap-1.5">
+              {/* Quick / Detailed Segmented Toggle */}
+              <div
+                className="inline-flex items-center rounded-full border border-line bg-white p-0.5"
+                role="group"
+                aria-label="Response depth"
+              >
+                {[
+                  ['quick', 'Quick'],
+                  ['deep', 'Detailed'],
+                ].map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setAiMode(val)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                      aiMode === val
+                        ? 'bg-mint text-brand shadow-2xs'
+                        : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Quick Admin Prompts Popover */}
+              <div className="relative">
                 <button
-                  key={val}
                   type="button"
-                  onClick={() => setAiMode(val)}
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
-                    aiMode === val
-                      ? 'bg-mint text-brand shadow-2xs'
-                      : 'text-muted hover:text-ink'
+                  disabled={aiBusy}
+                  onClick={() => setOpenMenu((m) => (m === 'prompts' ? null : 'prompts'))}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-45 ${
+                    openMenu === 'prompts'
+                      ? 'border-brand bg-mint text-brand'
+                      : 'border-line bg-white text-muted hover:border-brand/30 hover:text-ink'
                   }`}
+                  title="Quick admin prompt starters"
                 >
-                  {label}
+                  <Zap size={11} />
+                  <span className="hidden xs:inline">Prompts</span>
+                  <span className="xs:hidden">Ideas</span>
                 </button>
-              ))}
+
+                {openMenu === 'prompts' && (
+                  <div className="absolute bottom-9 left-0 z-50 w-64 max-w-[calc(100vw-3rem)] rounded-xl border border-line bg-white p-1.5 shadow-xl">
+                    <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-muted">
+                      Quick Admin Prompts
+                    </div>
+                    {quickPromptMenu.map(([title, prompt]) => (
+                      <button
+                        key={title}
+                        type="button"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          sendChat(prompt);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-ink transition hover:bg-mint/50 hover:text-brand"
+                      >
+                        <span className="truncate">{title}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center gap-2">

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, Undo2, X } from 'lucide-react';
 import { gmtClock, pktClock, statusBadgeClass } from '../lib/constants.js';
 
 export function Button({
@@ -466,12 +466,32 @@ export function SortableTh({
   );
 }
 
-export function Toast({ message }) {
+export function Toast({ message, onUndo, undoLabel = 'Undo', onDismiss }) {
   if (!message) return null;
   return (
     <div className="fixed bottom-[4.5rem] left-1/2 z-[80] flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-medium text-white shadow-lg lg:bottom-5">
       <Check size={15} className="shrink-0 text-mint" />
       <span className="truncate">{message}</span>
+      {onUndo && (
+        <button
+          type="button"
+          onClick={onUndo}
+          className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-white/25"
+        >
+          <Undo2 size={12} />
+          {undoLabel}
+        </button>
+      )}
+      {onDismiss && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="grid size-5 shrink-0 place-items-center rounded text-white/75 transition hover:bg-white/15 hover:text-white"
+          aria-label="Dismiss notification"
+        >
+          <X size={12} />
+        </button>
+      )}
     </div>
   );
 }

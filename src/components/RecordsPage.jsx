@@ -1,17 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownToLine,
+  CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Edit3,
+  ExternalLink,
   FileUp,
+  GraduationCap,
   MoreHorizontal,
   PhoneCall,
   Plus,
   Search,
   Sparkles,
   Trash2,
+  Video,
+  Wallet,
 } from 'lucide-react';
-import { TABLES, fmtFee, normalize, prettyDate } from '../lib/constants.js';
+import { TABLES, fmtFee, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
 import { sortItems, toggleSortState } from '../lib/sorting.js';
 import { checkTeacherAvailability, getFollowUpPipeline } from '../lib/syncEngine.js';
 import { usePermissions } from '../lib/permissions.js';
@@ -236,6 +242,8 @@ export function RecordsPage({
   onMoveToFollowUp,
   onConfirmPaymentAndEnroll,
   onOpenStudentCalendar,
+  onQuickSave,
+  onBulkUpdate,
   go,
   askPrompt,
 }) {
@@ -244,12 +252,14 @@ export function RecordsPage({
   const Icon = cfg.icon;
   const sortCfg = useMemo(() => getTableSortConfig(table), [table]);
   const [secondaryFilter, setSecondaryFilter] = useState('All');
+  const [courseFilter, setCourseFilter] = useState('All');
   const [sort, setSort] = useState(() => getTableSortConfig(table).defaultSort);
   const [pageIndex, setPageIndex] = useState(1);
   const [selectedIds, setSelectedIds] = useState([]);
 
   useEffect(() => {
     setSecondaryFilter('All');
+    setCourseFilter('All');
     setSort(getTableSortConfig(table).defaultSort);
     setPageIndex(1);
     setSelectedIds([]);
@@ -257,7 +267,7 @@ export function RecordsPage({
 
   useEffect(() => {
     setPageIndex(1);
-  }, [query, filter, secondaryFilter, sort.key, sort.dir]);
+  }, [query, filter, secondaryFilter, courseFilter, sort.key, sort.dir]);
 
   const filters = useMemo(
     () => [
@@ -295,6 +305,12 @@ export function RecordsPage({
       return ['All', 'Admin', 'Teacher', 'Student', 'Test'];
     }
     return [];
+  }, [table, rows]);
+
+  const courseOptions = useMemo(() => {
+    if (!['students', 'demos', 'leads', 'intake'].includes(table)) return [];
+    const list = [...new Set(rows.map((r) => String(r.course || '').trim()).filter(Boolean))].sort();
+    return list.length ? ['All', ...list] : [];
   }, [table, rows]);
 
   const visible = useMemo(() => {
@@ -337,10 +353,14 @@ export function RecordsPage({
         }
         if (table === 'zoom') return normalize(r.type) === normalize(secondaryFilter);
         return normalize(r.teacher) === normalize(secondaryFilter);
+      })
+      .filter((r) => {
+        if (courseFilter === 'All') return true;
+        return normalize(r.course) === normalize(courseFilter);
       });
 
     return sortItems(filtered, sort, sortCfg.options);
-  }, [rows, query, filter, secondaryFilter, table, sort, sortCfg.options]);
+  }, [rows, query, filter, secondaryFilter, courseFilter, table, sort, sortCfg.options]);
 
   const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
   const safePage = Math.min(pageIndex, totalPages);
@@ -648,6 +668,20 @@ export function RecordsPage({
                 </select>
               )}
 
+              {courseOptions.length > 0 && (
+                <select
+                  value={courseFilter}
+                  onChange={(e) => setCourseFilter(e.target.value)}
+                  className="h-8 max-w-[160px] rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0 focus:border-brand-2"
+                >
+                  {courseOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt === 'All' ? 'All courses' : opt}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               <SortControl options={sortCfg.options} sort={sort} onChange={setSort} />
 
               <div className="flex h-8 flex-1 items-center gap-1.5 rounded-lg border border-line bg-pale px-2.5 sm:flex-none">
@@ -666,7 +700,73 @@ export function RecordsPage({
           {selectedIds.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-mint/60 px-4 py-2 text-xs text-brand">
               <span className="font-semibold">{selectedIds.length} selected</span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {askPrompt && (
+                  <Button
+                    size="sm"
+                    variant="soft"
+                    onClick={() => {
+                      const names = rows
+                        .filter((r) => selectedIds.includes(r.id))
+                        .map((r) => r.name || r.person || r.studentName || r.title)
+                        .filter(Boolean)
+                        .slice(0, 12);
+                      askPrompt(
+                        `Review these selected ${cfg.title.toLowerCase()} (${names.join(', ')}) and summarize their status and next admin actions.`
+                      );
+                    }}
+                  >
+                    <Sparkles size={13} /> Ask AI
+                  </Button>
+                )}
+                {canEdit && onBulkUpdate && table === 'students' && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        onBulkUpdate(table, selectedIds, { payment: 'Paid', paymentDate: todayISO() });
+                        setSelectedIds([]);
+                      }}
+                    >
+                      Mark Paid
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        onBulkUpdate(table, selectedIds, { status: 'Paused' });
+                        setSelectedIds([]);
+                      }}
+                    >
+                      Pause
+                    </Button>
+                  </>
+                )}
+                {canEdit && onBulkUpdate && table === 'demos' && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      onBulkUpdate(table, selectedIds, { status: 'Done' });
+                      setSelectedIds([]);
+                    }}
+                  >
+                    Mark Done
+                  </Button>
+                )}
+                {canEdit && onBulkUpdate && table === 'leads' && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      onBulkUpdate(table, selectedIds, { status: 'Contacted' });
+                      setSelectedIds([]);
+                    }}
+                  >
+                    Mark Contacted
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="secondary"
@@ -852,18 +952,96 @@ export function RecordsPage({
                               {cell}
                             </td>
                           ))}
-                          <td className="px-3 py-3 text-right">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelected(row);
-                              }}
-                              className="grid size-7 place-items-center rounded-lg border-0 bg-transparent text-muted hover:bg-pale hover:text-ink"
-                              aria-label="View details"
-                            >
-                              <MoreHorizontal size={16} />
-                            </button>
+                          <td className="px-3 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex items-center justify-end gap-1">
+                              {table === 'demos' && canEdit && onQuickSave && (
+                                <select
+                                  aria-label={`Demo status for ${name}`}
+                                  value={row.status || 'Scheduled'}
+                                  onChange={(e) =>
+                                    onQuickSave('demos', { ...row, status: e.target.value, _existing: row.id })
+                                  }
+                                  className="h-7 rounded-md border border-line bg-white px-1.5 text-[11px] font-semibold text-ink outline-0 hover:border-brand/40"
+                                >
+                                  {['Scheduled', 'Done', 'Successful', 'Unsuccessful', 'No show', 'Reschedule', 'Not joining', 'Cancelled'].map(
+                                    (st) => (
+                                      <option key={st} value={st}>
+                                        {st}
+                                      </option>
+                                    )
+                                  )}
+                                </select>
+                              )}
+                              {table === 'demos' && canEdit && row.enrollment !== 'Enrolled' && onEnrollFromDemo && (
+                                <button
+                                  type="button"
+                                  title="Enroll student from this demo"
+                                  onClick={() => onEnrollFromDemo(row)}
+                                  className="grid size-7 place-items-center rounded-lg border border-brand/20 bg-mint text-brand transition hover:bg-brand hover:text-white"
+                                >
+                                  <GraduationCap size={13} />
+                                </button>
+                              )}
+                              {table === 'leads' && canEdit && row.status !== 'Converted' && onConvertLeadToDemo && (
+                                <button
+                                  type="button"
+                                  title="Book demo from this lead"
+                                  onClick={() => onConvertLeadToDemo(row)}
+                                  className="grid size-7 place-items-center rounded-lg border border-brand/20 bg-mint text-brand transition hover:bg-brand hover:text-white"
+                                >
+                                  <Video size={13} />
+                                </button>
+                              )}
+                              {table === 'students' && onOpenStudentCalendar && (
+                                <button
+                                  type="button"
+                                  title="Open student attendance calendar"
+                                  onClick={() => onOpenStudentCalendar(row)}
+                                  className="grid size-7 place-items-center rounded-lg border border-line bg-white text-muted transition hover:border-brand/30 hover:text-brand"
+                                >
+                                  <CalendarDays size={13} />
+                                </button>
+                              )}
+                              {table === 'teachers' && go && (
+                                <button
+                                  type="button"
+                                  title="View teacher payouts"
+                                  onClick={() => go('Teacher Payouts')}
+                                  className="grid size-7 place-items-center rounded-lg border border-line bg-white text-muted transition hover:border-brand/30 hover:text-brand"
+                                >
+                                  <Wallet size={13} />
+                                </button>
+                              )}
+                              {whatsappHref(row.whatsapp || row.contact) && (
+                                <a
+                                  href={whatsappHref(row.whatsapp || row.contact)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="Message on WhatsApp"
+                                  className="grid size-7 place-items-center rounded-lg border border-line bg-white text-brand-2 transition hover:border-brand/30 hover:bg-mint/50 hover:text-brand"
+                                >
+                                  <ExternalLink size={12} />
+                                </a>
+                              )}
+                              {(table === 'users' ? canManageStaff : canEdit) && table !== 'users' && (
+                                <button
+                                  type="button"
+                                  title={`Edit ${name}`}
+                                  onClick={() => setModal({ type: 'record', table, record: row })}
+                                  className="grid size-7 place-items-center rounded-lg border border-line bg-white text-muted transition hover:border-brand/30 hover:text-brand"
+                                >
+                                  <Edit3 size={12} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setSelected(row)}
+                                className="grid size-7 place-items-center rounded-lg border-0 bg-transparent text-muted hover:bg-pale hover:text-ink"
+                                aria-label="View details"
+                              >
+                                <MoreHorizontal size={16} />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );

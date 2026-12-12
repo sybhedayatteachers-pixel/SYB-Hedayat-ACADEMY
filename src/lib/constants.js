@@ -223,6 +223,15 @@ export const normalize = (s) =>
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
 
+export function whatsappHref(phone, text = '') {
+  let digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length < 7) return '';
+  if (digits.startsWith('0') && digits.length === 11) {
+    digits = `92${digits.slice(1)}`;
+  }
+  return `https://wa.me/${digits}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
+}
+
 export const genId = (prefix) => `${prefix}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
 
 export function parseWeekdays(text) {
@@ -261,7 +270,7 @@ export const TABLES = {
       ['payment', 'Payment', 'select', 'Paid|Pending|Due|Free'],
       ['joined', 'Joining date', 'date'],
       ['teacher', 'Class teacher', 'teacher-select'],
-      ['course', 'Course', 'text'],
+      ['course', 'Course', 'course-select'],
       ['plan', 'Plan', 'text'],
       ['days', 'Class days', 'weekdays'],
       ['fee', 'Fee (PKR)', 'text'],
@@ -291,7 +300,7 @@ export const TABLES = {
     icon: GraduationCap,
     fields: [
       ['name', 'Student name', 'text', true],
-      ['course', 'Course', 'text'],
+      ['course', 'Course', 'course-select'],
       ['teacher', 'Class teacher', 'teacher-select'],
       ['joined', 'Joining date', 'date'],
       ['status', 'Status', 'select', 'Enrolled|Follow-up|Paused|Withdrawn'],
@@ -334,7 +343,7 @@ export const TABLES = {
       ['email', 'Personal email (optional)', 'email'],
       ['age', 'Age', 'text'],
       ['parent', 'Parent / guardian', 'text'],
-      ['course', 'Course', 'text'],
+      ['course', 'Course', 'course-select'],
       ['teacherPreference', 'Teacher preference', 'text'],
       ['teacher', 'Confirmed teacher', 'teacher-select'],
       ['backup1', 'Teacher 1', 'teacher-select'],
@@ -367,7 +376,7 @@ export const TABLES = {
       ['name', 'Name', 'text', true],
       ['gender', 'Gender', 'select', 'Male|Female|Kids'],
       ['age', 'Age', 'text'],
-      ['course', 'Interested course', 'text'],
+      ['course', 'Interested course', 'course-select'],
       ['contact', 'Contact number', 'text'],
       ['whatsapp', 'WhatsApp number', 'text'],
       ['email', 'Email', 'email'],

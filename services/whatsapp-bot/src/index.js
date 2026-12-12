@@ -1,12 +1,14 @@
 ﻿import "dotenv/config";
 import { loadConfig } from "./config.js";
 import { createBotState } from "./bot-state.js";
+import { createWhatsAppStore } from "./store.js";
 import { startWebServer } from "./web-server.js";
 import { startWhatsAppBot } from "./whatsapp-bot.js";
 
 async function main() {
   const config = loadConfig();
   const botState = createBotState();
+  const store = createWhatsAppStore(console);
 
   if (config.aiProvider === "zenmux") {
     const primary = config.zenmuxModels[0];
@@ -29,6 +31,7 @@ async function main() {
     port: config.port,
     botState,
     config,
+    store,
     onLogout: async () => {
       if (!botHandle) throw new Error("Bot not started");
       await botHandle.logout();
@@ -36,11 +39,18 @@ async function main() {
     onSend: async ({ number, message }) => {
       if (!botHandle) throw new Error("Bot not started");
       return botHandle.sendMessage(number, message);
+    },
+    onSendMedia: async (number, media) => {
+      if (!botHandle) throw new Error("Bot not started");
+      return botHandle.sendMedia(number, media);
+    },
+    onMarkRead: (jid) => {
+      store.markRead(jid);
     }
   });
 
   let botHandle = null;
-  botHandle = await startWhatsAppBot(config, botState);
+  botHandle = await startWhatsAppBot(config, botState, store);
 }
 
 main().catch((err) => {

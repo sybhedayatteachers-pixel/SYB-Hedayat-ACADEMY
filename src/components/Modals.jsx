@@ -31,11 +31,13 @@ import {
 import {
   checkTeacherAvailability,
   checkTeacherWeeklyAvailability,
+  findAvailableTeachers,
   findStudentFor,
   getStudentMissingEnrollmentFields,
   isPaymentConfirmed,
   validateSharedIntent,
 } from '../lib/syncEngine.js';
+import { getAllCourseTitles } from '../lib/courses.js';
 import { Button, ModalShell, TimeTag } from './ui.jsx';
 
 function aliasMatch(t, k, source) {
@@ -147,6 +149,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
     () => (data.zoom || []).map((z) => z.id).filter(Boolean).sort(),
     [data.zoom]
   );
+  const courseList = useMemo(() => getAllCourseTitles(data), [data]);
   const relatedPersonList = useMemo(() => {
     const selfNorm = normalize(values.name || values.studentName);
     const names = new Set();
@@ -174,6 +177,27 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
     });
 
   const selectedDays = useMemo(() => parseWeekdays(values.days), [values.days]);
+  const [showFreeTeachers, setShowFreeTeachers] = useState(true);
+
+  const freeTeachers = useMemo(() => {
+    if (!['demos', 'students', 'slots', 'sessions'].includes(table)) return [];
+    if (!values.time) return [];
+    if ((table === 'demos' || table === 'sessions') && !values.date) return [];
+    if (table === 'slots' && !values.weekday) return [];
+    if (table === 'students' && !selectedDays.length) return [];
+    return findAvailableTeachers(data, {
+      date: table === 'demos' || table === 'sessions' ? values.date : '',
+      weekday: table === 'slots' ? values.weekday : '',
+      weekdays: table === 'students' ? selectedDays : [],
+      time: values.time,
+      end: values.end || '',
+      duration: Number(values.duration) || 30,
+      bookingKind: table === 'demos' ? 'demo' : values.type === 'Coverup' ? 'coverup' : 'class',
+      course: values.course || '',
+      excludeStudentId: table === 'slots' ? values.studentId || '' : values._existing || values.id || '',
+      excludeStudentName: table === 'slots' ? values.studentName || '' : values.name || '',
+    }).filter((t) => t.available);
+  }, [table, data, values.time, values.date, values.end, values.weekday, values.duration, values.type, values.course, values._existing, values.id, values.name, values.studentId, values.studentName, selectedDays]);
   const toggleDay = (day) => {
     const nextDays = selectedDays.includes(day)
       ? selectedDays.filter((d) => d !== day)
@@ -471,6 +495,22 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                     ))}
                   </datalist>
                 </>
+              ) : type === 'course-select' ? (
+                <>
+                  <input
+                    list="academy-courses-list"
+                    required={isRequired}
+                    value={values[key] || ''}
+                    onChange={(e) => change(key, e.target.value)}
+                    placeholder="Select or type course…"
+                    className={inputCls}
+                  />
+                  <datalist id="academy-courses-list">
+                    {courseList.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                </>
               ) : type === 'weekdays' ? (
                 <div className="mt-1.5 space-y-2">
                   <div className="flex flex-wrap gap-1.5">
@@ -528,6 +568,37 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                   placeholder={type === 'time' ? 'HH:MM' : key === 'fee' ? 'e.g. 3000 / 4000 / 5000 / 6000' : key === 'plan' ? 'e.g. 3 days a week' : ''}
                   className={inputCls}
                 />
+              )}
+
+              {key === 'plan' && ['students', 'demos', 'intake'].includes(table) && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {ACADEMY_FEE_PLANS.map((p) => {
+                    const active = String(values.plan || '').toLowerCase().includes(String(p.daysPerWeek));
+                    return (
+                      <button
+                        key={p.daysPerWeek}
+                        type="button"
+                        onClick={() =>
+                          setValues((prev) => ({
+                            ...prev,
+                            plan: p.label,
+                            fee:
+                              !String(prev.fee || '').trim() || standardFees.has(String(prev.fee || '').trim())
+                                ? p.fee
+                                : prev.fee,
+                          }))
+                        }
+                        className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
+                          active
+                            ? 'border-brand bg-mint text-brand'
+                            : 'border-line bg-pale text-muted hover:border-brand/30 hover:text-ink'
+                        }`}
+                      >
+                        {p.daysPerWeek}d · {Number(p.fee) / 1000}k
+                      </button>
+                    );
+                  })}
+                </div>
               )}
 
               {type === 'time' && values[key] && (
@@ -621,6 +692,56 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                 I confirm these related students will take this {table === 'demos' ? 'demo' : 'class'} together with the same teacher at the same time.
               </span>
             </label>
+          </div>
+        )}
+
+        {['demos', 'students', 'slots', 'sessions'].includes(table) && values.time && (table === 'slots' ? values.weekday : table === 'students' ? selectedDays.length > 0 : Boolean(values.date)) && (
+          <div className="rounded-xl border border-brand/20 bg-pale/60 px-3 py-2.5 text-xs sm:col-span-2">
+            <div className="flex items-center justify-between gap-2">
+              <b className="text-[11px] font-bold text-ink">
+                {freeTeachers.length} active teacher{freeTeachers.length === 1 ? '' : 's'} free at this time
+              </b>
+              <button
+                type="button"
+                onClick={() => setShowFreeTeachers((v) => !v)}
+                className="text-[11px] font-semibold text-brand-2 hover:underline"
+              >
+                {showFreeTeachers ? 'Hide' : 'Show'}
+              </button>
+            </div>
+            {showFreeTeachers && (
+              freeTeachers.length === 0 ? (
+                <p className="mt-1 text-[11px] text-danger">
+                  No active teacher is free in a full 1-hour window here. Try another time or free a demo slot via attendance.
+                </p>
+              ) : (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {freeTeachers.slice(0, 12).map((t) => {
+                    const picked = normalize(values.teacher) === normalize(t.name);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => change('teacher', t.name)}
+                        title={t.subjects ? `Subjects: ${t.subjects}` : 'Click to assign teacher'}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                          picked
+                            ? 'border-brand bg-brand text-white'
+                            : t.subjectMatch
+                              ? 'border-brand/30 bg-mint text-brand hover:border-brand'
+                              : 'border-line bg-white text-ink hover:border-brand/30 hover:bg-pale'
+                        }`}
+                      >
+                        <span>{t.name}</span>
+                        {t.subjectMatch && !picked && (
+                          <span className="rounded bg-white px-1 text-[9px] font-bold text-brand">Match</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )
+            )}
           </div>
         )}
 

@@ -1,5 +1,6 @@
 import { onRequestGet, onRequestOptions, onRequestPost } from '../functions/api/ai.js';
 import { onRequestPost as onInvitePost } from '../functions/api/invite.js';
+import { handleZoomRequest } from '../functions/api/zoom.js';
 
 const DEFAULT_WHATSAPP_BOT_URL = 'http://140.245.2.93:3000';
 const DEFAULT_WHATSAPP_WEB_URL = 'http://140.245.2.93:6080';

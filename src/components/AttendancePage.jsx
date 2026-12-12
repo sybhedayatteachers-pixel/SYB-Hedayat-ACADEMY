@@ -82,6 +82,7 @@ const ATTENDANCE_SORTS = {
 export function AttendancePage({
   data,
   initialDate,
+  initialView = '',
   go,
   onMark,
   onToggleReviewed,
@@ -95,7 +96,7 @@ export function AttendancePage({
   const { canEdit } = usePermissions();
   const today = todayISO();
   const [date, setDate] = useState(initialDate || today);
-  const [view, setView] = useState('Day');
+  const [view, setView] = useState(initialView || 'Day');
   const [search, setSearch] = useState('');
   const [teacherFilter, setTeacherFilter] = useState('All');
   const [sortsByView, setSortsByView] = useState({
@@ -118,6 +119,12 @@ export function AttendancePage({
   React.useEffect(() => {
     if (initialDate) setDate(initialDate);
   }, [initialDate]);
+
+  React.useEffect(() => {
+    if (initialView && ['Day', 'Week', 'Overdue', 'Coverups', 'Students', 'Teachers'].includes(initialView)) {
+      setView(initialView);
+    }
+  }, [initialView]);
 
   const teacherOptions = useMemo(() => {
     const set = new Set((data.teachers || []).map((t) => t.name).filter(Boolean));

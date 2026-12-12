@@ -48,9 +48,11 @@ import {
 import {
   addTaskChecklistItem,
   approveReviewSlot,
+  bulkUpdateRecords,
   confirmPaymentAndEnroll,
   convertLeadToDemo,
   createSessionsForDate,
+  deleteCourse,
   deleteRecordSynced,
   enrollStudentFromDemo,
   findStudentFor,
@@ -58,6 +60,7 @@ import {
   getDayActivity,
   getFollowUpPipeline,
   getOverdueSessions,
+  getPagePendingIssues,
   getPendingAttendance,
   getScheduleConflicts,
   hydrateAndRepairData,
@@ -65,14 +68,17 @@ import {
   markFollowUpNotJoining,
   markSessionAttendance,
   moveToFollowUp,
+  restoreDefaultCourses,
   scheduleCoverupClass,
   toggleSessionConducted,
   toggleSessionReviewed,
   toggleTaskChecklistItem,
   toggleTaskStatus,
   updateFollowUpDetails,
+  upsertCourse,
   upsertRecord,
 } from './lib/syncEngine.js';
+import { getMergedCourseCatalog } from './lib/courses.js';
 import {
   executeAiAction,
   extractZoomAccountsFromText,
@@ -89,6 +95,7 @@ import { AttendancePage } from './components/AttendancePage.jsx';
 import { StudentAttendanceModal } from './components/StudentAttendanceModal.jsx';
 import { IssuesPage } from './components/IssuesPage.jsx';
 import { FollowUpsPage } from './components/FollowUpsPage.jsx';
+import { PageIssueBanner } from './components/PageIssueBanner.jsx';
 import { PaymentDetailsPage } from './components/PaymentDetailsPage.jsx';
 import { CoursesPage } from './components/CoursesPage.jsx';
 import { TeacherPayoutsPage } from './components/TeacherPayoutsPage.jsx';
@@ -141,17 +148,38 @@ function App() {
   const [page, setPage] = useState('Dashboard');
   const [scheduleTab, setScheduleTab] = useState('Daily');
   const [attendanceDate, setAttendanceDate] = useState(() => todayISO());
+  const [attendanceView, setAttendanceView] = useState('Day');
   const [selected, setSelected] = useState(null);
   const [query, setQuery] = useState('');
   const [globalQuery, setGlobalQuery] = useState('');
   const [filter, setFilter] = useState('All');
   const [modal, setModal] = useState(null);
   const [calendarModal, setCalendarModal] = useState(null);
-  const [toast, setToast] = useState('');
+  const [selectedCourseSlug, setSelectedCourseSlug] = useState('');
+  const [toastState, setToastState] = useState({ message: '', onUndo: null });
+  const [paletteIndex, setPaletteIndex] = useState(0);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const notifRef = useRef(null);
+
+  const notify = (message, undoSnapshot = null) => {
+    const text = String(message || '');
+    if (!text) {
+      setToastState({ message: '', onUndo: null });
+      return;
+    }
+    setToastState({
+      message: text,
+      onUndo: undoSnapshot
+        ? () => {
+            setData(undoSnapshot);
+            setToastState({ message: 'Undid last change', onUndo: null });
+          }
+        : null,
+    });
+  };
+  const setToast = (message) => notify(message, null);
 
   useBodyScrollLock(searchOpen || mobileMenu);
 
@@ -392,10 +420,11 @@ function App() {
 
   // Toast auto-dismiss
   useEffect(() => {
-    if (!toast) return undefined;
-    const t = setTimeout(() => setToast(''), 3000);
+    if (!toastState.message) return undefined;
+    const ms = toastState.onUndo ? 6000 : 3000;
+    const t = setTimeout(() => setToastState({ message: '', onUndo: null }), ms);
     return () => clearTimeout(t);
-  }, [toast]);
+  }, [toastState.message, toastState.onUndo]);
 
   // Keep the latest chat in a ref so sends never use a stale history.
   useEffect(() => {
@@ -485,7 +514,7 @@ function App() {
     }
   }, [activeChatId, member.id]);
 
-  // Global keyboard shortcuts (Cmd/Ctrl+K search, Cmd/Ctrl+J AI)
+  // Global keyboard shortcuts (Cmd/Ctrl+K command palette, Cmd/Ctrl+J AI, Alt+N Quick Add)
   useEffect(() => {
     const onKey = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -496,10 +525,17 @@ function App() {
         e.preventDefault();
         setChatOpen((x) => !x);
       }
+      if (e.altKey && !e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'n') {
+        const tag = document.activeElement?.tagName;
+        if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) && canEdit) {
+          e.preventDefault();
+          setModal({ type: 'quick-add' });
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [canEdit]);
 
   const activeTable = useMemo(() => {
     if (
@@ -590,6 +626,8 @@ function App() {
   );
   const scheduleConflicts = useMemo(() => getScheduleConflicts(data), [data]);
   const followUpPipeline = useMemo(() => getFollowUpPipeline(data, today), [data, today]);
+  const mergedCourses = useMemo(() => getMergedCourseCatalog(data), [data]);
+  const pageIssues = useMemo(() => getPagePendingIssues(data, page, today), [data, page, today]);
   const notifCount =
     overdueCount +
     unassignedDemosCount +
@@ -612,6 +650,8 @@ function App() {
     setPage(p);
     if (options.scheduleTab) setScheduleTab(options.scheduleTab);
     if (options.date) setAttendanceDate(options.date);
+    if (options.attendanceView) setAttendanceView(options.attendanceView);
+    setSelectedCourseSlug(p === 'Courses' ? options.course || '' : '');
     setSelected(options.selected || null);
     setFilter('All');
     setQuery('');
@@ -672,6 +712,7 @@ function App() {
   // --- Data Handlers ---
   function saveRecord(table, record) {
     if (!guardEdit()) return false;
+    const prevSnapshot = data;
     const res = upsertRecord(data, table, record);
     if (!res.ok) {
       setToast(res.error);
@@ -680,25 +721,92 @@ function App() {
     setData(res.data);
     setModal(null);
     setSelected(res.record);
-    setToast(
+    notify(
       res.movedToFollowUp
         ? 'Saved to Follow-ups (awaiting payment confirmation)'
         : record._existing
           ? 'Changes saved'
-          : `Added ${TABLES[table].singular}`
+          : `Added ${TABLES[table].singular}`,
+      prevSnapshot
     );
     return true;
   }
 
+  function handleQuickSave(table, record) {
+    if (!guardEdit()) return false;
+    const prevSnapshot = data;
+    const res = upsertRecord(data, table, record);
+    if (!res.ok) {
+      setToast(res.error);
+      return false;
+    }
+    setData(res.data);
+    if (selected?.id && res.record?.id === selected.id) setSelected(res.record);
+    notify('Changes saved', prevSnapshot);
+    return true;
+  }
+
+  function handleBulkUpdate(table, ids, patch) {
+    if (!guardEdit()) return;
+    const prevSnapshot = data;
+    const res = bulkUpdateRecords(data, table, ids, patch);
+    if (!res.ok) {
+      setToast(res.summary);
+      return;
+    }
+    setData(res.data);
+    notify(res.summary, prevSnapshot);
+  }
+
+  function handleSaveCourse(courseInput) {
+    if (!guardEdit()) return { ok: false };
+    const prevSnapshot = data;
+    const res = upsertCourse(data, courseInput);
+    if (!res.ok) {
+      setToast(res.error);
+      return res;
+    }
+    setData(res.data);
+    notify(
+      courseInput._existingSlug
+        ? `Updated course "${res.course.title}"`
+        : `Added course "${res.course.title}"`,
+      prevSnapshot
+    );
+    return res;
+  }
+
+  function handleDeleteCourse(slugOrTitle) {
+    if (!guardEdit()) return;
+    const prevSnapshot = data;
+    const res = deleteCourse(data, slugOrTitle);
+    if (!res.ok) {
+      setToast(res.error);
+      return;
+    }
+    setData(res.data);
+    notify(`Removed course "${res.removedTitle}"`, prevSnapshot);
+  }
+
+  function handleRestoreCourses() {
+    if (!guardEdit()) return;
+    const prevSnapshot = data;
+    const res = restoreDefaultCourses(data);
+    setData(res.data);
+    notify('Default academy courses restored', prevSnapshot);
+  }
+
   function handleDeleteRecord(table, row) {
     if (!guardEdit()) return;
+    const prevSnapshot = data;
     setData((prev) => deleteRecordSynced(prev, table, row));
     setSelected(null);
-    setToast('Deleted successfully');
+    notify('Deleted successfully', prevSnapshot);
   }
 
   function handleBulkDelete(table, ids) {
     if (!guardEdit()) return;
+    const prevSnapshot = data;
     let working = data;
     for (const idVal of ids) {
       const row = (working[table] || []).find((r) => r.id === idVal);
@@ -706,7 +814,7 @@ function App() {
     }
     setData(working);
     setSelected(null);
-    setToast(`Deleted ${ids.length} item${ids.length === 1 ? '' : 's'}`);
+    notify(`Deleted ${ids.length} item${ids.length === 1 ? '' : 's'}`, prevSnapshot);
   }
 
   function handleMarkAttendance(row, field, value) {
@@ -764,8 +872,9 @@ function App() {
 
   function handleToggleTaskStatus(taskId, nextStatus) {
     if (!guardEdit()) return;
+    const prevSnapshot = data;
     setData((prev) => toggleTaskStatus(prev, taskId, nextStatus));
-    setToast(nextStatus ? `Task moved to ${nextStatus}` : 'Task status updated');
+    notify(nextStatus ? `Task moved to ${nextStatus}` : 'Task status updated', prevSnapshot);
   }
 
   function handleToggleTaskChecklist(taskId, itemId) {
@@ -780,9 +889,10 @@ function App() {
 
   function handleMarkAllPresent(date, teacherName) {
     if (!guardEdit()) return;
+    const prevSnapshot = data;
     const res = markAllPresentForDate(data, date, teacherName);
     setData(res.data);
-    setToast(`${res.updatedCount} session${res.updatedCount === 1 ? '' : 's'} marked present`);
+    notify(`${res.updatedCount} session${res.updatedCount === 1 ? '' : 's'} marked present`, prevSnapshot);
   }
 
   function handleCreateDaySessions(date) {
@@ -822,6 +932,7 @@ function App() {
 
   function handleMoveToFollowUp(target) {
     if (!guardEdit()) return { ok: false };
+    const prevSnapshot = data;
     const res = moveToFollowUp(data, target);
     if (!res.ok) {
       setToast(res.error);
@@ -829,19 +940,20 @@ function App() {
     }
     setData(res.data);
     setSelected(null);
-    setToast(`${res.student?.name || target.name || 'Student'} moved to Follow-ups`);
+    notify(`${res.student?.name || target.name || 'Student'} moved to Follow-ups`, prevSnapshot);
     return res;
   }
 
   function handleConfirmPaymentAndEnroll(target, paymentData) {
     if (!guardEdit()) return { ok: false };
+    const prevSnapshot = data;
     const res = confirmPaymentAndEnroll(data, target, paymentData);
     if (!res.ok) {
       setToast(res.error);
       return res;
     }
     setData(res.data);
-    setToast(`${res.student?.name || target.name} payment confirmed and enrolled!`);
+    notify(`${res.student?.name || target.name} payment confirmed and enrolled!`, prevSnapshot);
     return res;
   }
 
@@ -859,13 +971,14 @@ function App() {
 
   function handleMarkFollowUpNotJoining(target, reason) {
     if (!guardEdit()) return { ok: false };
+    const prevSnapshot = data;
     const res = markFollowUpNotJoining(data, target, reason);
     if (!res.ok) {
       setToast(res.error);
       return res;
     }
     setData(res.data);
-    setToast(`Marked ${target.name} as Not joining`);
+    notify(`Marked ${target.name} as Not joining`, prevSnapshot);
     return res;
   }
 
@@ -882,6 +995,35 @@ function App() {
     setData(res.data);
     setToast(`Added ${res.student?.name || form.name} to Follow-ups`);
     return res;
+  }
+
+  function handleRunIssueAction(action) {
+    if (!action) return;
+    if (action.type === 'open_calendar') {
+      handleOpenStudentCalendar(action.student, {
+        initialDate: action.initialDate || '',
+        initialCoverupForDate: action.initialCoverupForDate || '',
+      });
+      return;
+    }
+    if (action.type === 'attendance_view') {
+      go('Attendance', {
+        attendanceView: action.view || 'Day',
+        date: action.date || today,
+      });
+      return;
+    }
+    if (action.type === 'edit_record') {
+      if (canEdit && action.table && action.record) {
+        setModal({ type: 'record', table: action.table, record: action.record });
+      } else if (action.table && TABLES[action.table]?.title) {
+        go(TABLES[action.table].title, { selected: action.record || null });
+      }
+      return;
+    }
+    if (action.type === 'go' && action.page) {
+      go(action.page, action.options || {});
+    }
   }
 
   function handleOpenStudentCalendar(studentOrName, opts = {}) {
@@ -1718,20 +1860,129 @@ function App() {
     setToast('Undid last change');
   }
 
-  // --- Global Search ---
-  const searchResults = useMemo(() => {
+  // --- Command Palette & Global Search ---
+  const commandItems = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
-    if (!q) return [];
-    const out = [];
-    for (const t of ['tasks', 'events', 'intake', 'students', 'demos', 'leads', 'teachers', 'slots']) {
-      for (const r of data[t] || []) {
-        if (Object.values(r).some((v) => String(v || '').toLowerCase().includes(q))) {
-          out.push({ table: t, row: r });
-        }
+    const items = [];
+
+    const quickActions = canEdit
+      ? [
+          {
+            id: 'qa-demo',
+            group: 'Quick Action',
+            title: 'Book a new demo class',
+            sub: 'Assign teacher & PKT time',
+            run: () => setModal({ type: 'record', table: 'demos' }),
+          },
+          {
+            id: 'qa-student',
+            group: 'Quick Action',
+            title: 'Enroll a new student',
+            sub: 'Set weekly schedule & fee plan',
+            run: () => setModal({ type: 'record', table: 'students' }),
+          },
+          {
+            id: 'qa-lead',
+            group: 'Quick Action',
+            title: 'Add a new lead',
+            sub: 'Save prospective inquiry',
+            run: () => setModal({ type: 'record', table: 'leads' }),
+          },
+          {
+            id: 'qa-task',
+            group: 'Quick Action',
+            title: 'Add a task',
+            sub: 'Create admin reminder',
+            run: () =>
+              setModal({
+                type: 'record',
+                table: 'tasks',
+                record: { dueDate: today, priority: 'High', status: 'To Do', category: 'Operations', assignee: 'Admin' },
+              }),
+          },
+          {
+            id: 'qa-coverup',
+            group: 'Quick Action',
+            title: 'Schedule a coverup class',
+            sub: 'Makeup class in free 1-hour window',
+            run: () =>
+              setModal({
+                type: 'record',
+                table: 'sessions',
+                record: { date: today, type: 'Coverup', status: 'Pending' },
+              }),
+          },
+        ]
+      : [];
+
+    for (const qa of quickActions) {
+      if (!q || qa.title.toLowerCase().includes(q) || qa.sub.toLowerCase().includes(q)) {
+        items.push(qa);
       }
     }
-    return out.slice(0, 12);
-  }, [globalQuery, data]);
+
+    const allPages = nav.flatMap(([, list]) => list.map(([label]) => label));
+    for (const p of allPages) {
+      if (!q || p.toLowerCase().includes(q)) {
+        items.push({
+          id: `page-${p}`,
+          group: 'Page',
+          title: p,
+          sub: 'Jump to section',
+          run: () => go(p),
+        });
+      }
+    }
+
+    if (q) {
+      for (const c of mergedCourses.courses) {
+        if (
+          c.title.toLowerCase().includes(q) ||
+          (c.tagline || '').toLowerCase().includes(q) ||
+          (c.program || '').toLowerCase().includes(q)
+        ) {
+          items.push({
+            id: `course-${c.slug}`,
+            group: 'Course',
+            title: c.title,
+            sub: `${c.program} · ${c.level || 'All Ages'}`,
+            run: () => go('Courses', { course: c.slug }),
+          });
+        }
+      }
+
+      for (const t of ['tasks', 'events', 'intake', 'students', 'demos', 'leads', 'teachers', 'slots', 'zoom']) {
+        for (const r of data[t] || []) {
+          if (Object.values(r).some((v) => String(v || '').toLowerCase().includes(q))) {
+            items.push({
+              id: `rec-${t}-${r.id}`,
+              group: TABLES[t].title,
+              title: r.name || r.title || r.studentName || r.person || r.id,
+              sub: `${r.id} · ${r.course || r.category || r.weekday || r.status || ''}`,
+              run: () => {
+                if (t === 'slots') go('Schedule', { scheduleTab: 'Slots' });
+                else go(TABLES[t].title, { selected: r });
+              },
+            });
+          }
+        }
+      }
+
+      items.push({
+        id: 'ask-ai-palette',
+        group: 'SYB Agent',
+        title: `Ask SYB Agent: "${globalQuery.trim()}"`,
+        sub: 'Run in AI operations assistant',
+        run: () => askPrompt(globalQuery.trim()),
+      });
+    }
+
+    return items.slice(0, q ? 18 : 12);
+  }, [globalQuery, data, canEdit, today, nav, mergedCourses.courses]);
+
+  useEffect(() => {
+    setPaletteIndex(0);
+  }, [globalQuery, searchOpen]);
 
   // Auth loading / login screens
   if (!authState.ready) {
@@ -1861,6 +2112,11 @@ function App() {
                       {label === 'Follow-ups' && followUpPipeline.counts.total > 0 && (
                         <span className="rounded-full bg-[#f8f1e5] px-2 py-0.5 text-[10px] font-bold text-gold">
                           {followUpPipeline.counts.total}
+                        </span>
+                      )}
+                      {label === 'Courses' && (
+                        <span className="rounded-full bg-pale px-2 py-0.5 text-[10px] font-bold text-muted">
+                          {mergedCourses.totalCount}
                         </span>
                       )}
                     </button>
@@ -2074,14 +2330,14 @@ function App() {
           </div>
         </header>
 
-        {/* Global Search Modal */}
+        {/* Command Palette & Global Search Modal */}
         {searchOpen && (
           <div
             className="fixed inset-0 z-50 flex touch-none items-start justify-center overflow-hidden bg-ink/35 px-3 py-4 backdrop-blur-[2px] sm:px-4 sm:pt-16"
             onMouseDown={() => setSearchOpen(false)}
           >
             <div
-              className="flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-2xl sm:max-h-[min(520px,calc(100dvh-5rem))]"
+              className="flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-2xl sm:max-h-[min(540px,calc(100dvh-5rem))]"
               onMouseDown={(e) => e.stopPropagation()}
             >
               <div className="flex shrink-0 items-center gap-2.5 border-b border-line px-4 py-3">
@@ -2090,8 +2346,25 @@ function App() {
                   autoFocus
                   value={globalQuery}
                   onChange={(e) => setGlobalQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Escape' && setSearchOpen(false)}
-                  placeholder="Search tasks, events, students, demos, leads, teachers…"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setSearchOpen(false);
+                    } else if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setPaletteIndex((i) => (commandItems.length ? (i + 1) % commandItems.length : 0));
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setPaletteIndex((i) =>
+                        commandItems.length ? (i - 1 + commandItems.length) % commandItems.length : 0
+                      );
+                    } else if (e.key === 'Enter' && commandItems[paletteIndex]) {
+                      e.preventDefault();
+                      commandItems[paletteIndex].run();
+                      setGlobalQuery('');
+                      setSearchOpen(false);
+                    }
+                  }}
+                  placeholder="Jump to any page, course, student, teacher, or ask SYB Agent…"
                   className="flex-1 border-0 bg-transparent text-sm text-ink outline-0 placeholder:text-muted"
                 />
                 <button
@@ -2103,35 +2376,39 @@ function App() {
                 </button>
               </div>
               <div className="min-h-0 flex-1 touch-pan-y divide-y divide-line overflow-y-auto overscroll-contain">
-                {globalQuery.trim() && searchResults.length === 0 && (
+                {commandItems.length === 0 ? (
                   <div className="p-6 text-center text-xs text-muted">No matching results found.</div>
+                ) : (
+                  commandItems.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onMouseEnter={() => setPaletteIndex(idx)}
+                      onClick={() => {
+                        item.run();
+                        setGlobalQuery('');
+                        setSearchOpen(false);
+                      }}
+                      className={`flex w-full items-center gap-3 px-4 py-3 text-left transition ${
+                        idx === paletteIndex ? 'bg-mint/50' : 'hover:bg-pale'
+                      }`}
+                    >
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                          item.group === 'SYB Agent'
+                            ? 'bg-brand text-white'
+                            : item.group === 'Quick Action'
+                              ? 'bg-[#f8f1e5] text-gold'
+                              : 'bg-mint text-brand'
+                        }`}
+                      >
+                        {item.group}
+                      </span>
+                      <b className="flex-1 truncate text-xs font-semibold text-ink">{item.title}</b>
+                      <small className="max-w-[170px] truncate text-[11px] text-muted">{item.sub}</small>
+                    </button>
+                  ))
                 )}
-                {searchResults.map(({ table, row }) => (
-                  <button
-                    key={`${table}-${row.id}`}
-                    type="button"
-                    onClick={() => {
-                      if (table === 'slots') {
-                        go('Schedule', { scheduleTab: 'Slots' });
-                      } else {
-                        go(TABLES[table].title, { selected: row });
-                      }
-                      setGlobalQuery('');
-                      setSearchOpen(false);
-                    }}
-                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-pale"
-                  >
-                    <span className="rounded-md bg-mint px-2 py-0.5 text-[10px] font-bold text-brand">
-                      {TABLES[table].title}
-                    </span>
-                    <b className="flex-1 truncate text-xs font-semibold text-ink">
-                      {row.name || row.title || row.studentName || row.person}
-                    </b>
-                    <small className="text-[11px] text-muted">
-                      {row.id} · {row.course || row.category || row.weekday || row.status || ''}
-                    </small>
-                  </button>
-                ))}
               </div>
             </div>
           </div>
@@ -2154,6 +2431,14 @@ function App() {
             </div>
           )}
 
+          <PageIssueBanner
+            page={page}
+            issues={pageIssues}
+            canEdit={canEdit}
+            onRunAction={handleRunIssueAction}
+            askPrompt={askPrompt}
+          />
+
           {page === 'Dashboard' && (
             <OverviewPage
               dateLabel={dateLabel}
@@ -2163,6 +2448,8 @@ function App() {
               setModal={setModal}
               askPrompt={askPrompt}
               onQuickMark={handleMarkAttendance}
+              onMarkAllPresent={handleMarkAllPresent}
+              onOpenStudentCalendar={handleOpenStudentCalendar}
               onToggleTaskStatus={handleToggleTaskStatus}
             />
           )}
@@ -2216,6 +2503,7 @@ function App() {
             <AttendancePage
               data={data}
               initialDate={attendanceDate}
+              initialView={attendanceView}
               go={go}
               onMark={handleMarkAttendance}
               onToggleReviewed={handleToggleReviewed}
@@ -2238,9 +2526,23 @@ function App() {
             />
           )}
 
-          {page === 'Courses' && <CoursesPage onNotify={setToast} />}
+          {page === 'Courses' && (
+            <CoursesPage
+              data={data}
+              go={go}
+              setModal={setModal}
+              askPrompt={askPrompt}
+              onSaveCourse={handleSaveCourse}
+              onDeleteCourse={handleDeleteCourse}
+              onRestoreCourses={handleRestoreCourses}
+              onNotify={setToast}
+              initialCourse={selectedCourseSlug}
+            />
+          )}
 
-          {page === 'Payment Details' && <PaymentDetailsPage data={data} onNotify={setToast} />}
+          {page === 'Payment Details' && (
+            <PaymentDetailsPage data={data} onNotify={setToast} askPrompt={askPrompt} />
+          )}
 
           {page === 'WhatsApp Inbox' && <WhatsAppInboxPage onNotify={setToast} initialTab="inbox" />}
           {page === 'WhatsApp Web' && <WhatsAppInboxPage onNotify={setToast} initialTab="web" />}
@@ -2295,6 +2597,8 @@ function App() {
               onMoveToFollowUp={handleMoveToFollowUp}
               onConfirmPaymentAndEnroll={handleConfirmPaymentAndEnroll}
               onOpenStudentCalendar={handleOpenStudentCalendar}
+              onQuickSave={handleQuickSave}
+              onBulkUpdate={handleBulkUpdate}
               go={go}
               askPrompt={askPrompt}
             />
@@ -2474,7 +2778,11 @@ function App() {
         <InviteModal onInvite={inviteUser} onClose={() => setModal(null)} />
       )}
 
-      <Toast message={toast} />
+      <Toast
+        message={toastState.message}
+        onUndo={toastState.onUndo}
+        onDismiss={() => setToastState({ message: '', onUndo: null })}
+      />
       </div>
     </PermissionsProvider>
   );
