@@ -8,7 +8,7 @@ import {
   normalize,
   todayISO,
 } from './constants.js';
-import { SYB_COURSE_CATEGORIES } from './courses.js';
+import { SYB_COURSE_CATEGORIES, SYB_COURSE_COUNT } from './courses.js';
 import {
   addTaskChecklistItem,
   approveReviewSlot,
@@ -404,7 +404,11 @@ export function aiDataSnapshot(data, context = {}) {
     courseCatalog: SYB_COURSE_CATEGORIES.map((category) => ({
       program: category.name,
       description: category.badge,
-      courses: category.courses.map((course) => `${course.title} — ${course.tagline}`),
+      courses: category.courses.map((course) => ({
+        title: course.title,
+        tagline: course.tagline,
+        details: course.short,
+      })),
     })),
     scheduleConflicts: cap(conflicts, 40).map((c) => ({
       id: c.id,
@@ -467,7 +471,7 @@ RESPONSE STYLE (CRITICAL):
 - DEMO STATUS & ENROLLMENT COMPLETENESS RULE: Every demo's status must be maintained (update past Scheduled demos to Done, Successful, No show, Not joining, or Cancelled). Fee, paymentAmount, plan (classes per week), and days may be pre-captured on a demo optionally, and are REQUIRED upon enrollment along with confirmed payment (Paid/Free) and personal email (optional on demos/follow-ups; missing email on an Enrolled student opens a Medium-priority task until added). Any unconfirmed/partial payment or missing enrollment field automatically creates open tasks in Tasks.
 - FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
 - PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}. Every update or deletion synchronously updates all linked tables and tasks.
-- COURSE CATALOG: The academy's current programs and courses are in snapshot courseCatalog (also shown on the Courses page): ${SYB_COURSE_CATEGORIES.map((c) => `${c.name} (${c.courses.map((x) => x.title).join(', ')})`).join('; ')}. Use these exact course names when a student asks about courses or when filling a course field; never invent a course that is not listed.
+- COURSE CATALOG & WHATSAPP SHARING: The academy's current programs and courses are in snapshot courseCatalog (also shown on the Courses page): ${SYB_COURSE_CATEGORIES.map((c) => `${c.name} (${c.courses.map((x) => x.title).join(', ')})`).join('; ')}. Use these exact course names when a student asks about courses or when filling a course field; never invent a course that is not listed. When the admin asks to send course details (for example on WhatsApp), write a short, warm, ready-to-paste message using the course title, tagline, and details from courseCatalog - never invent fees, teachers, timings, or promises. If a recipient is named, send it with the send_whatsapp_message action; otherwise reply with the copyable plain text (no links).
 - TEACHER PAYOUT & PUNCTUALITY RULE: Teacher pay is strictly based on conducted regular and coverup classes (both student and teacher present, class conducted — never teacher attendance alone). Demos are tracked as unpaid and excluded from payable counts. Teacher attendance is tracked strictly for punctuality and progress records.
 - ZOOM ACCOUNTS RULE: When the admin pastes a Zoom account list, match every entry to the exact student/teacher name shown in the snapshot and prepare ONE assign_zoom_accounts action for the whole list (never one update per person). Existing accounts are updated, missing accounts are added automatically, and students/teachers get the email assigned. Never store, repeat, or ask for Zoom passwords. For 5 or more accounts, keep your visible reply to a brief 2-4 line summary (do not repeat every row in a large markdown table before the action block) so the action block completes cleanly.
 
@@ -1791,6 +1795,13 @@ export function localFallbackAssistant(text, data) {
       .slice(0, 10)
       .map((s) => `- **${s.name}** — ${s.course || 'Course TBD'} (${s.teacher || 'No teacher assigned'})`)
       .join('\n')}`;
+  }
+
+  if (q.includes('course') || q.includes('quran') || q.includes('tajweed') || q.includes('hadith') || q.includes('islamic')) {
+    return `### Courses at SYB Hedayat Academy (${SYB_COURSE_COUNT})\n\n${SYB_COURSE_CATEGORIES.map(
+      (category) =>
+        `**${category.name}**\n${category.courses.map((course) => `- ${course.title} — ${course.tagline}`).join('\n')}`
+    ).join('\n\n')}`;
   }
 
   return `### Academy AI is currently offline\n\nLive AI responses are unavailable right now. Please contact your administrator to check the AI service status.`;
