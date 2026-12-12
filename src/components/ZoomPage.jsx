@@ -5,7 +5,6 @@ import {
   Clock,
   Copy,
   ExternalLink,
-  Link2,
   LoaderCircle,
   MessageCircle,
   PlugZap,
@@ -18,7 +17,6 @@ import {
   Users,
   Video,
   Wifi,
-  WifiOff,
 } from 'lucide-react';
 import {
   fmtTime,
@@ -221,7 +219,14 @@ function ConnectionCard({
                 size="sm"
                 variant="primary"
                 onClick={submit}
-                disabled={busy || !canEdit || !form.accountId || !form.clientId || !form.clientSecret}
+                disabled={
+                  busy ||
+                  !canEdit ||
+                  !isAdmin ||
+                  !form.accountId ||
+                  !form.clientId ||
+                  !form.clientSecret
+                }
               >
                 {busy ? <LoaderCircle size={14} className="animate-spin" /> : <PlugZap size={14} />}
                 Connect Zoom
@@ -235,11 +240,11 @@ function ConnectionCard({
                 Open Zoom Marketplace <ExternalLink size={12} />
               </a>
             </div>
-            {!canEdit && (
+            {!canEdit || !isAdmin ? (
               <p className="mt-2 text-[11px] text-muted">
-                Sign in as an authorized academy user to connect Zoom.
+                Sign in as an active academy Admin to connect or change Zoom.
               </p>
-            )}
+            ) : null}
           </div>
         )}
 
@@ -340,7 +345,10 @@ function CreateMeetingCard({ data, canEdit, onCreateMeeting }) {
       time: target.time || prev.time,
       topic: buildMeetingTopic(kind, target.name),
     }));
-  }, [kind, targetId, data]);
+    // Only re-fill when the selected demo/student or kind changes, so typing in
+    // the form is not overwritten by background data refreshes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind, targetId]);
 
   const target = resolveMeetingTarget(data, {
     kind,
@@ -613,14 +621,16 @@ function MeetingCard({
                 >
                   <Copy size={13} /> Copy
                 </Button>
-                <a
-                  href={whatsappHref(t.number, t.message)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 text-xs font-semibold text-ink transition hover:border-brand/30"
-                >
-                  <MessageCircle size={13} /> WhatsApp
-                </a>
+                {whatsappHref(t.number) && (
+                  <a
+                    href={whatsappHref(t.number, t.message)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 text-xs font-semibold text-ink transition hover:border-brand/30"
+                  >
+                    <MessageCircle size={13} /> WhatsApp
+                  </a>
+                )}
               </div>
             </div>
           ))}

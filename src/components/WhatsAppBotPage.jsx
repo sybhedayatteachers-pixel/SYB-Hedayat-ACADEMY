@@ -219,55 +219,61 @@ export function WhatsAppBotPage({ onNotify }) {
             action={connected ? <Badge status="Connected">Connected</Badge> : <Badge status={data?.status || 'Pending'}>{tone.label}</Badge>}
           />
           <div className="p-4 sm:p-5">
-            <div className="mx-auto flex min-h-[300px] max-w-[320px] items-center justify-center rounded-2xl border border-line bg-pale/50 p-4">
-              {loading && !data ? (
-                <div className="flex flex-col items-center gap-2 text-muted">
-                  <LoaderCircle size={22} className="animate-spin text-brand" />
-                  <span className="text-xs font-medium">Loading WhatsApp status...</span>
+            {connected ? (
+              <div className="flex items-start gap-3 rounded-2xl border border-brand/15 bg-mint/50 p-4">
+                <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-white text-brand">
+                  <CheckCircle2 size={22} />
                 </div>
-              ) : qrDataUrl ? (
-                <img src={qrDataUrl} alt="WhatsApp QR code" className="h-auto w-full max-w-[280px] rounded-xl bg-white p-2" />
-              ) : connected ? (
-                <div className="text-center">
-                  <div className="mx-auto grid size-16 place-items-center rounded-2xl bg-mint text-brand">
-                    <CheckCircle2 size={30} />
-                  </div>
-                  <p className="mt-3 text-sm font-bold text-ink">WhatsApp is connected</p>
-                  <p className="mt-1 text-xs text-muted">
-                    Connected since {fmtTs(data?.connectedAt) || 'just now'}.
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-ink">WhatsApp is connected</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted">
+                    Connected since {fmtTs(data?.connectedAt) || 'just now'}. The bot is running on the Oracle server.
                   </p>
                 </div>
-              ) : data?.status === 'logged_out' ? (
-                <div className="text-center">
-                  <div className="mx-auto grid size-16 place-items-center rounded-2xl bg-danger/10 text-danger">
-                    <WifiOff size={28} />
-                  </div>
-                  <p className="mt-3 text-sm font-bold text-ink">Session logged out</p>
-                  <p className="mt-1 text-xs text-muted">Restart the bot service to generate a new QR code.</p>
-                </div>
-              ) : (
-                <div className="text-center">
-                  <div className="mx-auto grid size-16 place-items-center rounded-2xl bg-pale text-muted">
-                    <QrCode size={28} />
-                  </div>
-                  <p className="mt-3 text-sm font-bold text-ink">Waiting for QR code</p>
-                  <p className="mt-1 text-xs text-muted">
-                    {data?.status === 'connecting' || data?.status === 'starting'
-                      ? 'The bot is starting. The QR code will appear here.'
-                      : 'If the QR does not appear, refresh or check the bot service.'}
-                  </p>
-                </div>
-              )}
-            </div>
-
-            <div className="mt-4 space-y-2 rounded-xl border border-line bg-white p-3">
-              <p className="text-[11px] font-bold uppercase tracking-widest text-muted">How to connect</p>
-              <div className="space-y-2 text-xs text-ink">
-                <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">1</span><span>Open WhatsApp Business on the phone.</span></div>
-                <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">2</span><span>Go to <b>Linked Devices</b> and tap <b>Link a Device</b>.</span></div>
-                <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">3</span><span>Scan this QR code. The bot will stay connected on the Oracle server.</span></div>
               </div>
-            </div>
+            ) : (
+              <>
+                <div className="mx-auto flex min-h-[300px] max-w-[320px] items-center justify-center rounded-2xl border border-line bg-pale/50 p-4">
+                  {loading && !data ? (
+                    <div className="flex flex-col items-center gap-2 text-muted">
+                      <LoaderCircle size={22} className="animate-spin text-brand" />
+                      <span className="text-xs font-medium">Loading WhatsApp status...</span>
+                    </div>
+                  ) : qrDataUrl ? (
+                    <img src={qrDataUrl} alt="WhatsApp QR code" className="h-auto w-full max-w-[280px] rounded-xl bg-white p-2" />
+                  ) : data?.status === 'logged_out' ? (
+                    <div className="text-center">
+                      <div className="mx-auto grid size-16 place-items-center rounded-2xl bg-danger/10 text-danger">
+                        <WifiOff size={28} />
+                      </div>
+                      <p className="mt-3 text-sm font-bold text-ink">Session logged out</p>
+                      <p className="mt-1 text-xs text-muted">Restart the bot service to generate a new QR code.</p>
+                    </div>
+                  ) : (
+                    <div className="text-center">
+                      <div className="mx-auto grid size-16 place-items-center rounded-2xl bg-pale text-muted">
+                        <QrCode size={28} />
+                      </div>
+                      <p className="mt-3 text-sm font-bold text-ink">Waiting for QR code</p>
+                      <p className="mt-1 text-xs text-muted">
+                        {data?.status === 'connecting' || data?.status === 'starting'
+                          ? 'The bot is starting. The QR code will appear here.'
+                          : 'If the QR does not appear, refresh or check the bot service.'}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-4 space-y-2 rounded-xl border border-line bg-white p-3">
+                  <p className="text-[11px] font-bold uppercase tracking-widest text-muted">How to connect</p>
+                  <div className="space-y-2 text-xs text-ink">
+                    <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">1</span><span>Open WhatsApp Business on the phone.</span></div>
+                    <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">2</span><span>Go to <b>Linked Devices</b> and tap <b>Link a Device</b>.</span></div>
+                    <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">3</span><span>Scan this QR code. The bot will stay connected on the Oracle server.</span></div>
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="mt-4 flex flex-wrap gap-2">
               <Button variant="secondary" size="sm" onClick={() => load()} disabled={!!busy}>

@@ -2072,7 +2072,7 @@ function App() {
       return;
     }
     setData(result.data);
-    setLastAppliedUndo(snapshotBefore);
+    if (result.data !== data) setLastAppliedUndo(snapshotBefore);
     setPendingAction(null);
 
     let summary = result.summary;
