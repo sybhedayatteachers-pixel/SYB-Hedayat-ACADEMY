@@ -21,6 +21,7 @@ create table if not exists public.academy_members (
   name text not null,
   role text not null check (role in ('Admin','Manager','Attendance','Viewer')),
   status text not null default 'Active' check (status in ('Active','Disabled','Invited')),
+  permissions jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
 alter table public.academy_members enable row level security;

@@ -357,11 +357,19 @@ function App() {
         return;
       }
       try {
-        const { data: memberRow } = await client
+        let { data: memberRow, error: memberErr } = await client
           .from('academy_members')
-          .select('role,status,name,email')
+          .select('role,status,name,email,permissions')
           .eq('user_id', user.id)
           .maybeSingle();
+        if (memberErr) {
+          const fb = await client
+            .from('academy_members')
+            .select('role,status,name,email')
+            .eq('user_id', user.id)
+            .maybeSingle();
+          memberRow = fb.data || null;
+        }
         setAuthState((s) => (s.user?.id === user.id ? { ...s, member: memberRow || null } : s));
       } catch {
         setAuthState((s) => (s.user?.id === user.id ? { ...s, member: null } : s));
@@ -1546,6 +1554,52 @@ function App() {
     return merged;
   }
 
+  async function staffApiRequest(method, body, token) {
+    const reqInit = {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    };
+    const parseResp = async (res) => {
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) return { isJson: false, data: null };
+      const json = await res.json().catch(() => ({}));
+      return { isJson: true, data: json };
+    };
+
+    try {
+      const res = await fetch('/api/members', reqInit);
+      const parsed = await parseResp(res);
+      if (parsed.isJson && res.status !== 503 && res.status !== 404) {
+        return { ok: res.ok, status: res.status, data: parsed.data };
+      }
+    } catch {
+      // Fall back directly to the Supabase Edge Function
+    }
+
+    if (CONFIG.supabaseUrl && CONFIG.supabaseAnonKey) {
+      const edgeUrl = `${CONFIG.supabaseUrl.replace(/\/+$/, '')}/functions/v1/staff-members`;
+      const edgeRes = await fetch(edgeUrl, {
+        ...reqInit,
+        headers: {
+          ...reqInit.headers,
+          apikey: CONFIG.supabaseAnonKey,
+        },
+      });
+      const parsed = await parseResp(edgeRes);
+      return {
+        ok: edgeRes.ok && parsed.isJson,
+        status: edgeRes.status,
+        data: parsed.data || {},
+      };
+    }
+
+    return { ok: false, status: 503, data: { error: 'Staff access service is not configured.' } };
+  }
+
   async function refreshStaffDirectory({ silent = false } = {}) {
     if (!backend || !authState.user) return { ok: false };
     setStaffDirectoryState({ loading: true, error: '' });
@@ -1556,18 +1610,11 @@ function App() {
         setStaffDirectoryState({ loading: false, error: '' });
         return { ok: false };
       }
-      const response = await fetch('/api/members', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error('Staff directory service is currently unavailable.');
+      const res = await staffApiRequest('GET', undefined, token);
+      if (!res.ok) {
+        throw new Error(res.data?.error || 'Could not load staff directory.');
       }
-      const result = await response.json();
-      if (!response.ok) {
-        throw new Error(result.error || 'Could not load staff directory.');
-      }
-      const membersList = Array.isArray(result.members) ? result.members : [];
+      const membersList = Array.isArray(res.data?.members) ? res.data.members : [];
       setData((prev) => ({
         ...prev,
         users: mergeStaffUsers(prev.users, membersList),
@@ -1595,25 +1642,11 @@ function App() {
       return { ok: false, error: 'Sign in again to create staff accounts.' };
     }
     try {
-      const response = await fetch('/api/members', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(person),
-      });
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        return {
-          ok: false,
-          error: 'Staff access API is not active on this server. Restart the dev server or use the live deployed site.',
-        };
+      const res = await staffApiRequest('POST', person, token);
+      if (!res.ok) {
+        return { ok: false, error: res.data?.error || 'Could not create staff account.' };
       }
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        return { ok: false, error: result.error || 'Could not create staff account.' };
-      }
+      const result = res.data;
       setData((prev) => ({
         ...prev,
         users: mergeStaffUsers(prev.users, [{ ...result, id: result.id || result.user_id }]),
@@ -1627,7 +1660,7 @@ function App() {
     } catch {
       return {
         ok: false,
-        error: 'Unable to reach the staff access server right now. Check that the app server is running and try again.',
+        error: 'Unable to reach the staff access server right now. Check your connection and try again.',
       };
     }
   }
@@ -1645,25 +1678,11 @@ function App() {
       return { ok: false, error: 'Sign in again to manage staff access.' };
     }
     try {
-      const response = await fetch('/api/members', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(patch),
-      });
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        return {
-          ok: false,
-          error: 'Staff access API is not active on this server. Restart the dev server or use the live deployed site.',
-        };
+      const res = await staffApiRequest('PATCH', patch, token);
+      if (!res.ok) {
+        return { ok: false, error: res.data?.error || 'Could not update staff role.' };
       }
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        return { ok: false, error: result.error || 'Could not update staff role.' };
-      }
+      const result = res.data;
       setData((prev) => ({
         ...prev,
         users: (prev.users || []).map((u) => {
@@ -1680,7 +1699,7 @@ function App() {
     } catch {
       return {
         ok: false,
-        error: 'Unable to reach the staff access server right now. Check that the app server is running and try again.',
+        error: 'Unable to reach the staff access server right now. Check your connection and try again.',
       };
     }
   }
@@ -1701,14 +1720,9 @@ function App() {
       return;
     }
     try {
-      const response = await fetch('/api/members', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ userId: target.user_id || target.id }),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        setToast(result.error || 'Could not remove this team member.');
+      const res = await staffApiRequest('DELETE', { userId: target.user_id || target.id }, token);
+      if (!res.ok) {
+        setToast(res.data?.error || 'Could not remove this team member.');
         return;
       }
       setData((prev) => ({

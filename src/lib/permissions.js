@@ -162,7 +162,7 @@ export function resolveMember({ user, memberRow, users } = {}) {
 
   // If DB constraint only stored 'Attendance' while metadata/local explicitly marks 'Viewer', honor 'Viewer'.
   const dbRole = memberRow?.role ? String(memberRow.role) : '';
-  const metaRole = metadata.role || appMeta.role || '';
+  const metaRole = appMeta.role || metadata.role || '';
   const rawRole =
     (dbRole === 'Attendance' && (metaRole === 'Viewer' || local?.role === 'Viewer')
       ? 'Viewer'
@@ -172,8 +172,12 @@ export function resolveMember({ user, memberRow, users } = {}) {
     'Viewer';
   const role = normalizeRole(rawRole);
   const status = String(memberRow?.status || local?.status || 'Active');
+  const memberPerms =
+    memberRow?.permissions && typeof memberRow.permissions === 'object' && Object.keys(memberRow.permissions).length
+      ? memberRow.permissions
+      : null;
   const rawPermissions =
-    memberRow?.permissions || local?.permissions || metadata.permissions || appMeta.permissions || null;
+    memberPerms || appMeta.permissions || local?.permissions || metadata.permissions || null;
 
   return {
     id: user.id,

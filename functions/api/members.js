@@ -149,7 +149,41 @@ async function upsertMemberRow(supabaseUrl, adminHeaders, row) {
   return res;
 }
 
+async function forwardToEdgeFunction(request, env) {
+  const { supabaseUrl, supabaseAnonKey } = resolveSupabaseEnv(env);
+  if (!supabaseUrl || !supabaseAnonKey) {
+    return json({ error: 'Member service is not configured.' }, 503);
+  }
+  const reqUrl = new URL(request.url);
+  const targetUrl = `${supabaseUrl}/functions/v1/staff-members${reqUrl.search || ''}`;
+  const method = (request.method || 'GET').toUpperCase();
+  const body = ['GET', 'HEAD'].includes(method) ? undefined : await request.text();
+  const upstream = await fetch(targetUrl, {
+    method,
+    headers: {
+      'Content-Type': request.headers.get('Content-Type') || 'application/json',
+      apikey: supabaseAnonKey,
+      ...(request.headers.get('Authorization')
+        ? { Authorization: request.headers.get('Authorization') }
+        : {}),
+    },
+    body,
+  });
+  const text = await upstream.text();
+  return new Response(text, {
+    status: upstream.status,
+    headers: {
+      'content-type': upstream.headers.get('content-type') || 'application/json',
+      'cache-control': 'no-store',
+    },
+  });
+}
+
 export async function handleMembersRequest({ request, env }) {
+  const { serviceRoleKey } = resolveSupabaseEnv(env);
+  if (!serviceRoleKey) {
+    return forwardToEdgeFunction(request, env);
+  }
   const method = (request.method || 'GET').toUpperCase();
   if (method === 'GET') return onRequestGet({ request, env });
   if (method === 'POST') return onRequestPost({ request, env });

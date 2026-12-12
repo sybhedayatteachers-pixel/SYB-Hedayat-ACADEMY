@@ -1,4 +1,4 @@
-import { onRequestPost as createMember } from './members.js';
+import { handleMembersRequest } from './members.js';
 
 export async function onRequestPost({ request, env }) {
   const clone = request.clone();
@@ -13,5 +13,5 @@ export async function onRequestPost({ request, env }) {
     headers: request.headers,
     body: JSON.stringify({ ...body, mode: body?.mode || 'invite' }),
   });
-  return createMember({ request: forwarded, env });
+  return handleMembersRequest({ request: forwarded, env });
 }
