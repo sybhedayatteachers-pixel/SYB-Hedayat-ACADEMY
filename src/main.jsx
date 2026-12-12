@@ -74,6 +74,7 @@ import {
 } from './lib/syncEngine.js';
 import {
   executeAiAction,
+  extractZoomAccountsFromText,
   localFallbackAssistant,
   streamAiResponse,
   stripStreamingActionBlock,
@@ -126,9 +127,11 @@ function readStore() {
 // A change request (update/edit/delete/...) plus a "done" claim in the reply
 // means the assistant may be pretending a write happened. Guard against that.
 const CHANGE_REQUEST_RE =
-  /\b(update|change|edit|set|correct|fix|add|remove|delete|mark|enroll|rename|replace|badal|badlo|tabdeel)\b/i;
+  /\b(update|change|edit|set|correct|fix|add|remove|delete|mark|enroll|rename|replace|save|book|schedule|assign|confirm|send|attendance|zoom|present|absent|excused|coverup|followup|follow-up|lga|laga|lagao|kr|kar|karo|bna|bana|dalo|daal|bhej|badal|badlo|tabdeel)\b/i;
 const CHANGE_CLAIM_RE =
   /\b(i(?:'ve| have)? (?:updated|changed|saved|fixed|set|added|removed|deleted|marked|enrolled|renamed|corrected)|(?:has|have) been (?:updated|changed|saved|fixed|added|removed|deleted|marked|enrolled|renamed)|successfully (?:updated|changed|saved|fixed|added|removed|deleted|marked|enrolled|renamed)|(?:update|change|save|fix|add|remove|delete|mark|enroll|rename)\s*(?:kar|kr)\s*diy[ae]|(?:kar|kr)\s+diy[ae]|(?:ho|kar|kr)\s+(?:gay[ae]|gi?ya))\b/i;
+const CONFIRM_PROMPT_RE =
+  /(?:click|press|tap|use)\s+\*{0,2}confirm\s*(?:&|and)\s*apply\*{0,2}|\bconfirm\s*(?:&|and)\s*apply\b|prepared\s+(?:the\s+|today'?s\s+)?(?:attendance|update|changes?|records?|zoom|demo|enrollment|task|event|coverup)|below\s+to\s+(?:save|apply|confirm)/i;
 
 function App() {
   const [store, setStore] = useState(readStore);
@@ -1164,7 +1167,7 @@ function App() {
       steps.map((s) => ({
         ...s,
         status: 'done',
-        label: s.label.replace(/â€¦$/, ''),
+        label: s.label.replace(/[…]+$|â€¦$/, ''),
       }));
 
     const assistantStub = {
@@ -1218,22 +1221,28 @@ function App() {
         },
         mode: aiMode,
         signal: ctl.signal,
-        onStatus: ({ phase: streamPhase, attempt }) => {
+        onStatus: ({ phase: streamPhase, attempt, clientRetry, totalAttempts }) => {
           if (streamPhase === 'retrying') {
+            firstTokenAt = null;
             updateLastAssistant((cur) => {
               const prevSteps = (cur.thinkingSteps || []).map((s) => ({
                 ...s,
                 status: 'done',
-                label: s.label.replace(/â€¦$/, ''),
+                label: s.label.replace(/[…]+$|â€¦$/, ''),
               }));
+              const stepLabel = clientRetry
+                ? `Connection busy — retrying automatically (attempt ${attempt} of ${totalAttempts || 3})…`
+                : 'Primary line busy — switched automatically…';
               return {
+                content: '',
                 reasoning: '',
+                firstTokenAt: null,
                 phase: 'thinking',
                 thinkingSteps: [
                   ...prevSteps,
                   {
-                    id: `retry-${attempt}`,
-                    label: 'Primary line busy â€” switched automatically',
+                    id: `retry-${clientRetry ? 'c' : 's'}-${attempt}-${prevSteps.length}`,
+                    label: stepLabel,
                     status: 'active',
                   },
                 ],
@@ -1246,7 +1255,7 @@ function App() {
             reasoning: reasoningText,
             thinkingSteps: (cur.thinkingSteps || []).map((s) =>
               s.status === 'active'
-                ? { ...s, status: 'done', label: s.label.replace(/â€¦$/, '') }
+                ? { ...s, status: 'done', label: s.label.replace(/[…]+$|â€¦$/, '') }
                 : s
             ),
           }));
@@ -1260,13 +1269,13 @@ function App() {
           updateLastAssistant((cur) => {
             let steps = (cur.thinkingSteps || []).map((s) =>
               s.status === 'active'
-                ? { ...s, status: 'done', label: s.label.replace(/â€¦$/, '') }
+                ? { ...s, status: 'done', label: s.label.replace(/[…]+$|â€¦$/, '') }
                 : s
             );
             if (parsed.hasPendingBlock) {
               steps = steps.map((s) =>
                 s.id === 'write'
-                  ? { ...s, status: 'done', label: s.label.replace(/â€¦$/, '') }
+                  ? { ...s, status: 'done', label: s.label.replace(/[…]+$|â€¦$/, '') }
                   : s
               );
               if (!steps.some((s) => s.id === 'action')) {
@@ -1274,7 +1283,7 @@ function App() {
                   ...steps,
                   {
                     id: 'action',
-                    label: 'Preparing academy update for confirmationâ€¦',
+                    label: 'Preparing academy update for confirmation…',
                     status: 'active',
                   },
                 ];
@@ -1283,7 +1292,7 @@ function App() {
               if (!steps.some((s) => s.id === 'write')) {
                 steps = [
                   ...steps,
-                  { id: 'write', label: 'Writing responseâ€¦', status: 'active' },
+                  { id: 'write', label: 'Writing response…', status: 'active' },
                 ];
               }
             }
@@ -1298,9 +1307,103 @@ function App() {
         },
       });
 
+      const lastUserText = lastUser?.content || '';
+      const parsed = stripStreamingActionBlock(res.content, { isFinal: true });
+      let visibleText = parsed.visibleText;
+      let rawAction = parsed.action;
+      let blockError = parsed.blockError;
+
+      const pastedZoom = extractZoomAccountsFromText(lastUserText);
+      const isZoomPaste =
+        pastedZoom.length >= 2 &&
+        /zoom|account|email|tutor|student|add|assign|update|list/i.test(lastUserText);
+
+      // Keep bulk Zoom pastes complete even if the model dropped rows or missed the block
+      if (canEdit && isZoomPaste) {
+        if (!rawAction) {
+          rawAction = { action: 'assign_zoom_accounts', accounts: pastedZoom };
+          blockError = null;
+        } else if (rawAction.action === 'assign_zoom_accounts') {
+          const existingList =
+            rawAction.accounts || rawAction.items || rawAction.records || rawAction.zoomAccounts || [];
+          const existingEmails = new Set(
+            existingList
+              .map((a) => normalize(a?.email || a?.id || a?.zoom || ''))
+              .filter(Boolean)
+          );
+          const missing = pastedZoom.filter((p) => !existingEmails.has(normalize(p.email)));
+          if (missing.length) {
+            rawAction = {
+              action: 'assign_zoom_accounts',
+              accounts: [...existingList, ...missing],
+            };
+          }
+        }
+      }
+
+      // If the model promised "Confirm & Apply" or truncated its action block,
+      // automatically run one focused repair pass so the confirmation button appears.
+      const needsActionRepair =
+        canEdit &&
+        !rawAction &&
+        (Boolean(blockError) ||
+          Boolean(parsed.hasPendingBlock) ||
+          CONFIRM_PROMPT_RE.test(visibleText || '') ||
+          (CHANGE_REQUEST_RE.test(lastUserText) && CHANGE_CLAIM_RE.test(visibleText || '')));
+
+      if (needsActionRepair) {
+        updateLastAssistant((cur) => ({
+          phase: 'thinking',
+          thinkingSteps: [
+            ...(cur.thinkingSteps || []).map((s) => ({
+              ...s,
+              status: 'done',
+              label: s.label.replace(/[…]+$|â€¦$/, ''),
+            })),
+            {
+              id: 'repair-action',
+              label: 'Preparing confirmation action…',
+              status: 'active',
+            },
+          ],
+        }));
+
+        try {
+          const repairRes = await streamAiResponse({
+            messages: [
+              ...historyMessages,
+              { role: 'assistant', content: visibleText || res.content },
+              {
+                role: 'user',
+                content:
+                  'Emit ONLY the exact valid closed ```academy-action``` JSON block for the change you just prepared. Do not repeat prose.',
+              },
+            ],
+            data,
+            context: {
+              page,
+              selected,
+              selectedTable: activeTable,
+              mode: aiMode,
+              replyStyle,
+              canEdit,
+            },
+            mode: aiMode,
+            skipModels: res.model ? [res.model] : [],
+            signal: ctl.signal,
+          });
+          const repaired = stripStreamingActionBlock(repairRes.content, { isFinal: true });
+          if (repaired.action) {
+            rawAction = repaired.action;
+            blockError = null;
+          }
+        } catch (repairErr) {
+          if (repairErr?.name === 'AbortError') throw repairErr;
+        }
+      }
+
       const finishedAt = Date.now();
-      const { visibleText, action, blockError } = stripStreamingActionBlock(res.content);
-      const acceptedAction = canEdit ? action : null;
+      const acceptedAction = canEdit ? rawAction : null;
 
       if (acceptedAction) {
         setPendingAction(acceptedAction);
@@ -1322,24 +1425,27 @@ function App() {
 
       // When a signed-out or view-only user asks for a change, always explain
       // the access limitation instead of silently dropping the prepared update.
-      if (!canEdit && (action || CHANGE_REQUEST_RE.test(lastUser?.content || ''))) {
+      if (!canEdit && (rawAction || CHANGE_REQUEST_RE.test(lastUserText))) {
         contentText = contentText.includes(accessNote)
           ? contentText
           : `${contentText}\n\n${accessNote}`;
       }
 
-      // Never let a change request end with a "done" claim when nothing was
-      // actually prepared. A change only exists once the admin confirms it.
+      // Never let a change request end with a "Confirm & Apply" prompt or a
+      // "done" claim when no valid confirmation action is available.
       if (canEdit && !acceptedAction) {
-        const lastUserText = lastUser?.content || '';
         const unreadable = Boolean(blockError);
+        const falseConfirmPrompt = CONFIRM_PROMPT_RE.test(visibleText || '');
         const falseClaim =
           CHANGE_REQUEST_RE.test(lastUserText) && CHANGE_CLAIM_RE.test(visibleText || '');
-        if (unreadable || falseClaim) {
-          const note = unreadable
-            ? blockError
-            : 'No change has been saved yet - nothing was applied to the academy records. Please tell me the exact record and the new value, and I will prepare it for your confirmation.';
-          contentText = `${visibleText ? `${visibleText}\n\n` : ''}${note}`;
+        if (unreadable || falseConfirmPrompt || falseClaim) {
+          const cleanedVisible = (visibleText || '')
+            .replace(/^.*(?:click|press|tap|use)\s+\*{0,2}confirm\s*(?:&|and)\s*apply\*{0,2}.*$/gim, '')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+          const note =
+            'I could not prepare the confirmation button for this change automatically, so nothing was saved yet. Click Retry below or share the exact details and I will prepare it again.';
+          contentText = `${cleanedVisible ? `${cleanedVisible}\n\n` : ''}${note}`;
         }
       }
 
@@ -1383,10 +1489,18 @@ function App() {
           createdAt: new Date().toISOString(),
         });
       } else {
-        const msg = String(err?.message || '');
-        if (/not configured|ZENMUX_API_KEY/i.test(msg)) {
-          const fallbackPatch = {
-            content: localFallbackAssistant(lastUser?.content || '', data),
+        const lastUserText = lastUser?.content || '';
+        const pastedZoom = canEdit ? extractZoomAccountsFromText(lastUserText) : [];
+        const isZoomPaste =
+          canEdit &&
+          pastedZoom.length >= 2 &&
+          /zoom|account|email|tutor|student|add|assign|update|list/i.test(lastUserText);
+
+        if (isZoomPaste) {
+          const recoveredAction = { action: 'assign_zoom_accounts', accounts: pastedZoom };
+          setPendingAction(recoveredAction);
+          const recoveredPatch = {
+            content: `Prepared **${pastedZoom.length} Zoom accounts** below (passwords were ignored and will not be stored). Review the matched students/teachers and click **Confirm & Apply** below to save them.`,
             reasoning: '',
             phase: 'done',
             pending: false,
@@ -1394,34 +1508,56 @@ function App() {
             elapsedMs: Date.now() - startedAt,
           };
           updateLastAssistant((cur) => ({
-            ...fallbackPatch,
+            ...recoveredPatch,
             thinkingSteps: finalizeSteps(cur.thinkingSteps),
           }));
           mergeAssistantIntoConversation(conversationId, {
             id: assistantStub.id,
             role: 'assistant',
-            ...fallbackPatch,
+            ...recoveredPatch,
             createdAt: new Date().toISOString(),
           });
         } else {
-          const errorPatch = {
-            content: msg || 'Could not reach SYB Agent. Please try again.',
-            reasoning: '',
-            phase: 'done',
-            pending: false,
-            error: true,
-            elapsedMs: Date.now() - startedAt,
-          };
-          updateLastAssistant((cur) => ({
-            ...errorPatch,
-            thinkingSteps: finalizeSteps(cur.thinkingSteps),
-          }));
-          mergeAssistantIntoConversation(conversationId, {
-            id: assistantStub.id,
-            role: 'assistant',
-            ...errorPatch,
-            createdAt: new Date().toISOString(),
-          });
+          const msg = String(err?.message || '');
+          if (/not configured|ZENMUX_API_KEY/i.test(msg)) {
+            const fallbackPatch = {
+              content: localFallbackAssistant(lastUserText, data),
+              reasoning: '',
+              phase: 'done',
+              pending: false,
+              error: false,
+              elapsedMs: Date.now() - startedAt,
+            };
+            updateLastAssistant((cur) => ({
+              ...fallbackPatch,
+              thinkingSteps: finalizeSteps(cur.thinkingSteps),
+            }));
+            mergeAssistantIntoConversation(conversationId, {
+              id: assistantStub.id,
+              role: 'assistant',
+              ...fallbackPatch,
+              createdAt: new Date().toISOString(),
+            });
+          } else {
+            const errorPatch = {
+              content: msg || 'Could not reach SYB Agent. Please try again.',
+              reasoning: '',
+              phase: 'done',
+              pending: false,
+              error: true,
+              elapsedMs: Date.now() - startedAt,
+            };
+            updateLastAssistant((cur) => ({
+              ...errorPatch,
+              thinkingSteps: finalizeSteps(cur.thinkingSteps),
+            }));
+            mergeAssistantIntoConversation(conversationId, {
+              id: assistantStub.id,
+              role: 'assistant',
+              ...errorPatch,
+              createdAt: new Date().toISOString(),
+            });
+          }
         }
       }
     } finally {
@@ -2099,7 +2235,8 @@ function App() {
 
           {page === 'Payment Details' && <PaymentDetailsPage data={data} onNotify={setToast} />}
 
-          {page === 'WhatsApp Inbox' && <WhatsAppInboxPage onNotify={setToast} />}
+          {page === 'WhatsApp Inbox' && <WhatsAppInboxPage onNotify={setToast} initialTab="inbox" />}
+          {page === 'WhatsApp Web' && <WhatsAppInboxPage onNotify={setToast} initialTab="web" />}
           {page === 'WhatsApp Bot' && <WhatsAppBotPage onNotify={setToast} />}
 
           {page === 'Issues' && (

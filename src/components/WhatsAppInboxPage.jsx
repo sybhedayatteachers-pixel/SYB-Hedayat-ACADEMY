@@ -5,7 +5,7 @@ import {
   Check,
   ChevronDown,
   ExternalLink,
-  Image,
+  Globe,
   LoaderCircle,
   LogOut,
   MessageCircle,
@@ -61,10 +61,11 @@ function Avatar({ jid, size = 'md', group = false }) {
   );
 }
 
-export function WhatsAppInboxPage({ onNotify }) {
+export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
   const { canEdit, canManageStaff } = usePermissions();
   const canControl = canEdit || canManageStaff;
 
+  const [tab, setTab] = useState(initialTab === 'web' ? 'web' : 'inbox');
   const [status, setStatus] = useState(null);
   const [chats, setChats] = useState([]);
   const [activeJid, setActiveJid] = useState('');
@@ -77,6 +78,7 @@ export function WhatsAppInboxPage({ onNotify }) {
   const [error, setError] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [webKey, setWebKey] = useState(0);
   const bottomRef = useRef(null);
 
   const connected = status?.status === 'connected';
@@ -202,14 +204,60 @@ export function WhatsAppInboxPage({ onNotify }) {
         }
       />
 
-      {error && (
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-white p-1.5">
+        <button
+          type="button"
+          onClick={() => setTab('web')}
+          className={`inline-flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-bold transition ${tab === 'web' ? 'bg-brand text-white shadow-xs' : 'text-muted hover:bg-pale hover:text-ink'}`}
+        >
+          <Globe size={15} /> WhatsApp Web (with calls)
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('inbox')}
+          className={`inline-flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-bold transition ${tab === 'inbox' ? 'bg-brand text-white shadow-xs' : 'text-muted hover:bg-pale hover:text-ink'}`}
+        >
+          <MessageCircle size={15} /> Messages Inbox
+        </button>
+        <span className="ml-auto hidden pr-2 text-[11px] text-muted sm:block">
+          {tab === 'web' ? 'Real WhatsApp Web running on the Oracle server · calls supported' : 'Same WhatsApp session as the bot'}
+        </span>
+      </div>
+
+      {tab === 'web' && (
+        <div className="overflow-hidden rounded-2xl border border-line bg-white shadow-[0_2px_16px_rgba(23,77,63,0.06)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-[#f0f2f5] px-4 py-2.5">
+            <div className="flex items-center gap-2 text-xs text-ink">
+              <Globe size={15} className="text-brand" />
+              <b className="font-semibold">WhatsApp Web</b>
+              <span className="text-muted">· voice &amp; video calls work here</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" size="sm" onClick={openOfficialWeb}><ExternalLink size={14} /> Open in new tab</Button>
+              <Button variant="secondary" size="sm" onClick={() => setWebKey((k) => k + 1)}><RefreshCw size={14} /> Reconnect</Button>
+            </div>
+          </div>
+          <iframe
+            key={webKey}
+            title="WhatsApp Web"
+            src="/api/wa-web/vnc.html?autoconnect=true&resize=scale&reconnect=true&show_dot=true"
+            className="block h-[70vh] min-h-[520px] w-full border-0 bg-[#1b1b1b]"
+            allow="clipboard-write; clipboard-read; fullscreen"
+          />
+          <div className="border-t border-line bg-pale/50 px-4 py-2.5 text-[11px] leading-relaxed text-muted">
+            Scan the QR <b>inside this panel</b> once — it is a separate linked device from the bot, so this browser needs its own scan. After that it stays logged in 24/7 on the Oracle server. Use your phone/mic for calls.
+          </div>
+        </div>
+      )}
+
+      {tab === 'web' ? null : error && (
         <div className="flex items-start gap-3 rounded-xl border border-danger/20 bg-danger/5 px-4 py-3 text-xs text-danger">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
           <div><b className="block font-semibold">Could not reach WhatsApp service</b><p className="mt-0.5 text-danger/80">{error}</p></div>
         </div>
       )}
 
-      {!connected && (
+      {tab === 'inbox' && !connected && (
         <Card>
           <CardHeader
             title="Connect WhatsApp"
@@ -235,6 +283,7 @@ export function WhatsAppInboxPage({ onNotify }) {
         </Card>
       )}
 
+      {tab === 'inbox' && (
       <div className="grid min-h-[560px] gap-0 overflow-hidden rounded-2xl border border-line bg-white shadow-[0_2px_16px_rgba(23,77,63,0.06)] lg:h-[calc(100vh-15rem)] lg:grid-cols-[360px_minmax(0,1fr)]">
         {/* Chat list */}
         <div className="flex min-h-0 flex-col border-b border-line lg:border-b-0 lg:border-r">
@@ -377,6 +426,7 @@ export function WhatsAppInboxPage({ onNotify }) {
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

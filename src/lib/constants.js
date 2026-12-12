@@ -20,13 +20,24 @@ const envList = (value) =>
 
 const env = import.meta.env || {};
 
+const DEFAULT_ZENMUX_MODELS = [
+  'meta/muse-ember-1.1',
+  'inclusionai/lingsante-3.1-air-vl',
+  'sapiens-ai/agnes-2.5-flash',
+  'dots-studio/dots3-note-prev',
+  'z-ai/glm-4.7-flash-free',
+  'z-ai/glm-4.6v-flash-free',
+];
+
+const configuredModels = envList(env.VITE_ZENMUX_MODELS || env.VITE_ZENMUX_MODEL);
+
 export const CONFIG = {
   supabaseUrl: env.VITE_SUPABASE_URL || '',
   supabaseAnonKey: env.VITE_SUPABASE_ANON_KEY || '',
   zenmuxKey: env.VITE_ZENMUX_API_KEY || '',
   zenmuxBase: env.VITE_ZENMUX_BASE_URL || 'https://zenmux.ai/api/v1',
   zenmuxModels: [
-    ...new Set(envList(env.VITE_ZENMUX_MODELS || env.VITE_ZENMUX_MODEL)),
+    ...new Set(configuredModels.length ? configuredModels : DEFAULT_ZENMUX_MODELS),
   ],
 };
 

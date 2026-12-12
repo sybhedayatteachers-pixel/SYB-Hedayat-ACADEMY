@@ -72,21 +72,27 @@ function localAiProxyPlugin() {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), tailwindcss(), localAiProxyPlugin()],
-  server: {
-    proxy: {
-      '/api/whatsapp': {
-        target: 'http://140.245.2.93:3000',
-        changeOrigin: true,
-        rewrite: (p) => p.replace(/^\/api\/whatsapp/, ''),
-      },
-      '/api/wa-web': {
-        target: 'http://140.245.2.93:6080',
-        changeOrigin: true,
-        ws: true,
-        rewrite: (p) => p.replace(/^\/api\/wa-web/, ''),
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '');
+  const whatsappBotTarget = env.WHATSAPP_BOT_PROXY_TARGET || 'http://140.245.2.93:3000';
+  const whatsappWebTarget = env.WHATSAPP_WEB_PROXY_TARGET || 'http://140.245.2.93:6080';
+
+  return {
+    plugins: [react(), tailwindcss(), localAiProxyPlugin()],
+    server: {
+      proxy: {
+        '/api/whatsapp': {
+          target: whatsappBotTarget,
+          changeOrigin: true,
+          rewrite: (p) => p.replace(/^\/api\/whatsapp/, ''),
+        },
+        '/api/wa-web': {
+          target: whatsappWebTarget,
+          changeOrigin: true,
+          ws: true,
+          rewrite: (p) => p.replace(/^\/api\/wa-web/, ''),
+        },
       },
     },
-  },
+  };
 });

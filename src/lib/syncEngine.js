@@ -2071,13 +2071,52 @@ function syncZoomBinding(next, personName, personType, zoomEmail, meetingLink) {
 }
 
 const ZOOM_ROLE_WORDS = new Set(['student', 'teacher', 'tutor', 'admin', 'test', 'academy']);
+const ZOOM_TITLE_PREFIXES = new Set([
+  'hafiz',
+  'hafiza',
+  'qari',
+  'qaria',
+  'ustadh',
+  'ustadha',
+  'maulana',
+  'sir',
+  'miss',
+  'ms',
+  'mr',
+  'dr',
+  'sister',
+  'brother',
+]);
+const VALID_ZOOM_STATUSES = new Map([
+  ['assigned', 'Assigned'],
+  ['available', 'Available'],
+  ['active', 'Active'],
+  ['inactive', 'Inactive'],
+]);
+const VALID_ZOOM_TYPES = new Map([
+  ['admin', 'Admin'],
+  ['teacher', 'Teacher'],
+  ['student', 'Student'],
+  ['test', 'Test'],
+]);
 
 function zoomNameTokens(value) {
-  return String(value || '')
+  const tokens = String(value || '')
     .replace(/\([^)]*\)/g, ' ')
     .split(/[^a-z0-9]+/i)
     .map((t) => t.toLowerCase())
     .filter((t) => t && !ZOOM_ROLE_WORDS.has(t));
+  const withoutTitles = tokens.filter((t) => !ZOOM_TITLE_PREFIXES.has(t));
+  return withoutTitles.length ? withoutTitles : tokens;
+}
+
+function inferZoomTypeFromEmail(email) {
+  const local = String(email || '').trim().toLowerCase().split('@')[0] || '';
+  if (/^(tutor|teacher)/.test(local)) return 'Teacher';
+  if (/^student/.test(local)) return 'Student';
+  if (/^admin/.test(local)) return 'Admin';
+  if (/^test/.test(local)) return 'Test';
+  return '';
 }
 
 function editDistance(a, b) {
@@ -2149,7 +2188,10 @@ function resolveZoomEntryTarget(next, entry) {
   const explicitStudent = entry.student || entry.studentName;
   const explicitTeacher = entry.teacher || entry.teacherName;
   const personName = entry.person || entry.name || '';
-  const typeHint = String(entry.type || '').trim();
+  const typeNorm = String(entry.type || '').trim().toLowerCase();
+  const email = String(entry.email || entry.id || entry.zoom || '').trim();
+  const inferredType = inferZoomTypeFromEmail(email).toLowerCase();
+
   if (explicitStudent) {
     const match = bestZoomPersonMatch(next.students, explicitStudent);
     return match ? { kind: 'Student', person: match } : null;
@@ -2158,13 +2200,22 @@ function resolveZoomEntryTarget(next, entry) {
     const match = bestZoomPersonMatch(next.teachers, explicitTeacher);
     return match ? { kind: 'Teacher', person: match } : null;
   }
-  if (personName && typeHint === 'Student') {
+  if (personName && typeNorm === 'student') {
     const match = bestZoomPersonMatch(next.students, personName);
     return match ? { kind: 'Student', person: match } : null;
   }
-  if (personName && typeHint === 'Teacher') {
+  if (personName && typeNorm === 'teacher') {
     const match = bestZoomPersonMatch(next.teachers, personName);
     return match ? { kind: 'Teacher', person: match } : null;
+  }
+  if (personName && !typeNorm) {
+    if (inferredType === 'teacher') {
+      const match = bestZoomPersonMatch(next.teachers, personName);
+      if (match) return { kind: 'Teacher', person: match };
+    } else if (inferredType === 'student') {
+      const match = bestZoomPersonMatch(next.students, personName);
+      if (match) return { kind: 'Student', person: match };
+    }
   }
   return null;
 }
@@ -2192,35 +2243,48 @@ export function assignZoomAccounts(data, entries = []) {
     // A person must never receive two accounts from the same list.
     const target = claimKey && !claimed.has(claimKey) ? resolved : null;
     if (claimKey && target) claimed.add(claimKey);
-    const hintedType = String(entry.type || '').trim();
+
+    const hintedType = VALID_ZOOM_TYPES.get(String(entry.type || '').trim().toLowerCase()) || '';
+    const inferredType = inferZoomTypeFromEmail(email);
     const typeLabel =
       target?.kind ||
-      (hintedType === 'Teacher' || entry.teacher || entry.teacherName
+      hintedType ||
+      (entry.teacher || entry.teacherName
         ? 'Teacher'
-        : hintedType || 'Student');
+        : entry.student || entry.studentName
+          ? 'Student'
+          : inferredType || 'Student');
     const personName =
       target?.person?.name || String(entry.person || entry.name || entry.student || entry.teacher || '').trim();
+    const validEntryStatus =
+      VALID_ZOOM_STATUSES.get(String(entry.status || '').trim().toLowerCase()) || '';
+    const cleanNotes = String(entry.notes || '').trim();
     const zIdx = next.zoom.findIndex((z) => normalize(z.id) === normalize(email));
 
     if (zIdx >= 0) {
-      next.zoom[zIdx] = {
-        ...next.zoom[zIdx],
-        person: personName || next.zoom[zIdx].person || '',
-        type: target?.kind || next.zoom[zIdx].type || typeLabel,
-        status: target ? 'Assigned' : next.zoom[zIdx].status || 'Available',
+      const cur = next.zoom[zIdx];
+      const nextZoomRow = {
+        ...cur,
+        person: personName || cur.person || '',
+        type: target?.kind || hintedType || cur.type || typeLabel,
+        status: target ? 'Assigned' : validEntryStatus || cur.status || (personName ? 'Assigned' : 'Available'),
         ...(entry.meeting ? { meeting: entry.meeting } : {}),
+        ...(cleanNotes ? { notes: cleanNotes } : {}),
       };
+      delete nextZoomRow.password;
+      next.zoom[zIdx] = nextZoomRow;
       updated += 1;
     } else {
-      next.zoom.push({
+      const nextZoomRow = {
         id: email,
         person: personName,
         type: typeLabel,
-        status: target || personName ? 'Assigned' : 'Available',
+        status: target ? 'Assigned' : validEntryStatus || (personName ? 'Assigned' : 'Available'),
         source: 'Zoom list',
         meeting: entry.meeting || '',
-        notes: entry.notes || '',
-      });
+        notes: cleanNotes,
+      };
+      next.zoom.push(nextZoomRow);
       created += 1;
     }
 

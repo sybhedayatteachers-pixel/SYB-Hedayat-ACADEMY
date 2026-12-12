@@ -2,11 +2,29 @@ const DEFAULT_BASE_URL = 'https://zenmux.ai/api/v1';
 const DEFAULT_MODELS = [
   'meta/muse-ember-1.1',
   'inclusionai/lingsante-3.1-air-vl',
-  'z-ai/glm-4.7-flash-free',
-  'z-ai/glm-4.6v-flash-free',
   'sapiens-ai/agnes-2.5-flash',
   'dots-studio/dots3-note-prev',
+  'z-ai/glm-4.7-flash-free',
+  'z-ai/glm-4.6v-flash-free',
 ];
+
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted || ms <= 0) {
+      resolve();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(t);
+      resolve();
+    };
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -191,13 +209,21 @@ export async function onRequestPost({ request, env }) {
     return jsonResponse({ error: 'Provide a non-empty messages array.' }, 400);
   }
 
-  const maxTokens = Math.min(Math.max(Number(body?.max_tokens) || 2000, 200), 4096);
+  const maxTokens = Math.min(Math.max(Number(body?.max_tokens) || 6144, 400), 16384);
   const temperature = typeof body?.temperature === 'number' ? body.temperature : 0.2;
   const preferredModel = typeof body?.model === 'string' ? body.model.trim() : '';
-  const orderedModels =
+  const skipSet = new Set(
+    Array.isArray(body?.skipModels)
+      ? body.skipModels.map((m) => String(m || '').trim()).filter(Boolean)
+      : []
+  );
+  const baseModels =
     preferredModel && preferredModel !== 'auto'
       ? [preferredModel, ...models.filter((m) => m !== preferredModel)]
       : models;
+  const orderedModels = skipSet.size
+    ? [...baseModels.filter((m) => !skipSet.has(m)), ...baseModels.filter((m) => skipSet.has(m))]
+    : baseModels;
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
@@ -213,143 +239,188 @@ export async function onRequestPost({ request, env }) {
       let succeeded = false;
       let lastError = 'The assistant could not finish the reply. Please try again.';
       let authFailed = false;
+      const permanentFailModels = new Set();
+      const MAX_PASSES = 2;
+      let totalAttempt = 0;
 
-      for (let idx = 0; idx < orderedModels.length; idx++) {
+      for (let pass = 1; pass <= MAX_PASSES && !succeeded && !authFailed; pass++) {
         if (request.signal?.aborted) break;
-        const model = orderedModels[idx];
-        send('status', {
-          phase: idx === 0 ? 'connecting' : 'retrying',
-          attempt: idx + 1,
-        });
-        send('meta', { model, attempt: idx + 1, total: orderedModels.length });
-
-        const ctl = new AbortController();
-        const onClientAbort = () => ctl.abort();
-        request.signal?.addEventListener('abort', onClientAbort, { once: true });
-
-        let timer;
-        const arm = (ms) => {
-          clearTimeout(timer);
-          timer = setTimeout(() => ctl.abort(), ms);
-        };
-
-        let contentEmitted = false;
-        let reasoningEmitted = false;
-
-        const thinkParser = createThinkStreamParser(
-          (rDelta) => {
-            reasoningEmitted = true;
-            send('reasoning', { delta: rDelta });
-          },
-          (cDelta) => {
-            contentEmitted = true;
-            send('content', { delta: cDelta });
-          }
-        );
-
-        try {
-          arm(35000);
-          const upstream = await fetch(`${baseUrl}/chat/completions`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${key}`,
-            },
-            body: JSON.stringify({
-              model,
-              messages,
-              max_tokens: maxTokens,
-              temperature,
-              stream: true,
-            }),
-            signal: ctl.signal,
-          });
-
-          if (!upstream.ok) {
-            const errJson = await upstream.json().catch(() => ({}));
-            const rawMsg = errJson?.error?.message || errJson?.message || `HTTP ${upstream.status}`;
-            lastError = formatUpstreamError(upstream.status, rawMsg);
-            if (upstream.status === 401 || upstream.status === 403) {
-              authFailed = true;
-              break;
-            }
-            continue;
-          }
-
-          if (!upstream.body) {
-            lastError = 'The assistant did not receive a reply stream. Please try again.';
-            continue;
-          }
-
-          const reader = upstream.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = '';
-
-          const handleLine = (line) => {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith('data:')) return;
-            const raw = trimmed.slice(5).trim();
-            if (!raw || raw === '[DONE]') return;
-            let evt;
-            try {
-              evt = JSON.parse(raw);
-            } catch {
-              return;
-            }
-            const delta = evt?.choices?.[0]?.delta || {};
-            const rDelta =
-              delta.reasoning ||
-              delta.reasoning_content ||
-              extractReasoningDetails(delta.reasoning_details) ||
-              '';
-            if (rDelta) {
-              reasoningEmitted = true;
-              send('reasoning', { delta: rDelta });
-            }
-            if (delta.content) {
-              thinkParser.push(delta.content);
-            }
-          };
-
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            arm(45000);
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
-            for (const line of lines) handleLine(line);
-          }
-          if (buffer) handleLine(buffer);
-          thinkParser.flush();
-
-          if (contentEmitted) {
-            succeeded = true;
-            send('done', { model });
-            break;
-          }
-
-          lastError = reasoningEmitted
-            ? 'The assistant could not finish the reply. Please try again.'
-            : 'The assistant returned an empty reply. Please try again.';
-        } catch (err) {
+        if (pass > 1) {
+          await sleep(900, request.signal);
           if (request.signal?.aborted) break;
-          thinkParser.flush();
-          if (contentEmitted) {
-            succeeded = true;
-            send('done', { model, partial: true });
-            break;
-          }
-          lastError =
-            err?.name === 'AbortError'
-              ? formatUpstreamError(408, 'timeout')
-              : 'Could not reach the assistant right now. Please try again.';
-        } finally {
-          clearTimeout(timer);
-          request.signal?.removeEventListener('abort', onClientAbort);
         }
 
-        if (authFailed) break;
+        const passModels = orderedModels.filter((m) => !permanentFailModels.has(m));
+        if (!passModels.length) break;
+
+        for (let idx = 0; idx < passModels.length; idx++) {
+          if (request.signal?.aborted) break;
+          const model = passModels[idx];
+          totalAttempt += 1;
+          send('status', {
+            phase: totalAttempt === 1 ? 'connecting' : 'retrying',
+            attempt: totalAttempt,
+            pass,
+          });
+          send('meta', { model, attempt: totalAttempt, pass, total: passModels.length });
+
+          const ctl = new AbortController();
+          const onClientAbort = () => ctl.abort();
+          request.signal?.addEventListener('abort', onClientAbort, { once: true });
+
+          let timer;
+          const arm = (ms) => {
+            clearTimeout(timer);
+            timer = setTimeout(() => ctl.abort(), ms);
+          };
+
+          let hasMeaningfulContent = false;
+          let pendingWhitespace = '';
+          let reasoningEmitted = false;
+          let finishReason = '';
+          let inStreamErr = '';
+
+          const thinkParser = createThinkStreamParser(
+            (rDelta) => {
+              reasoningEmitted = true;
+              send('reasoning', { delta: rDelta });
+            },
+            (cDelta) => {
+              if (!hasMeaningfulContent) {
+                if (!String(cDelta || '').trim()) {
+                  pendingWhitespace += cDelta;
+                  return;
+                }
+                hasMeaningfulContent = true;
+                const combined = pendingWhitespace + cDelta;
+                pendingWhitespace = '';
+                send('content', { delta: combined });
+                return;
+              }
+              send('content', { delta: cDelta });
+            }
+          );
+
+          try {
+            arm(22000);
+            const upstream = await fetch(`${baseUrl}/chat/completions`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${key}`,
+              },
+              body: JSON.stringify({
+                model,
+                messages,
+                max_tokens: maxTokens,
+                temperature,
+                stream: true,
+              }),
+              signal: ctl.signal,
+            });
+
+            if (!upstream.ok) {
+              const errJson = await upstream.json().catch(() => ({}));
+              const rawMsg = errJson?.error?.message || errJson?.message || `HTTP ${upstream.status}`;
+              lastError = formatUpstreamError(upstream.status, rawMsg);
+              if (upstream.status === 401 || upstream.status === 403) {
+                authFailed = true;
+                break;
+              }
+              if (upstream.status === 404 || (upstream.status === 400 && /model/i.test(rawMsg))) {
+                permanentFailModels.add(model);
+              }
+              continue;
+            }
+
+            if (!upstream.body) {
+              lastError = 'The assistant did not receive a reply stream. Please try again.';
+              continue;
+            }
+
+            const reader = upstream.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+
+            const handleLine = (line) => {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith('data:')) return;
+              const raw = trimmed.slice(5).trim();
+              if (!raw || raw === '[DONE]') return;
+              let evt;
+              try {
+                evt = JSON.parse(raw);
+              } catch {
+                return;
+              }
+              if (evt?.error) {
+                const rawErr = evt.error?.message || evt.error?.code || 'Upstream stream error';
+                inStreamErr = formatUpstreamError(Number(evt.error?.code) || 502, rawErr);
+                return;
+              }
+              const choice = evt?.choices?.[0];
+              if (choice?.finish_reason) {
+                finishReason = choice.finish_reason;
+              }
+              const delta = choice?.delta || {};
+              const rDelta =
+                delta.reasoning ||
+                delta.reasoning_content ||
+                extractReasoningDetails(delta.reasoning_details) ||
+                '';
+              if (rDelta) {
+                reasoningEmitted = true;
+                send('reasoning', { delta: rDelta });
+              }
+              if (delta.content) {
+                thinkParser.push(delta.content);
+              }
+            };
+
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              arm(30000);
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split('\n');
+              buffer = lines.pop() || '';
+              for (const line of lines) handleLine(line);
+            }
+            if (buffer) handleLine(buffer);
+            thinkParser.flush();
+
+            if (hasMeaningfulContent) {
+              succeeded = true;
+              send('done', { model, finishReason });
+              break;
+            }
+
+            if (inStreamErr) {
+              lastError = inStreamErr;
+            } else if (finishReason === 'length' || reasoningEmitted) {
+              lastError = 'The assistant could not finish the reply. Please try again.';
+            } else {
+              lastError = 'The assistant returned an empty reply. Please try again.';
+            }
+          } catch (err) {
+            if (request.signal?.aborted) break;
+            thinkParser.flush();
+            if (hasMeaningfulContent) {
+              succeeded = true;
+              send('done', { model, partial: true, finishReason });
+              break;
+            }
+            lastError =
+              err?.name === 'AbortError'
+                ? formatUpstreamError(408, 'timeout')
+                : 'Could not reach the assistant right now. Please try again.';
+          } finally {
+            clearTimeout(timer);
+            request.signal?.removeEventListener('abort', onClientAbort);
+          }
+
+          if (authFailed) break;
+        }
       }
 
       if (!succeeded && !request.signal?.aborted) {

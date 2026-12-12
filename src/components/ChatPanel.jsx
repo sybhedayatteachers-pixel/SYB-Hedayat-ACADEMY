@@ -264,17 +264,19 @@ function AssistantMessage({
           </div>
         )}
 
-        {!isPending && !message.error && visibleText && (
+        {!isPending && ((!message.error && visibleText) || (isLastAssistant && onRegenerate && !aiBusy)) && (
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1 text-[11px] font-medium text-muted transition hover:border-brand/25 hover:bg-pale hover:text-ink"
-              title="Copy formatted response (preserves headings, tables & lists)"
-            >
-              {copied ? <Check size={12} className="text-brand" /> : <Copy size={12} />}
-              {copied ? 'Copied' : 'Copy'}
-            </button>
+            {!message.error && visibleText && (
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1 text-[11px] font-medium text-muted transition hover:border-brand/25 hover:bg-pale hover:text-ink"
+                title="Copy formatted response (preserves headings, tables & lists)"
+              >
+                {copied ? <Check size={12} className="text-brand" /> : <Copy size={12} />}
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+            )}
             {isLastAssistant && onRegenerate && !aiBusy && (
               <button
                 type="button"
@@ -379,6 +381,12 @@ export function ChatPanel({
       feedRef.current.scrollTop = feedRef.current.scrollHeight;
     }
   }, [chat, pendingAction, isNearBottom]);
+
+  useEffect(() => {
+    if (!pendingAction || !feedRef.current) return;
+    feedRef.current.scrollTop = feedRef.current.scrollHeight;
+    setIsNearBottom(true);
+  }, [pendingAction]);
 
   const handleFeedScroll = () => {
     const el = feedRef.current;
@@ -887,10 +895,10 @@ export function ChatPanel({
                         isDestructive ? 'text-danger' : 'text-gold'
                       }`}
                     >
-                      Confirm Update
+                      Confirm Update{actionSummaries.length > 1 ? ` · ${actionSummaries.length} changes` : ''}
                     </b>
                   </div>
-                  <ul className="mt-2.5 list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink">
+                  <ul className="mt-2.5 max-h-56 list-disc space-y-1 overflow-y-auto overscroll-contain pl-5 pr-1 text-xs leading-relaxed text-ink">
                     {actionSummaries.map((line, i) => (
                       <li key={i}>{line}</li>
                     ))}

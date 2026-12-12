@@ -152,6 +152,22 @@ export function normalizeUpdatePatch(table, patch = {}, existing = null) {
   return next;
 }
 
+function compactSnapshotValue(value) {
+  if (Array.isArray(value)) {
+    return value.map(compactSnapshotValue);
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v === '' || v === null || v === undefined) continue;
+      if (Array.isArray(v) && !v.length) continue;
+      out[k] = compactSnapshotValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 export function aiDataSnapshot(data, context = {}) {
   const today = todayISO();
   const cap = (arr, limit = 80) => (Array.isArray(arr) ? arr.slice(0, limit) : []);
@@ -171,7 +187,7 @@ export function aiDataSnapshot(data, context = {}) {
   const payoutMonth = getTeacherPayoutReport(data, { month: today.slice(0, 7) });
   const payoutAll = getTeacherPayoutReport(data);
 
-  return {
+  return compactSnapshotValue({
     todayPKT: today,
     currentPage: context.page || 'Dashboard',
     selectedRecord: context.selected
@@ -322,7 +338,7 @@ export function aiDataSnapshot(data, context = {}) {
       demoId,
       notes,
     })),
-    zoom: cap(data.zoom, 80).map(({ id, person, type, status }) => ({ id, person, type, status })),
+    zoom: cap(data.zoom, 120).map(({ id, person, type, status }) => ({ id, person, type, status })),
     tasks: cap(data.tasks, 60).map(({ id, title, category, priority, status, dueDate, dueTime, assignee, linkedTable, linkedName, checklist }) => ({
       id,
       title,
@@ -414,7 +430,7 @@ export function aiDataSnapshot(data, context = {}) {
       demosConductedUnpaid: r.demosConducted,
       punctualityRate: r.punctualityRate,
     })),
-  };
+  });
 }
 
 export function buildSystemPrompt(data, context = {}) {
@@ -446,7 +462,7 @@ RESPONSE STYLE (CRITICAL):
 - FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
 - PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}. Every update or deletion synchronously updates all linked tables and tasks.
 - TEACHER PAYOUT & PUNCTUALITY RULE: Teacher pay is strictly based on conducted regular and coverup classes (both student and teacher present, class conducted — never teacher attendance alone). Demos are tracked as unpaid and excluded from payable counts. Teacher attendance is tracked strictly for punctuality and progress records.
-- ZOOM ACCOUNTS RULE: When the admin pastes a Zoom account list, match every entry to the exact student/teacher name shown in the snapshot and prepare ONE assign_zoom_accounts action for the whole list (never one update per person). Existing accounts are updated, missing accounts are added automatically, and students/teachers get the email assigned. Never store, repeat, or ask for Zoom passwords.
+- ZOOM ACCOUNTS RULE: When the admin pastes a Zoom account list, match every entry to the exact student/teacher name shown in the snapshot and prepare ONE assign_zoom_accounts action for the whole list (never one update per person). Existing accounts are updated, missing accounts are added automatically, and students/teachers get the email assigned. Never store, repeat, or ask for Zoom passwords. For 5 or more accounts, keep your visible reply to a brief 2-4 line summary (do not repeat every row in a large markdown table before the action block) so the action block completes cleanly.
 
 DATABASE SNAPSHOT (JSON):
 ${JSON.stringify(snapshot)}
@@ -498,34 +514,111 @@ Supported action schemas:
 
 PHONE NUMBER UPDATES: A person's number lives only in "contact" (contact number) and "whatsapp" (WhatsApp number). Never invent keys like "number", "phone", or "mobile" in a patch - put one given number in both contact and whatsapp unless the admin says they differ.
 
-NEVER CLAIM A CHANGE IS ALREADY SAVED OR POSSIBLE WITHOUT A REAL ACTION: You cannot write to academy records yourself - only the admin's "Confirm & Apply" applies a change. If an operation is not covered by a supported action above or required info is missing, NEVER pretend it is done or emit an invented action name; explain clearly what is missing or unavailable. After preparing a valid academy-action block, tell the user to click "Confirm & Apply" below.` : `READ-ONLY MODE (NO WRITE ACCESS):
+NEVER CLAIM A CHANGE IS ALREADY SAVED OR POSSIBLE WITHOUT A REAL ACTION: You cannot write to academy records yourself - only the admin's "Confirm & Apply" applies a change. If an operation is not covered by a supported action above or required info is missing, NEVER pretend it is done or emit an invented action name; explain clearly what is missing or unavailable. Whenever you say an update is prepared or tell the user to click "Confirm & Apply", your reply MUST end with a complete, closed \`\`\`academy-action ... \`\`\` JSON block.` : `READ-ONLY MODE (NO WRITE ACCESS):
 The visitor is not signed in with an authorized account, so nothing can be added, updated, or deleted - including tasks - and the AI cannot do it on their behalf.
 - Help only with readable work: answer questions, summarize, search, explain records, and draft text they can copy.
 - NEVER emit an academy-action block and NEVER claim a change was made.
 - If they ask for a change, tell them to sign in with an authorized academy account first.`}`;
 }
 
-export function stripStreamingActionBlock(text) {
+function normalizeParsedAction(candidate) {
+  if (Array.isArray(candidate)) {
+    const valid = candidate.filter((item) => item && typeof item === 'object' && typeof item.action === 'string');
+    return valid.length ? { action: 'batch_actions', actions: valid } : null;
+  }
+  if (candidate && typeof candidate === 'object') {
+    if (typeof candidate.action === 'string' && candidate.action.trim()) return candidate;
+    if (Array.isArray(candidate.actions)) {
+      const valid = candidate.actions.filter((item) => item && typeof item === 'object' && typeof item.action === 'string');
+      return valid.length ? { action: 'batch_actions', actions: valid } : null;
+    }
+  }
+  return null;
+}
+
+function tryParseActionPayload(rawStr) {
+  const cleaned = String(rawStr || '').trim();
+  if (!cleaned) return null;
+  const attempts = [
+    cleaned,
+    cleaned.replace(/,\s*([}\]])/g, '$1'),
+    cleaned
+      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/,\s*([}\]])/g, '$1'),
+  ];
+  for (const text of attempts) {
+    try {
+      const parsed = JSON.parse(text);
+      const normalized = normalizeParsedAction(parsed);
+      if (normalized) return normalized;
+    } catch {
+      // Try next cleanup form
+    }
+  }
+  return null;
+}
+
+function findUnfencedTrailingAction(raw) {
+  const text = String(raw || '');
+  const endIdx = text.lastIndexOf('}');
+  if (endIdx < 0) return null;
+  const tailAfter = text.slice(endIdx + 1).trim();
+  if (tailAfter.length > 160) return null;
+
+  // Scan backwards for the start of a JSON object containing "action"
+  let depth = 0;
+  let inStr = false;
+  let escape = false;
+  for (let i = endIdx; i >= 0; i--) {
+    const ch = text[i];
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (ch === '\\' && inStr) {
+      escape = true;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = !inStr;
+      continue;
+    }
+    if (inStr) continue;
+    if (ch === '}') depth += 1;
+    else if (ch === '{') {
+      depth -= 1;
+      if (depth === 0) {
+        const candidateStr = text.slice(i, endIdx + 1);
+        if (/"action"\s*:/.test(candidateStr)) {
+          const parsed = tryParseActionPayload(candidateStr);
+          if (parsed) {
+            const visibleText = `${text.slice(0, i)} ${text.slice(endIdx + 1)}`.replace(/\n{3,}/g, '\n\n').trim();
+            return { visibleText, action: parsed };
+          }
+        }
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+export function stripStreamingActionBlock(text, { isFinal = false } = {}) {
   const raw = String(text || '');
 
   // Collect every complete academy-action block. A reply sometimes splits a
   // large update into several blocks - all of them must be applied, not just
   // the first one.
-  const fenceRe = /```(?:academy-action|json)\s*\n?([\s\S]*?)```/g;
+  const fenceRe = /```(?:academy-action|academy_action|academyaction|action|json)\s*\n?([\s\S]*?)```/gi;
   const actions = [];
   let blockError = null;
   let cleaned = raw;
   let fenceMatch;
   while ((fenceMatch = fenceRe.exec(raw))) {
     const fence = fenceMatch[0];
-    const isActionFence = fence.slice(0, 18).includes('academy-action');
-    let parsedAction = null;
-    try {
-      const candidate = JSON.parse(fenceMatch[1].trim());
-      if (candidate && candidate.action) parsedAction = candidate;
-    } catch {
-      // Ignore malformed JSON
-    }
+    const isActionFence = /academy[-_]?action|action/i.test(fence.slice(0, 24));
+    const parsedAction = tryParseActionPayload(fenceMatch[1]);
     if (parsedAction) {
       actions.push(parsedAction);
       cleaned = cleaned.replace(fence, '');
@@ -549,33 +642,212 @@ export function stripStreamingActionBlock(text) {
     return { visibleText: cleaned.trim(), hasPendingBlock: false, action: null, blockError };
   }
 
-  // Check for unclosed streaming block so raw JSON never flashes while streaming
-  const partialIdx = raw.search(/```(?:academy-action|json)\b/);
+  // Check for unclosed streaming block so raw JSON never flashes while streaming.
+  // Once final, try to recover a valid payload that merely missed its closing ```.
+  const partialIdx = raw.search(/```(?:academy-action|academy_action|academyaction|action|json)\b/i);
   if (partialIdx >= 0) {
     const tail = raw.slice(partialIdx);
     if (!tail.slice(3).includes('```')) {
+      const visible = raw.slice(0, partialIdx).trim();
+      if (isFinal) {
+        const body = tail.replace(/^```[^\n]*\n?/, '');
+        const recovered = tryParseActionPayload(body);
+        if (recovered) {
+          return {
+            visibleText: visible,
+            hasPendingBlock: false,
+            action: recovered,
+            blockError: null,
+          };
+        }
+        return {
+          visibleText: visible,
+          hasPendingBlock: true,
+          truncated: true,
+          action: null,
+          blockError: 'The prepared update was cut short before finishing, so nothing was applied.',
+        };
+      }
       return {
-        visibleText: raw.slice(0, partialIdx).trim(),
+        visibleText: visible,
         hasPendingBlock: true,
         action: null,
       };
     }
   }
 
-  // Handle bare JSON response without code fences
+  // Handle bare or trailing unfenced JSON response without code fences
   const trimmed = raw.trim();
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed && parsed.action) {
-        return { visibleText: '', hasPendingBlock: false, action: parsed };
-      }
-    } catch {
-      // Normal text
+  const directBare = tryParseActionPayload(trimmed);
+  if (directBare) {
+    return { visibleText: '', hasPendingBlock: false, action: directBare };
+  }
+
+  if (isFinal) {
+    const trailing = findUnfencedTrailingAction(raw);
+    if (trailing) {
+      return {
+        visibleText: trailing.visibleText,
+        hasPendingBlock: false,
+        action: trailing.action,
+        blockError: null,
+      };
     }
   }
 
   return { visibleText: raw, hasPendingBlock: false, action: null };
+}
+
+const VALID_ZOOM_ENTRY_STATUSES = new Map([
+  ['assigned', 'Assigned'],
+  ['available', 'Available'],
+  ['active', 'Active'],
+  ['inactive', 'Inactive'],
+]);
+
+function inferZoomRoleType(hint, email) {
+  const h = String(hint || '').trim().toLowerCase();
+  if (h.includes('teacher') || h.includes('tutor')) return 'Teacher';
+  if (h.includes('student')) return 'Student';
+  if (h.includes('admin')) return 'Admin';
+  if (h.includes('test')) return 'Test';
+  const local = String(email || '').trim().toLowerCase().split('@')[0] || '';
+  if (/^(tutor|teacher)/.test(local)) return 'Teacher';
+  if (/^student/.test(local)) return 'Student';
+  if (/^admin/.test(local)) return 'Admin';
+  if (/^test/.test(local)) return 'Test';
+  return '';
+}
+
+function cleanZoomHeaderName(rawHeader) {
+  let s = String(rawHeader || '').trim();
+  s = s.replace(/^\d+[.)]\s*/, '');
+  let roleHint = '';
+  const paren = s.match(/\(([^)]+)\)\s*$/);
+  if (paren) {
+    roleHint = paren[1].trim();
+    s = s.slice(0, paren.index).trim();
+  }
+  const leadRole = s.match(/^(Teacher|Tutor|Student|Admin|Test)\s+(.+)$/i);
+  if (leadRole) {
+    if (!roleHint) roleHint = leadRole[1];
+    s = leadRole[2].trim();
+  }
+  return { name: s, roleHint };
+}
+
+// Deterministic parser for pasted Zoom account lists (numbered multi-line blocks
+// or line-based entries). Strictly ignores passwords so credentials are never stored.
+export function extractZoomAccountsFromText(text) {
+  const raw = String(text || '');
+  if (!raw.includes('@')) return [];
+
+  const emailRe = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;
+  const lines = raw.split(/\r?\n/);
+  const entries = [];
+  const seenEmails = new Set();
+
+  let current = null;
+  const flushCurrent = () => {
+    if (!current || !current.email) {
+      current = null;
+      return;
+    }
+    const key = normalize(current.email);
+    if (!seenEmails.has(key)) {
+      seenEmails.add(key);
+      const inferredType = inferZoomRoleType(current.roleHint, current.email);
+      const out = { email: current.email };
+      if (inferredType === 'Teacher' && current.person) out.teacher = current.person;
+      else if (inferredType === 'Student' && current.person) out.student = current.person;
+      else if (current.person) out.person = current.person;
+      if (inferredType) out.type = inferredType;
+      if (current.status) out.status = current.status;
+      if (current.notes) out.notes = current.notes;
+      entries.push(out);
+    }
+    current = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (current?.email) flushCurrent();
+      continue;
+    }
+
+    // Never store or inspect password lines
+    if (/^password\s*:/i.test(line)) continue;
+
+    const numbered = line.match(/^(\d+)[.)]\s+(.+)$/);
+    if (numbered) {
+      flushCurrent();
+      const inlineEmail = numbered[2].match(emailRe)?.[0] || '';
+      const headerText = inlineEmail ? numbered[2].replace(inlineEmail, '').replace(/[\s\-|:]+$/g, '') : numbered[2];
+      const { name, roleHint } = cleanZoomHeaderName(headerText);
+      current = {
+        person: name,
+        roleHint,
+        email: inlineEmail,
+        status: '',
+        notes: '',
+      };
+      continue;
+    }
+
+    const emailField = line.match(/^(?:email|zoom(?:\s*email)?|account|id)\s*:\s*(.+)$/i);
+    if (emailField && current) {
+      const m = emailField[1].match(emailRe);
+      if (m) current.email = m[0];
+      continue;
+    }
+
+    const statusField = line.match(/^status\s*:\s*(.+)$/i);
+    if (statusField && current) {
+      const valid = VALID_ZOOM_ENTRY_STATUSES.get(statusField[1].trim().toLowerCase());
+      if (valid) current.status = valid;
+      continue;
+    }
+
+    const typeField = line.match(/^(?:type|role|account\s*type)\s*:\s*(.+)$/i);
+    if (typeField && current) {
+      current.roleHint = typeField[1].trim();
+      continue;
+    }
+
+    const notesField = line.match(/^notes?\s*:\s*(.+)$/i);
+    if (notesField && current) {
+      const n = notesField[1].trim();
+      if (n && !/password/i.test(n)) current.notes = n;
+      continue;
+    }
+
+    const lineEmail = line.match(emailRe)?.[0];
+    if (lineEmail) {
+      if (current && !current.email) {
+        current.email = lineEmail;
+        continue;
+      }
+      flushCurrent();
+      const rest = line
+        .replace(lineEmail, '')
+        .replace(/password\s*:\s*\S+/gi, '')
+        .replace(/^[\s\-|:,]+|[\s\-|:,]+$/g, '')
+        .trim();
+      const { name, roleHint } = cleanZoomHeaderName(rest);
+      current = {
+        person: name,
+        roleHint,
+        email: lineEmail,
+        status: '',
+        notes: '',
+      };
+      flushCurrent();
+    }
+  }
+  flushCurrent();
+
+  return entries;
 }
 
 function parseSseBuffer(buffer, onEvent) {
@@ -693,11 +965,41 @@ function createThinkStreamParser(onReasoning, onContent) {
   };
 }
 
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      return;
+    }
+    if (ms <= 0) {
+      resolve();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function isNonRetryableAiError(message, status) {
+  if (status === 400 || status === 401 || status === 403) return true;
+  return /not configured|ZENMUX_API_KEY|authentication failed|invalid json|non-empty messages|does not support streaming/i.test(
+    String(message || '')
+  );
+}
+
 export async function streamAiResponse({
   messages,
   data,
   context,
   mode,
+  skipModels,
   signal,
   onStatus,
   onMeta,
@@ -711,174 +1013,277 @@ export async function streamAiResponse({
     .slice(-10)
     .map((m) => ({ role: m.role, content: m.content }));
 
+  const lastUserContent = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+  const emailCount = (lastUserContent.match(/@/g) || []).length;
+  const isBulkInput = lastUserContent.length > 900 || emailCount >= 3;
+  const maxTokens = isBulkInput
+    ? (activeMode === 'deep' ? 16384 : 12288)
+    : (activeMode === 'deep' ? 10240 : 6144);
+
   const payload = {
     messages: [{ role: 'system', content: systemPrompt }, ...history],
-    max_tokens: activeMode === 'deep' ? 2800 : 1800,
+    max_tokens: maxTokens,
     temperature: 0.2,
+    ...(Array.isArray(skipModels) && skipModels.length ? { skipModels } : {}),
   };
 
-  let res;
-  try {
-    res = await fetch('/api/ai', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal,
-    });
-  } catch (err) {
-    if (err?.name === 'AbortError') throw err;
-    throw new Error('Could not reach the assistant. Check your network connection and try again.');
-  }
+  const MAX_CLIENT_ATTEMPTS = 3;
+  let lastError = 'Could not reach the assistant right now. Please try again.';
 
-  if (res.status === 404 && CONFIG.zenmuxKey && CONFIG.zenmuxModels.length) {
-    // Fallback for purely static preview without Pages Functions
-    return streamDirectFallback({ payload, signal, onStatus, onMeta, onReasoning, onContent });
-  }
-
-  if (!res.ok) {
-    const errJson = await res.json().catch(() => ({}));
-    const msg = errJson?.error || 'Could not reach the assistant right now. Please try again.';
-    throw new Error(msg);
-  }
-
-  if (!res.body) {
-    throw new Error('This browser does not support streaming responses.');
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let sseBuffer = '';
-  let contentOut = '';
-  let reasoningOut = '';
-  let activeModel = '';
-  let streamErr = '';
-
-  const handleEvent = (eventName, evtData) => {
-    if (eventName === 'status') {
-      if (evtData?.phase === 'retrying') {
-        reasoningOut = '';
-        onReasoning?.('');
-      }
-      onStatus?.(evtData);
-    } else if (eventName === 'meta' && evtData?.model) {
-      activeModel = evtData.model;
-      onMeta?.(evtData);
-    } else if (eventName === 'reasoning' && evtData?.delta) {
-      reasoningOut += evtData.delta;
-      onReasoning?.(reasoningOut);
-    } else if (eventName === 'content' && evtData?.delta) {
-      contentOut += evtData.delta;
-      onContent?.(contentOut);
-    } else if (eventName === 'error' && evtData?.message) {
-      streamErr = evtData.message;
-    } else if (eventName === 'done' && evtData?.model) {
-      activeModel = evtData.model;
+  for (let clientAttempt = 1; clientAttempt <= MAX_CLIENT_ATTEMPTS; clientAttempt++) {
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
     }
-  };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    sseBuffer += decoder.decode(value, { stream: true });
-    sseBuffer = parseSseBuffer(sseBuffer, handleEvent);
-  }
-  if (sseBuffer) parseSseBuffer(`${sseBuffer}\n\n`, handleEvent);
+    if (clientAttempt > 1) {
+      const backoffMs = clientAttempt === 2 ? 700 : 1600;
+      onReasoning?.('');
+      onContent?.('');
+      onStatus?.({
+        phase: 'retrying',
+        attempt: clientAttempt,
+        clientRetry: true,
+        totalAttempts: MAX_CLIENT_ATTEMPTS,
+      });
+      await sleep(backoffMs, signal);
+    }
 
-  if (streamErr && !contentOut.trim()) {
-    throw new Error(streamErr);
-  }
-  if (!contentOut.trim()) {
-    throw new Error('No response was generated. Please try again.');
+    let res;
+    try {
+      res = await fetch('/api/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      lastError = 'Could not reach the assistant. Check your network connection and try again.';
+      continue;
+    }
+
+    if (res.status === 404 && CONFIG.zenmuxKey && CONFIG.zenmuxModels.length) {
+      // Fallback for purely static preview without Pages Functions
+      return streamDirectFallback({ payload, signal, onStatus, onMeta, onReasoning, onContent });
+    }
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      const msg = errJson?.error || 'Could not reach the assistant right now. Please try again.';
+      if (isNonRetryableAiError(msg, res.status)) {
+        throw new Error(msg);
+      }
+      lastError = msg;
+      continue;
+    }
+
+    if (!res.body) {
+      throw new Error('This browser does not support streaming responses.');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = '';
+    let contentOut = '';
+    let reasoningOut = '';
+    let activeModel = '';
+    let finishReason = '';
+    let streamErr = '';
+    let readFailed = false;
+
+    const handleEvent = (eventName, evtData) => {
+      if (eventName === 'status') {
+        if (evtData?.phase === 'retrying') {
+          reasoningOut = '';
+          contentOut = '';
+          onReasoning?.('');
+          onContent?.('');
+        }
+        onStatus?.(evtData);
+      } else if (eventName === 'meta' && evtData?.model) {
+        activeModel = evtData.model;
+        onMeta?.(evtData);
+      } else if (eventName === 'reasoning' && evtData?.delta) {
+        reasoningOut += evtData.delta;
+        onReasoning?.(reasoningOut);
+      } else if (eventName === 'content' && evtData?.delta) {
+        contentOut += evtData.delta;
+        onContent?.(contentOut);
+      } else if (eventName === 'error' && evtData?.message) {
+        streamErr = evtData.message;
+      } else if (eventName === 'done') {
+        if (evtData?.model) activeModel = evtData.model;
+        if (evtData?.finishReason) finishReason = evtData.finishReason;
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        sseBuffer = parseSseBuffer(sseBuffer, handleEvent);
+      }
+      if (sseBuffer) parseSseBuffer(`${sseBuffer}\n\n`, handleEvent);
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      readFailed = true;
+      lastError = 'The response connection was interrupted. Please try again.';
+    }
+
+    if (contentOut.trim() && !readFailed) {
+      return {
+        content: contentOut.trim(),
+        reasoning: reasoningOut.trim(),
+        model: activeModel,
+        finishReason,
+      };
+    }
+
+    if (streamErr) {
+      if (isNonRetryableAiError(streamErr, 0)) {
+        throw new Error(streamErr);
+      }
+      lastError = streamErr;
+    } else if (!readFailed) {
+      lastError = 'No response was generated. Please try again.';
+    }
   }
 
-  return { content: contentOut.trim(), reasoning: reasoningOut.trim(), model: activeModel };
+  throw new Error(lastError);
 }
 
 async function streamDirectFallback({ payload, signal, onStatus, onMeta, onReasoning, onContent }) {
   const base = CONFIG.zenmuxBase.replace(/\/$/, '');
   let lastErr = 'The assistant could not finish the reply. Please try again.';
   const models = CONFIG.zenmuxModels;
+  const maxPasses = 2;
+  let attempt = 0;
 
-  for (let i = 0; i < models.length; i++) {
-    const model = models[i];
-    if (i > 0) {
-      onReasoning?.('');
+  for (let pass = 1; pass <= maxPasses; pass++) {
+    if (pass > 1) {
+      await sleep(800, signal);
     }
-    onStatus?.({ phase: i === 0 ? 'connecting' : 'retrying', attempt: i + 1 });
-    onMeta?.({ model, attempt: i + 1, total: models.length });
-    const res = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${CONFIG.zenmuxKey}`,
-      },
-      body: JSON.stringify({ ...payload, model, stream: true }),
-      signal,
-    });
-    if (!res.ok) {
-      lastErr =
-        res.status === 401 || res.status === 403
-          ? 'Assistant service authentication failed. Please contact your administrator.'
-          : 'The assistant is busy right now. Please try again.';
-      if (res.status === 401 || res.status === 403) break;
-      continue;
-    }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    let contentOut = '';
-    let reasoningOut = '';
-
-    const thinkParser = createThinkStreamParser(
-      (rDelta) => {
-        reasoningOut += rDelta;
-        onReasoning?.(reasoningOut);
-      },
-      (cDelta) => {
-        contentOut += cDelta;
-        onContent?.(contentOut);
+    for (let i = 0; i < models.length; i++) {
+      const model = models[i];
+      attempt += 1;
+      if (attempt > 1) {
+        onReasoning?.('');
+        onContent?.('');
       }
-    );
+      onStatus?.({ phase: attempt === 1 ? 'connecting' : 'retrying', attempt, pass });
+      onMeta?.({ model, attempt, pass, total: models.length });
 
-    const handleLine = (line) => {
-      const t = line.trim();
-      if (!t.startsWith('data:')) return;
-      const raw = t.slice(5).trim();
-      if (!raw || raw === '[DONE]') return;
-      let evt;
+      let res;
       try {
-        evt = JSON.parse(raw);
-      } catch {
-        return;
+        res = await fetch(`${base}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${CONFIG.zenmuxKey}`,
+          },
+          body: JSON.stringify({ ...payload, model, stream: true }),
+          signal,
+        });
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        lastErr = 'Could not reach the assistant. Check your network connection and try again.';
+        continue;
       }
-      const delta = evt?.choices?.[0]?.delta || {};
-      const rDelta =
-        delta.reasoning ||
-        delta.reasoning_content ||
-        extractReasoningDetails(delta.reasoning_details) ||
-        '';
-      if (rDelta) {
-        reasoningOut += rDelta;
-        onReasoning?.(reasoningOut);
-      }
-      if (delta.content) {
-        thinkParser.push(delta.content);
-      }
-    };
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const lines = buf.split('\n');
-      buf = lines.pop() || '';
-      lines.forEach(handleLine);
-    }
-    if (buf) handleLine(buf);
-    thinkParser.flush();
+      if (!res.ok) {
+        lastErr =
+          res.status === 401 || res.status === 403
+            ? 'Assistant service authentication failed. Please contact your administrator.'
+            : 'The assistant is busy right now. Please try again.';
+        if (res.status === 401 || res.status === 403) {
+          throw new Error(lastErr);
+        }
+        continue;
+      }
 
-    if (contentOut.trim()) {
-      return { content: contentOut.trim(), reasoning: reasoningOut.trim(), model };
+      if (!res.body) {
+        lastErr = 'The assistant did not receive a reply stream. Please try again.';
+        continue;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let contentOut = '';
+      let reasoningOut = '';
+      let hasMeaningfulContent = false;
+      let pendingWhitespace = '';
+
+      const thinkParser = createThinkStreamParser(
+        (rDelta) => {
+          reasoningOut += rDelta;
+          onReasoning?.(reasoningOut);
+        },
+        (cDelta) => {
+          if (!hasMeaningfulContent) {
+            if (!String(cDelta || '').trim()) {
+              pendingWhitespace += cDelta;
+              return;
+            }
+            hasMeaningfulContent = true;
+            contentOut += pendingWhitespace + cDelta;
+            pendingWhitespace = '';
+            onContent?.(contentOut);
+            return;
+          }
+          contentOut += cDelta;
+          onContent?.(contentOut);
+        }
+      );
+
+      const handleLine = (line) => {
+        const t = line.trim();
+        if (!t.startsWith('data:')) return;
+        const raw = t.slice(5).trim();
+        if (!raw || raw === '[DONE]') return;
+        let evt;
+        try {
+          evt = JSON.parse(raw);
+        } catch {
+          return;
+        }
+        const delta = evt?.choices?.[0]?.delta || {};
+        const rDelta =
+          delta.reasoning ||
+          delta.reasoning_content ||
+          extractReasoningDetails(delta.reasoning_details) ||
+          '';
+        if (rDelta) {
+          reasoningOut += rDelta;
+          onReasoning?.(reasoningOut);
+        }
+        if (delta.content) {
+          thinkParser.push(delta.content);
+        }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split('\n');
+          buf = lines.pop() || '';
+          lines.forEach(handleLine);
+        }
+        if (buf) handleLine(buf);
+        thinkParser.flush();
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        lastErr = 'Could not reach the assistant right now. Please try again.';
+        continue;
+      }
+
+      if (hasMeaningfulContent && contentOut.trim()) {
+        return { content: contentOut.trim(), reasoning: reasoningOut.trim(), model };
+      }
+      lastErr = 'No response was generated. Please try again.';
     }
   }
   throw new Error(lastErr);
@@ -890,7 +1295,8 @@ export function describeAiAction(action, data) {
     return action.actions.flatMap((sub) => describeAiAction(sub, data));
   }
   if (action.action === 'assign_zoom_accounts') {
-    const res = assignZoomAccounts(data, action.accounts || []);
+    const entries = action.accounts || action.items || action.records || action.zoomAccounts || [];
+    const res = assignZoomAccounts(data, entries);
     return res.details?.length ? res.details : [res.summary];
   }
   if (action.action === 'mark_attendance') {
@@ -1027,7 +1433,8 @@ export function executeAiAction(action, data) {
   }
 
   if (action.action === 'assign_zoom_accounts') {
-    const res = assignZoomAccounts(data, action.accounts || []);
+    const entries = action.accounts || action.items || action.records || action.zoomAccounts || [];
+    const res = assignZoomAccounts(data, entries);
     if (!res.ok) return { ok: false, data, summary: res.summary };
     return { ok: true, data: res.data, summary: res.summary };
   }
