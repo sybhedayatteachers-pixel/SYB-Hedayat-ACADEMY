@@ -5,6 +5,7 @@ import { createClient } from '@supabase/supabase-js';
 import {
   AlertTriangle,
   Bell,
+  MessageCircle,
   BookOpen,
   CalendarDays,
   CalendarRange,
@@ -90,7 +91,8 @@ import { TeacherPayoutsPage } from './components/TeacherPayoutsPage.jsx';
 import { RecordsPage } from './components/RecordsPage.jsx';
 import { ImportModal, InviteModal, QuickAddModal, RecordFormModal } from './components/Modals.jsx';
 import { SettingsPage } from './components/SettingsPage.jsx';
-import { Toast } from './components/ui.jsx';
+import { WhatsAppBotPage } from './components/WhatsAppBotPage.jsx';
+import { Toast, useBodyScrollLock } from './components/ui.jsx';
 import {
   PermissionsProvider,
   canEditData,
@@ -142,6 +144,47 @@ function App() {
   const [mobileMenu, setMobileMenu] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const notifRef = useRef(null);
+
+  useBodyScrollLock(searchOpen || mobileMenu);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = () => {
+      if (mq.matches) setMobileMenu(false);
+    };
+    if (mq.addEventListener) mq.addEventListener('change', onChange);
+    else mq.addListener(onChange);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', onChange);
+      else mq.removeListener(onChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!searchOpen && !mobileMenu && !notifOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        if (searchOpen) setSearchOpen(false);
+        else if (notifOpen) setNotifOpen(false);
+        else if (mobileMenu) setMobileMenu(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [searchOpen, mobileMenu, notifOpen]);
+
+  useEffect(() => {
+    if (!notifOpen) return undefined;
+    const onDown = (e) => {
+      if (notifRef.current && !notifRef.current.contains(e.target)) {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [notifOpen]);
 
   // AI State
   const [chatOpen, setChatOpen] = useState(false);
@@ -298,7 +341,7 @@ function App() {
       return undefined;
     }
 
-    setSync('Saving…');
+    setSync('Savingâ€¦');
     const timer = setTimeout(async () => {
       lastSavedAtRef.current = Date.now();
       const { error } = await backend
@@ -500,6 +543,7 @@ function App() {
           ['Teacher Payouts', Wallet],
           ['Zoom Accounts', Video],
           ['Staff Access', Shield],
+          ['WhatsApp Bot', MessageCircle],
           ['Settings', Settings],
         ],
       ],
@@ -654,14 +698,14 @@ function App() {
     if (!guardEdit()) return;
     const res = markSessionAttendance(data, row, field, value);
     setData(res.data);
-    setToast(`${row.name || 'Student'} · ${field === 'studentMark' ? 'student' : 'teacher'} marked ${value}`);
+    setToast(`${row.name || 'Student'} Â· ${field === 'studentMark' ? 'student' : 'teacher'} marked ${value}`);
   }
 
   function handleToggleReviewed(row) {
     if (!guardEdit()) return;
     const res = toggleSessionReviewed(data, row);
     setData(res.data);
-    setToast(`${row.name || 'Student'} · ${res.session?.reviewed ? 'attendance confirmed ✓' : 'confirmation cleared'}`);
+    setToast(`${row.name || 'Student'} Â· ${res.session?.reviewed ? 'attendance confirmed âœ“' : 'confirmation cleared'}`);
   }
 
   function handleToggleConducted(row) {
@@ -673,7 +717,7 @@ function App() {
     }
     setData(res.data);
     setToast(
-      `${row.name || 'Student'} · ${
+      `${row.name || 'Student'} Â· ${
         res.conducted ? 'marked conducted (payable)' : 'marked not conducted (unpaid)'
       }`
     );
@@ -968,7 +1012,7 @@ function App() {
       'Teacher Present': r.teacherPresent,
       'Teacher Absent': r.teacherAbsent,
       'Teacher Excused': r.teacherExcused,
-      'Punctuality %': r.punctualityRate != null ? `${r.punctualityRate}%` : '—',
+      'Punctuality %': r.punctualityRate != null ? `${r.punctualityRate}%` : 'â€”',
     }));
     const ws = XLSX.utils.json_to_sheet(sheetRows);
     const wb = XLSX.utils.book_new();
@@ -1113,7 +1157,7 @@ function App() {
       steps.map((s) => ({
         ...s,
         status: 'done',
-        label: s.label.replace(/…$/, ''),
+        label: s.label.replace(/â€¦$/, ''),
       }));
 
     const assistantStub = {
@@ -1173,7 +1217,7 @@ function App() {
               const prevSteps = (cur.thinkingSteps || []).map((s) => ({
                 ...s,
                 status: 'done',
-                label: s.label.replace(/…$/, ''),
+                label: s.label.replace(/â€¦$/, ''),
               }));
               return {
                 reasoning: '',
@@ -1182,7 +1226,7 @@ function App() {
                   ...prevSteps,
                   {
                     id: `retry-${attempt}`,
-                    label: 'Primary line busy — switched automatically',
+                    label: 'Primary line busy â€” switched automatically',
                     status: 'active',
                   },
                 ],
@@ -1195,7 +1239,7 @@ function App() {
             reasoning: reasoningText,
             thinkingSteps: (cur.thinkingSteps || []).map((s) =>
               s.status === 'active'
-                ? { ...s, status: 'done', label: s.label.replace(/…$/, '') }
+                ? { ...s, status: 'done', label: s.label.replace(/â€¦$/, '') }
                 : s
             ),
           }));
@@ -1209,13 +1253,13 @@ function App() {
           updateLastAssistant((cur) => {
             let steps = (cur.thinkingSteps || []).map((s) =>
               s.status === 'active'
-                ? { ...s, status: 'done', label: s.label.replace(/…$/, '') }
+                ? { ...s, status: 'done', label: s.label.replace(/â€¦$/, '') }
                 : s
             );
             if (parsed.hasPendingBlock) {
               steps = steps.map((s) =>
                 s.id === 'write'
-                  ? { ...s, status: 'done', label: s.label.replace(/…$/, '') }
+                  ? { ...s, status: 'done', label: s.label.replace(/â€¦$/, '') }
                   : s
               );
               if (!steps.some((s) => s.id === 'action')) {
@@ -1223,7 +1267,7 @@ function App() {
                   ...steps,
                   {
                     id: 'action',
-                    label: 'Preparing academy update for confirmation…',
+                    label: 'Preparing academy update for confirmationâ€¦',
                     status: 'active',
                   },
                 ];
@@ -1232,7 +1276,7 @@ function App() {
               if (!steps.some((s) => s.id === 'write')) {
                 steps = [
                   ...steps,
-                  { id: 'write', label: 'Writing response…', status: 'active' },
+                  { id: 'write', label: 'Writing responseâ€¦', status: 'active' },
                 ];
               }
             }
@@ -1472,12 +1516,12 @@ function App() {
     setLastAppliedUndo(snapshotBefore);
     setPendingAction(null);
     setToast(result.summary);
-    setChat((c) => [...c, { role: 'assistant', content: `Done — ${result.summary}` }]);
+    setChat((c) => [...c, { role: 'assistant', content: `Done â€” ${result.summary}` }]);
     const conversation = (data.agentChats || []).find((c) => c.id === activeChatId);
     if (conversation) {
       saveConversation(
         appendMessages(conversation, [
-          { role: 'assistant', content: `Done — ${result.summary}`, createdAt: new Date().toISOString() },
+          { role: 'assistant', content: `Done â€” ${result.summary}`, createdAt: new Date().toISOString() },
         ])
       );
     }
@@ -1510,7 +1554,7 @@ function App() {
   if (!authState.ready) {
     return (
       <div className="flex min-h-screen items-center justify-center gap-2.5 bg-pale text-xs text-muted">
-        <LoaderCircle className="animate-spin text-brand" size={18} /> Connecting to your workspace…
+        <LoaderCircle className="animate-spin text-brand" size={18} /> Connecting to your workspaceâ€¦
       </div>
     );
   }
@@ -1560,7 +1604,7 @@ function App() {
 
       {/* Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-white px-3.5 pb-3 pt-4 transition-transform duration-200 lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-30 flex h-[100dvh] w-60 flex-col overscroll-none border-r border-line bg-white px-3.5 pb-3 pt-4 transition-transform duration-200 lg:translate-x-0 ${
           mobileMenu ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
         }`}
       >
@@ -1584,7 +1628,7 @@ function App() {
           </button>
         </div>
 
-        <nav className="min-h-0 flex-1 space-y-5 overflow-y-auto [scrollbar-width:none]">
+        <nav className="min-h-0 flex-1 touch-pan-y space-y-5 overflow-y-auto overscroll-contain [scrollbar-width:none]">
           {nav.map(([section, items]) => (
             <div key={section}>
               <div className="mb-1.5 px-2.5 text-[10px] font-bold uppercase tracking-widest text-muted">
@@ -1698,7 +1742,7 @@ function App() {
 
       {mobileMenu && (
         <div
-          className="fixed inset-0 z-20 bg-ink/30 backdrop-blur-[1px] lg:hidden"
+          className="fixed inset-0 z-20 touch-none bg-ink/30 backdrop-blur-[1px] lg:hidden"
           onClick={() => setMobileMenu(false)}
         />
       )}
@@ -1731,23 +1775,20 @@ function App() {
               title="Open Attendance register"
             >
               <span className="text-brand">{presentCount} Present</span>
-              <span className="text-muted">·</span>
+              <span className="text-muted">Â·</span>
               <span className="text-gold">{pendingCount} Pending</span>
             </button>
 
             {canEdit && (
               <button
                 type="button"
-                onClick={() =>
-                  setModal({
-                    type: 'record',
-                    table: 'sessions',
-                    record: { date: today, type: 'Class', status: 'Pending' },
-                  })
-                }
-                className="hidden h-8 items-center gap-1.5 rounded-full bg-brand px-3 text-xs font-semibold text-white shadow-xs transition hover:bg-brand-2 sm:inline-flex"
+                onClick={() => setModal({ type: 'quick-add' })}
+                title="Quick Add (Task, Event, Lead, Demo, Follow-up, Student, Class, Coverup)"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-brand px-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-brand-2 sm:px-3"
               >
-                <Plus size={14} /> Add Class
+                <Plus size={14} />
+                <span className="hidden sm:inline">Quick Add</span>
+                <span className="sm:hidden">Add</span>
               </button>
             )}
 
@@ -1757,9 +1798,9 @@ function App() {
               className="flex h-9 items-center gap-2 rounded-lg border border-line bg-pale px-2.5 text-xs text-muted transition hover:border-brand/30 hover:text-ink sm:w-52"
             >
               <Search size={15} />
-              <span className="hidden flex-1 text-left sm:inline">Search students, teachers, demos…</span>
+              <span className="hidden flex-1 text-left sm:inline">Search students, teachers, demosâ€¦</span>
               <kbd className="hidden rounded border border-line bg-white px-1.5 py-0.5 text-[10px] text-muted sm:inline">
-                ⌘K
+                âŒ˜K
               </kbd>
             </button>
 
@@ -1776,7 +1817,7 @@ function App() {
               <Link size={17} />
             </button>
 
-            <div className="relative">
+            <div className="relative" ref={notifRef}>
               <button
                 type="button"
                 title="Notifications"
@@ -1790,7 +1831,7 @@ function App() {
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 top-11 z-40 max-h-[calc(100vh-6rem)] w-72 overflow-y-auto rounded-xl border border-line bg-white p-2 shadow-xl">
+                <div className="absolute right-0 top-11 z-40 max-h-[calc(100dvh-5.5rem)] w-72 max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain rounded-xl border border-line bg-white p-2 shadow-xl">
                   <div className="border-b border-line px-2.5 py-2 text-xs font-bold text-ink">
                     Notifications ({notifCount})
                   </div>
@@ -1853,21 +1894,21 @@ function App() {
         {/* Global Search Modal */}
         {searchOpen && (
           <div
-            className="fixed inset-0 z-50 flex items-start justify-center bg-ink/35 px-4 pt-16 backdrop-blur-[2px]"
+            className="fixed inset-0 z-50 flex touch-none items-start justify-center overflow-hidden bg-ink/35 px-3 py-4 backdrop-blur-[2px] sm:px-4 sm:pt-16"
             onMouseDown={() => setSearchOpen(false)}
           >
             <div
-              className="w-full max-w-lg overflow-hidden rounded-2xl border border-line bg-white shadow-2xl"
+              className="flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-2xl sm:max-h-[min(520px,calc(100dvh-5rem))]"
               onMouseDown={(e) => e.stopPropagation()}
             >
-              <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
+              <div className="flex shrink-0 items-center gap-2.5 border-b border-line px-4 py-3">
                 <Search size={17} className="text-muted" />
                 <input
                   autoFocus
                   value={globalQuery}
                   onChange={(e) => setGlobalQuery(e.target.value)}
                   onKeyDown={(e) => e.key === 'Escape' && setSearchOpen(false)}
-                  placeholder="Search tasks, events, students, demos, leads, teachers…"
+                  placeholder="Search tasks, events, students, demos, leads, teachersâ€¦"
                   className="flex-1 border-0 bg-transparent text-sm text-ink outline-0 placeholder:text-muted"
                 />
                 <button
@@ -1878,7 +1919,7 @@ function App() {
                   Esc
                 </button>
               </div>
-              <div className="max-h-80 divide-y divide-line overflow-y-auto">
+              <div className="min-h-0 flex-1 touch-pan-y divide-y divide-line overflow-y-auto overscroll-contain">
                 {globalQuery.trim() && searchResults.length === 0 && (
                   <div className="p-6 text-center text-xs text-muted">No matching results found.</div>
                 )}
@@ -1904,7 +1945,7 @@ function App() {
                       {row.name || row.title || row.studentName || row.person}
                     </b>
                     <small className="text-[11px] text-muted">
-                      {row.id} · {row.course || row.category || row.weekday || row.status || ''}
+                      {row.id} Â· {row.course || row.category || row.weekday || row.status || ''}
                     </small>
                   </button>
                 ))}
@@ -1914,7 +1955,7 @@ function App() {
         )}
 
         {/* Active Page Body */}
-        <div className="mx-auto max-w-[1440px] px-4 pb-24 pt-5 sm:px-7 sm:pt-7">
+        <div className="mx-auto max-w-[1440px] px-4 pb-32 pt-5 sm:px-7 sm:pt-7 lg:pb-24">
           {previewMode && (
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gold/30 bg-[#fbf7ec] px-4 py-2.5 text-xs text-[#755d34]">
               <span>
@@ -1992,6 +2033,7 @@ function App() {
             <AttendancePage
               data={data}
               initialDate={attendanceDate}
+              go={go}
               onMark={handleMarkAttendance}
               onToggleReviewed={handleToggleReviewed}
               onToggleConducted={handleToggleConducted}
@@ -2006,6 +2048,7 @@ function App() {
           {page === 'Teacher Payouts' && (
             <TeacherPayoutsPage
               data={data}
+              go={go}
               setModal={setModal}
               onExportReport={exportPayoutReport}
               askPrompt={askPrompt}
@@ -2013,6 +2056,8 @@ function App() {
           )}
 
           {page === 'Payment Details' && <PaymentDetailsPage data={data} onNotify={setToast} />}
+
+          {page === 'WhatsApp Bot' && <WhatsAppBotPage onNotify={setToast} />}
 
           {page === 'Issues' && (
             <IssuesPage
@@ -2097,19 +2142,68 @@ function App() {
         </div>
       </main>
 
+      {/* Mobile Bottom Quick-Access Bar */}
+      <nav
+        aria-label="Quick navigation"
+        className="fixed inset-x-0 bottom-0 z-20 flex h-14 items-center justify-around border-t border-line bg-white/95 px-1 backdrop-blur-xs lg:hidden"
+      >
+        {[
+          ['Dashboard', 'Home', LayoutDashboard, 0],
+          ['Attendance', 'Attendance', ListChecks, pendingCount > 0 ? pendingCount : 0],
+          ['Students', 'Students', GraduationCap, 0],
+          ['Tasks', 'Tasks', CheckSquare, openTasksCount > 0 ? openTasksCount : 0],
+        ].map(([targetPage, label, Icon, badge]) => {
+          const active = page === targetPage;
+          return (
+            <button
+              key={targetPage}
+              type="button"
+              onClick={() => go(targetPage)}
+              className={`relative flex min-w-[58px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+                active ? 'text-brand' : 'text-muted hover:text-ink'
+              }`}
+            >
+              <span className="relative">
+                <Icon size={17} />
+                {targetPage === 'Attendance' && badge > 0 && (
+                  <span className="absolute -right-1.5 -top-1 size-2 rounded-full bg-gold ring-2 ring-white" />
+                )}
+                {targetPage === 'Tasks' && badge > 0 && (
+                  <span className="absolute -right-3 -top-1.5 rounded-full bg-brand px-1 text-[9px] font-bold leading-tight text-white">
+                    {badge > 99 ? '99+' : badge}
+                  </span>
+                )}
+              </span>
+              <span className="truncate">{label}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setMobileMenu((m) => !m)}
+          className={`flex min-w-[58px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+            mobileMenu ? 'text-brand' : 'text-muted hover:text-ink'
+          }`}
+          aria-label="Open navigation menu"
+        >
+          <Menu size={17} />
+          <span>Menu</span>
+        </button>
+      </nav>
+
       {/* Floating SYB Agent Button */}
       {!chatOpen && (
         <button
           type="button"
           onClick={() => setChatOpen(true)}
-          className="fixed bottom-4 right-4 z-30 flex h-11 items-center gap-2 rounded-2xl border border-brand/20 bg-white px-4 text-xs font-bold text-brand shadow-lg transition hover:-translate-y-0.5 hover:border-brand/40 hover:bg-mint sm:bottom-5 sm:right-5"
+          className="fixed bottom-[4.5rem] right-3 z-30 flex h-11 items-center gap-2 rounded-2xl border border-brand/20 bg-white px-4 text-xs font-bold text-brand shadow-lg transition hover:-translate-y-0.5 hover:border-brand/40 hover:bg-mint sm:bottom-[4.5rem] sm:right-4 lg:bottom-5 lg:right-5"
         >
           <span className="grid size-6 place-items-center rounded-lg bg-brand text-white">
             <Sparkles size={13} />
           </span>
           <span>SYB Agent</span>
           <kbd className="hidden rounded border border-line bg-pale px-1.5 py-0.5 text-[10px] font-medium text-muted sm:inline">
-            ⌘J
+            âŒ˜J
           </kbd>
         </button>
       )}
@@ -2154,6 +2248,7 @@ function App() {
         <StudentAttendanceModal
           student={calendarStudent}
           data={data}
+          go={go}
           initialDate={calendarModal?.initialDate || ''}
           initialCoverupForDate={calendarModal?.initialCoverupForDate || ''}
           onMark={handleMarkAttendance}
@@ -2273,3 +2368,8 @@ function LoginScreen({ email, setEmail, password, setPassword, busy, error, onLo
 }
 
 createRoot(document.getElementById('root')).render(<App />);
+
+
+
+
+

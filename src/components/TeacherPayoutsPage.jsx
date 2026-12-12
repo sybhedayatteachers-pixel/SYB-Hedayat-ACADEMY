@@ -13,7 +13,7 @@ import {
   Sparkles,
   Video,
 } from 'lucide-react';
-import { prettyDate, todayISO } from '../lib/constants.js';
+import { normalize, prettyDate, todayISO } from '../lib/constants.js';
 import { sortItems, toggleSortState } from '../lib/sorting.js';
 import { getTeacherPayoutReport, sessionStudentName } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, StatCard, TimeTag } from './ui.jsx';
@@ -26,7 +26,7 @@ const PAYOUT_SORTS = [
   { key: 'name', label: 'Teacher', type: 'text', getValue: (r) => r.name },
 ];
 
-export function TeacherPayoutsPage({ data, setModal, onExportReport, askPrompt }) {
+export function TeacherPayoutsPage({ data, go, setModal, onExportReport, askPrompt }) {
   const currentMonth = todayISO().slice(0, 7);
   const [periodMode, setPeriodMode] = useState('month');
   const [month, setMonth] = useState(currentMonth);
@@ -63,6 +63,28 @@ export function TeacherPayoutsPage({ data, setModal, onExportReport, askPrompt }
   const handleHeaderSort = (key, defaultDir = 'asc') =>
     setSort((prev) => toggleSortState(prev, key, defaultDir));
 
+  const openTeacher = (row) => {
+    if (!go) return;
+    const q = normalize(row?.name);
+    const matched = row?.teacherObj || (data?.teachers || []).find((t) => normalize(t.name) === q);
+    go('Teachers', matched ? { selected: matched } : {});
+  };
+
+  const openStudent = (session) => {
+    if (!go || !session) return;
+    const name = sessionStudentName(session);
+    const q = normalize(name);
+    const matched = (data?.students || []).find(
+      (s) => (session.student && s.id === session.student) || (q && normalize(s.name) === q)
+    );
+    go('Students', matched ? { selected: matched } : {});
+  };
+
+  const openDemo = (demo) => {
+    if (!go || !demo) return;
+    go('Demos', { selected: demo });
+  };
+
   const renderBreakdown = (row) => (
     <div className="grid grid-cols-1 gap-4 bg-pale/50 p-4 lg:grid-cols-3">
       {/* 1. Conducted Payable Classes */}
@@ -76,12 +98,24 @@ export function TeacherPayoutsPage({ data, setModal, onExportReport, askPrompt }
         {row.conductedList.length === 0 ? (
           <p className="text-[11px] text-muted">No conducted classes in this period.</p>
         ) : (
-          <div className="max-h-60 divide-y divide-line overflow-y-auto">
+          <div className="max-h-60 divide-y divide-line overflow-y-auto overscroll-contain">
             {row.conductedList.map((s) => (
               <div key={s.id} className="flex items-center justify-between gap-2 py-2 text-xs">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <b className="truncate font-semibold text-ink">{sessionStudentName(s)}</b>
+                    <b className="truncate font-semibold text-ink">
+                      {go ? (
+                        <button
+                          type="button"
+                          onClick={() => openStudent(s)}
+                          className="text-left underline-offset-2 hover:text-brand hover:underline"
+                        >
+                          {sessionStudentName(s)}
+                        </button>
+                      ) : (
+                        sessionStudentName(s)
+                      )}
+                    </b>
                     {s.type === 'Coverup' && <Badge status="Coverup Class">Coverup</Badge>}
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
@@ -115,11 +149,23 @@ export function TeacherPayoutsPage({ data, setModal, onExportReport, askPrompt }
         {row.notConductedList.length === 0 ? (
           <p className="text-[11px] text-muted">No non-conducted marked classes in this period.</p>
         ) : (
-          <div className="max-h-60 divide-y divide-line overflow-y-auto">
+          <div className="max-h-60 divide-y divide-line overflow-y-auto overscroll-contain">
             {row.notConductedList.map((s) => (
               <div key={s.id} className="flex items-center justify-between gap-2 py-2 text-xs">
                 <div className="min-w-0">
-                  <b className="block truncate font-semibold text-ink">{sessionStudentName(s)}</b>
+                  <b className="block truncate font-semibold text-ink">
+                    {go ? (
+                      <button
+                        type="button"
+                        onClick={() => openStudent(s)}
+                        className="text-left underline-offset-2 hover:text-brand hover:underline"
+                      >
+                        {sessionStudentName(s)}
+                      </button>
+                    ) : (
+                      sessionStudentName(s)
+                    )}
+                  </b>
                   <div className="mt-0.5 text-[11px] text-muted">
                     {prettyDate(s.date)} · Student: {s.studentMark || 'Pending'} · Teacher:{' '}
                     {s.teacherMark || 'Pending'}
@@ -153,12 +199,24 @@ export function TeacherPayoutsPage({ data, setModal, onExportReport, askPrompt }
         {row.demosList.length === 0 ? (
           <p className="text-[11px] text-muted">No completed demos in this period.</p>
         ) : (
-          <div className="max-h-60 divide-y divide-line overflow-y-auto">
+          <div className="max-h-60 divide-y divide-line overflow-y-auto overscroll-contain">
             {row.demosList.map((d) => (
               <div key={d.id} className="flex items-center justify-between gap-2 py-2 text-xs">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <b className="truncate font-semibold text-ink">{d.name}</b>
+                    <b className="truncate font-semibold text-ink">
+                      {go ? (
+                        <button
+                          type="button"
+                          onClick={() => openDemo(d)}
+                          className="text-left underline-offset-2 hover:text-brand hover:underline"
+                        >
+                          {d.name}
+                        </button>
+                      ) : (
+                        d.name
+                      )}
+                    </b>
                     <Badge status={d.status}>{d.status}</Badge>
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
@@ -341,7 +399,20 @@ export function TeacherPayoutsPage({ data, setModal, onExportReport, askPrompt }
                   <div key={row.id} className="p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <b className="text-sm font-bold text-ink">{row.name}</b>
+                        {go ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openTeacher(row);
+                            }}
+                            className="text-left text-sm font-bold text-ink underline-offset-2 hover:text-brand hover:underline"
+                          >
+                            {row.name}
+                          </button>
+                        ) : (
+                          <b className="text-sm font-bold text-ink">{row.name}</b>
+                        )}
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
                           <Badge status={row.status}>{row.status}</Badge>
                           {row.punctualityRate != null && (
@@ -402,7 +473,20 @@ export function TeacherPayoutsPage({ data, setModal, onExportReport, askPrompt }
                       <React.Fragment key={row.id}>
                         <tr className="hover:bg-pale/50">
                           <td className="px-4 py-3">
-                            <b className="font-semibold text-ink">{row.name}</b>
+                            {go ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openTeacher(row);
+                                }}
+                                className="text-left font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {row.name}
+                              </button>
+                            ) : (
+                              <b className="font-semibold text-ink">{row.name}</b>
+                            )}
                             {row.teacherObj?.id && (
                               <div className="text-[10px] text-muted">{row.teacherObj.id}</div>
                             )}

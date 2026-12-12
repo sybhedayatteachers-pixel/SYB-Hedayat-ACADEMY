@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -32,7 +32,7 @@ import { sortItems } from '../lib/sorting.js';
 import { getAutoOperationalTasks, getDayActivity } from '../lib/syncEngine.js';
 import { buildDailyTaskReport } from '../lib/dailyReport.js';
 import { usePermissions } from '../lib/permissions.js';
-import { Badge, Button, Card, EmptyState, ModalShell, PageHeader, SortControl, StatCard, TimeTag } from './ui.jsx';
+import { Badge, Button, Card, EmptyState, ModalShell, PageHeader, SlideOverDrawer, SortControl, StatCard, TimeTag } from './ui.jsx';
 
 const TASK_SORTS = [
   {
@@ -140,6 +140,7 @@ export function TasksPage({
   // Detail panel subtask input & delete confirmation
   const [newStep, setNewStep] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const detailScrollRef = useRef(null);
 
   // Shareable daily report
   const [reportOpen, setReportOpen] = useState(false);
@@ -224,9 +225,10 @@ export function TasksPage({
     }
   };
 
-  React.useEffect(() => {
+  useEffect(() => {
     setConfirmDelete(false);
     setNewStep('');
+    if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0;
   }, [activeTask?.id]);
 
   const handleQuickSubmit = (e) => {
@@ -276,8 +278,8 @@ export function TasksPage({
   };
 
   const detailBody = activeTask && (
-    <div className="flex h-full min-h-0 flex-col bg-white">
-      <div className="flex items-center justify-between border-b border-line px-4 py-3">
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
+      <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[11px] font-bold uppercase tracking-widest text-muted">
           Task Details
         </span>
@@ -291,7 +293,10 @@ export function TasksPage({
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-5">
+      <div
+        ref={detailScrollRef}
+        className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-5 pb-8"
+      >
         <div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge status={activeTask.priority}>{activeTask.priority}</Badge>
@@ -1039,7 +1044,7 @@ export function TasksPage({
 
         {/* Desktop Sticky Task Panel */}
         {activeTask && (
-          <aside className="sticky top-20 hidden h-[calc(100vh-100px)] overflow-hidden rounded-xl border border-line bg-white shadow-[0_2px_12px_rgba(23,77,63,0.05)] xl:block">
+          <aside className="sticky top-20 hidden h-[calc(100dvh-156px)] min-h-[320px] flex-col overflow-hidden rounded-xl border border-line bg-white shadow-[0_2px_12px_rgba(23,77,63,0.05)] xl:flex">
             {detailBody}
           </aside>
         )}
@@ -1047,17 +1052,14 @@ export function TasksPage({
 
       {/* Mobile Task Slide-Over */}
       {activeTask && (
-        <div
-          className="fixed inset-0 z-40 flex justify-end bg-ink/35 backdrop-blur-[1px] xl:hidden"
-          onMouseDown={() => setSelected(null)}
+        <SlideOverDrawer
+          open
+          onClose={() => setSelected(null)}
+          breakpointClass="xl:hidden"
+          lockOnlyBelowXl
         >
-          <div
-            className="h-full w-full max-w-[380px] overflow-hidden shadow-2xl"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            {detailBody}
-          </div>
-        </div>
+          {detailBody}
+        </SlideOverDrawer>
       )}
 
       {/* Shareable Daily Report */}
@@ -1110,7 +1112,7 @@ export function TasksPage({
               </div>
             </div>
 
-            <pre className="max-h-[46vh] overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-line bg-pale/50 p-3.5 font-sans text-xs leading-relaxed text-ink">
+            <pre className="max-h-[46dvh] overflow-y-auto overscroll-contain whitespace-pre-wrap break-words rounded-xl border border-line bg-pale/50 p-3.5 font-sans text-xs leading-relaxed text-ink">
               {reportText}
             </pre>
 

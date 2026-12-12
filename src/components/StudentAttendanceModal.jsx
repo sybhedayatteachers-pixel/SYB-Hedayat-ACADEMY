@@ -7,10 +7,11 @@ import {
   ChevronRight,
   Clock,
   Edit3,
+  ExternalLink,
   GraduationCap,
   RefreshCw,
 } from 'lucide-react';
-import { prettyDate, todayISO } from '../lib/constants.js';
+import { normalize, prettyDate, todayISO } from '../lib/constants.js';
 import {
   checkTeacherAvailability,
   getStudentAttendanceCalendar,
@@ -61,6 +62,7 @@ function parseYearMonth(dateStr) {
 export function StudentAttendanceModal({
   student,
   data,
+  go,
   initialDate = '',
   initialCoverupForDate = '',
   onMark,
@@ -247,7 +249,23 @@ export function StudentAttendanceModal({
               {student.course || 'Course'}
             </span>
             <span className="text-muted">
-              Regular teacher: <b className="text-ink">{student.teacher || 'Unassigned'}</b>
+              Regular teacher:{' '}
+              {student.teacher && go ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const q = normalize(student.teacher);
+                    const matched = (data?.teachers || []).find((t) => normalize(t.name) === q);
+                    go('Teachers', matched ? { selected: matched } : {});
+                    onClose?.();
+                  }}
+                  className="font-bold text-brand underline-offset-2 hover:underline"
+                >
+                  {student.teacher}
+                </button>
+              ) : (
+                <b className="text-ink">{student.teacher || 'Unassigned'}</b>
+              )}
             </span>
             <span className="text-muted">
               Class days:{' '}
@@ -264,6 +282,18 @@ export function StudentAttendanceModal({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {go && student?.id && (
+              <button
+                type="button"
+                onClick={() => {
+                  go('Students', { selected: student });
+                  onClose?.();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-line bg-white px-2.5 py-1 text-[11px] font-semibold text-brand transition hover:border-brand/30 hover:bg-mint/40"
+              >
+                Open Student Profile <ExternalLink size={11} />
+              </button>
+            )}
             {overallSummary?.attendanceRate != null && (
               <Badge status={overallSummary.attendanceRate >= 80 ? 'Present' : 'Pending'}>
                 {overallSummary.attendanceRate}% overall attendance
@@ -751,7 +781,7 @@ export function StudentAttendanceModal({
                   )}
                 </div>
 
-                <div className="mt-2 max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                <div className="mt-2 max-h-40 space-y-1.5 overflow-y-auto overscroll-contain pr-1">
                   {calendar.coverupLedger.missedItems.map(({ session: m, coverup, status }) => (
                     <div
                       key={m.id}

@@ -923,15 +923,6 @@ export function InviteModal({ onInvite, onClose }) {
             Invitations are sent securely to authorized staff members. Public sign-ups remain disabled.
           </span>
         </div>
-        {['students', 'demos', 'intake'].includes(table) && (
-          <datalist id="academy-plans-list">
-            {ACADEMY_FEE_PLANS.map((p) => (
-              <option key={p.label} value={p.label}>
-                {p.formatted}
-              </option>
-            ))}
-          </datalist>
-        )}
       </form>
     </ModalShell>
   );

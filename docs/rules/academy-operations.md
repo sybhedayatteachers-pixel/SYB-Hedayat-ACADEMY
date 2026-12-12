@@ -55,3 +55,12 @@
   - `Demos` <-> `Leads` <-> `Intake` <-> `Students` (on enrollment)
   - `Teachers` rename/edit -> cascades across `Students`, `Intake`, `Slots`, `Sessions`, `Leads`, `Demos`, `Zoom`, `Tasks`, and `Events`
   - Every `students`, `demos`, `intake`, `slots` mutation or delete re-runs `syncEnrollmentAndDemoTasks` immediately.
+
+## 6. SYB Agent Capability Parity & Action Sync (Mandatory Checklist)
+
+Whenever any feature, business rule, record field, or workflow improvement is added or updated in the app, the **SYB Agent** (`src/lib/aiEngine.js`) **must** be upgraded in the exact same task using these 4 checks:
+
+1. **Snapshot Visibility (`aiDataSnapshot`)**: Expose every newly added/changed field, status, and derived summary (e.g. `email`, `makeupForDate`, `followUps`, `coverupsOverview`, task `checklist`) so the agent sees the real live state.
+2. **Prompt & Rule Guidance (`buildSystemPrompt`)**: Document the new behavior, constraints, validation rules, and exact `academy-action` schema so the AI knows how to carry out the workflow accurately.
+3. **Executable Actions (`describeAiAction` + `executeAiAction`)**: Wire real `syncEngine.js` mutations (never mock or drop requests silently), keep all summaries and action descriptions using proper human names, and return `{ ok: false, data, summary }` on invalid/unsupported requests so the AI never falsely claims "done".
+4. **Verification**: Exercise every new or updated AI action directly via `executeAiAction` (and check `describeAiAction` + `aiDataSnapshot`) before reporting completion.

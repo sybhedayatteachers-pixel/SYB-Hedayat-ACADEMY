@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
@@ -14,6 +14,7 @@ import {
   Trash2,
   UserCheck,
   Video,
+  Wallet,
   X,
 } from 'lucide-react';
 import { TABLES, buildPaymentShareText, fmtFee, normalize, prettyDate, todayISO } from '../lib/constants.js';
@@ -26,13 +27,14 @@ import {
   getTeacherSummary,
   isPaymentConfirmed,
 } from '../lib/syncEngine.js';
-import { Badge, Button, CopyChip, TimeTag } from './ui.jsx';
+import { Badge, Button, CopyChip, SlideOverDrawer, TimeTag } from './ui.jsx';
 import { usePermissions, canRemoveMember } from '../lib/permissions.js';
 
 export function RecordDetail({
   table,
   row,
   data,
+  go,
   setModal,
   onDelete,
   onRemoveMember,
@@ -51,6 +53,7 @@ export function RecordDetail({
   const [copiedPayment, setCopiedPayment] = useState(false);
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [copiedDemoInfo, setCopiedDemoInfo] = useState(false);
+  const bodyScrollRef = useRef(null);
 
   const studentSummary = useMemo(
     () => (table === 'students' ? getStudentSummary(row, data) : null),
@@ -85,18 +88,62 @@ export function RecordDetail({
     [table, row, data]
   );
 
-  React.useEffect(() => {
+  useEffect(() => {
     setConfirmDelete(false);
+    if (bodyScrollRef.current) bodyScrollRef.current.scrollTop = 0;
   }, [row?.id, table]);
 
   if (!row) return null;
   const cfg = TABLES[table];
   const displayName = row.name || row.person || row.studentName || row.id;
 
+  const findTeacher = (name) => {
+    const q = normalize(name);
+    return q ? (data?.teachers || []).find((t) => normalize(t.name) === q) : null;
+  };
+  const findStudent = (nameOrId) => {
+    const q = normalize(nameOrId);
+    if (!q) return null;
+    return (data?.students || []).find((s) => normalize(s.id) === q || normalize(s.name) === q) || null;
+  };
+  const findDemo = (nameOrId) => {
+    const q = normalize(nameOrId);
+    if (!q) return null;
+    return (data?.demos || []).find((d) => normalize(d.id) === q || normalize(d.name) === q) || null;
+  };
+  const openTeacher = (name) => {
+    if (!name || !go) return;
+    const matched = findTeacher(name);
+    go('Teachers', matched ? { selected: matched } : {});
+  };
+  const openStudent = (nameOrId) => {
+    if (!nameOrId || !go) return;
+    const matched = findStudent(nameOrId);
+    go('Students', matched ? { selected: matched } : {});
+  };
+  const openZoom = (zoomId) => {
+    if (!zoomId || !go) return;
+    const q = normalize(zoomId);
+    const matched = (data?.zoom || []).find((z) => normalize(z.id) === q || normalize(z.meeting) === q);
+    go('Zoom Accounts', matched ? { selected: matched } : {});
+  };
+  const openRelatedPerson = (name) => {
+    if (!name || !go) return;
+    const st = findStudent(name);
+    if (st) return go('Students', { selected: st });
+    const dm = findDemo(name);
+    go('Demos', dm ? { selected: dm } : {});
+  };
+  const openTask = (task) => {
+    if (!task || !go) return;
+    go('Tasks', { selected: task });
+  };
+  const matchedDemoStudent = table === 'demos' ? findStudent(row.name) : null;
+
   const content = (
-    <div className="flex h-full min-h-0 flex-col bg-white">
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-line px-4 py-3">
+      <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[11px] font-bold uppercase tracking-widest text-muted">
           Details
         </span>
@@ -111,7 +158,10 @@ export function RecordDetail({
       </div>
 
       {/* Scrollable Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5">
+      <div
+        ref={bodyScrollRef}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 pb-8"
+      >
         {/* Identity */}
         <div className="text-center">
           <div className="mx-auto mb-3 grid size-12 place-items-center rounded-full bg-mint text-lg font-bold text-brand">
@@ -121,115 +171,11 @@ export function RecordDetail({
           <span className="mt-0.5 block text-xs text-muted">
             {row.id} · {cfg.singular}
           </span>
-          <div className="mt-3 flex flex-col items-stretch gap-2">
+          <div className="mt-3 space-y-2">
             <div className="flex justify-center">
               <Badge status={row.status || 'Active'}>{row.status || 'Active'}</Badge>
             </div>
-            {canModifyThisRecord && (
-              <Button
-                size="sm"
-                variant="secondary"
-                className="w-full"
-                onClick={() => setModal({ type: 'record', table, record: row })}
-              >
-                Edit
-              </Button>
-            )}
-            {askPrompt && (
-              <Button
-                size="sm"
-                variant="soft"
-                className="w-full"
-                onClick={() =>
-                  askPrompt(`Review ${cfg.singular} "${displayName}" (${row.id}) for fee status, attendance, schedule, and pending follow-ups.`)
-                }
-              >
-                <Sparkles size={13} /> Ask Assistant
-              </Button>
-            )}
-            {row.email && ['students', 'demos', 'leads', 'intake'].includes(table) && (
-              <Button
-                size="sm"
-                variant="secondary"
-                className="w-full"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(String(row.email));
-                    setCopiedEmail(true);
-                    setTimeout(() => setCopiedEmail(false), 1800);
-                  } catch {
-                    // Ignore clipboard block
-                  }
-                }}
-              >
-                {copiedEmail ? <Check size={13} /> : <Copy size={13} />}
-                {copiedEmail ? 'Copied Email' : 'Copy Email'}
-              </Button>
-            )}
-            {['students', 'demos', 'leads'].includes(table) && (
-              <Button
-                size="sm"
-                variant="secondary"
-                className="w-full"
-                onClick={async () => {
-                  const text = buildPaymentShareText({
-                    studentName: row.name,
-                    plan: row.plan,
-                    fee: row.fee,
-                    includePlans: true,
-                    includeAccount: true,
-                  });
-                  try {
-                    await navigator.clipboard.writeText(text);
-                    setCopiedPayment(true);
-                    setTimeout(() => setCopiedPayment(false), 1800);
-                  } catch {
-                    // Ignore clipboard block
-                  }
-                }}
-              >
-                {copiedPayment ? <Check size={13} /> : <Copy size={13} />}
-                {copiedPayment ? 'Copied Payment Info' : 'Copy Payment Info'}
-              </Button>
-            )}
-            {table === 'demos' && (
-              <Button
-                size="sm"
-                variant="secondary"
-                className="w-full"
-                title="Copy complete demo details formatted for WhatsApp or any app"
-                onClick={async () => {
-                  const ok = await copyFormattedContent(buildDemoShareContent(row));
-                  if (ok) {
-                    setCopiedDemoInfo(true);
-                    setTimeout(() => setCopiedDemoInfo(false), 1800);
-                  }
-                }}
-              >
-                {copiedDemoInfo ? <Check size={13} /> : <Copy size={13} />}
-                {copiedDemoInfo ? 'Copied Demo Info' : 'Copy Demo Info'}
-              </Button>
-            )}
-            {table === 'students' && onOpenStudentCalendar && (
-              <Button
-                size="sm"
-                variant="soft"
-                className="w-full"
-                onClick={() => onOpenStudentCalendar(row)}
-              >
-                <CalendarDays size={13} /> Attendance Calendar
-              </Button>
-            )}
-            {table === 'students' && row.status === 'Enrolled' && !isPaymentConfirmed(row.payment) && onMoveToFollowUp && canEdit && (
-              <Button
-                size="sm"
-                variant="soft"
-                className="w-full"
-                onClick={() => onMoveToFollowUp({ studentId: row.id, name: row.name })}
-              >
-                <PhoneCall size={13} /> Move to Follow-ups
-              </Button>
-            )}
+
             {table === 'students' && row.status === 'Follow-up' && onConfirmPaymentAndEnroll && canEdit && (
               <Button
                 size="sm"
@@ -246,57 +192,181 @@ export function RecordDetail({
                 <UserCheck size={13} /> Confirm Payment &amp; Enroll
               </Button>
             )}
-            <Button
-              size="sm"
-              variant="ghost"
-              className="w-full"
-              onClick={() =>
-                setModal({
-                  type: 'record',
-                  table: 'tasks',
-                  record: {
-                    title: `Follow up: ${displayName}`,
-                    category:
-                      table === 'demos'
-                        ? 'Demo Follow-up'
-                        : table === 'students'
-                          ? 'Enrollment'
-                          : 'Operations',
-                    priority: 'High',
-                    status: 'To Do',
-                    dueDate: todayISO(),
-                    assignee: row.teacher || 'Admin',
-                    linkedTable: table,
-                    linkedId: row.id,
-                    linkedName: displayName,
-                  },
-                })
-              }
-            >
-              <CheckSquare size={13} /> + Task
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="w-full"
-              onClick={() =>
-                setModal({
-                  type: 'record',
-                  table: 'events',
-                  record: {
-                    title: `${cfg.singular}: ${displayName}`,
-                    category: 'Follow-up',
-                    date: row.date || row.followup || todayISO(),
-                    time: row.time || '17:00',
-                    status: 'Scheduled',
-                    teacher: table === 'teachers' ? row.name : row.teacher || '',
-                    student: table === 'students' || table === 'demos' ? row.name : '',
-                  },
-                })
-              }
-            >
-              <CalendarPlus size={13} /> + Event
-            </Button>
+
+            {table === 'students' && onOpenStudentCalendar && (
+              <Button
+                size="sm"
+                variant="soft"
+                className="w-full"
+                onClick={() => onOpenStudentCalendar(row)}
+              >
+                <CalendarDays size={13} /> Attendance Calendar
+              </Button>
+            )}
+
+            {(canModifyThisRecord || askPrompt) && (
+              <div className={`grid gap-1.5 ${canModifyThisRecord && askPrompt ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                {canModifyThisRecord && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="w-full"
+                    onClick={() => setModal({ type: 'record', table, record: row })}
+                  >
+                    Edit
+                  </Button>
+                )}
+                {askPrompt && (
+                  <Button
+                    size="sm"
+                    variant="soft"
+                    className="w-full"
+                    onClick={() =>
+                      askPrompt(`Review ${cfg.singular} "${displayName}" (${row.id}) for fee status, attendance, schedule, and pending follow-ups.`)
+                    }
+                  >
+                    <Sparkles size={13} /> Ask Assistant
+                  </Button>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {['students', 'demos', 'leads'].includes(table) && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="w-full"
+                  onClick={async () => {
+                    const text = buildPaymentShareText({
+                      studentName: row.name,
+                      plan: row.plan,
+                      fee: row.fee,
+                      includePlans: true,
+                      includeAccount: true,
+                    });
+                    try {
+                      await navigator.clipboard.writeText(text);
+                      setCopiedPayment(true);
+                      setTimeout(() => setCopiedPayment(false), 1800);
+                    } catch {
+                      // Ignore clipboard block
+                    }
+                  }}
+                >
+                  {copiedPayment ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedPayment ? 'Copied Pay' : 'Payment Info'}
+                </Button>
+              )}
+              {row.email && ['students', 'demos', 'leads', 'intake'].includes(table) && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="w-full"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(String(row.email));
+                      setCopiedEmail(true);
+                      setTimeout(() => setCopiedEmail(false), 1800);
+                    } catch {
+                      // Ignore clipboard block
+                    }
+                  }}
+                >
+                  {copiedEmail ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedEmail ? 'Copied Email' : 'Copy Email'}
+                </Button>
+              )}
+              {table === 'demos' && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="w-full"
+                  title="Copy complete demo details formatted for WhatsApp or any app"
+                  onClick={async () => {
+                    const ok = await copyFormattedContent(buildDemoShareContent(row));
+                    if (ok) {
+                      setCopiedDemoInfo(true);
+                      setTimeout(() => setCopiedDemoInfo(false), 1800);
+                    }
+                  }}
+                >
+                  {copiedDemoInfo ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedDemoInfo ? 'Copied Demo' : 'Demo Info'}
+                </Button>
+              )}
+              {table === 'students' && row.status === 'Enrolled' && !isPaymentConfirmed(row.payment) && onMoveToFollowUp && canEdit && (
+                <Button
+                  size="sm"
+                  variant="soft"
+                  className="w-full"
+                  onClick={() => onMoveToFollowUp({ studentId: row.id, name: row.name })}
+                >
+                  <PhoneCall size={13} /> Follow-up
+                </Button>
+              )}
+              {table === 'teachers' && go && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => go('Teacher Payouts')}
+                >
+                  <Wallet size={13} /> View Payouts
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                className="w-full border border-line/80"
+                onClick={() =>
+                  setModal({
+                    type: 'record',
+                    table: 'tasks',
+                    record: {
+                      title: `Follow up: ${displayName}`,
+                      category:
+                        table === 'demos'
+                          ? 'Demo Follow-up'
+                          : table === 'students'
+                            ? 'Enrollment'
+                            : 'Operations',
+                      priority: 'High',
+                      status: 'To Do',
+                      dueDate: todayISO(),
+                      assignee: row.teacher || 'Admin',
+                      linkedTable: table,
+                      linkedId: row.id,
+                      linkedName: displayName,
+                    },
+                  })
+                }
+              >
+                <CheckSquare size={13} /> + Task
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="w-full border border-line/80"
+                onClick={() =>
+                  setModal({
+                    type: 'record',
+                    table: 'events',
+                    record: {
+                      title: `${cfg.singular}: ${displayName}`,
+                      category: 'Follow-up',
+                      date: row.date || row.followup || todayISO(),
+                      time: row.time || '17:00',
+                      status: 'Scheduled',
+                      teacher: table === 'teachers' ? row.name : row.teacher || '',
+                      student: table === 'students' || table === 'demos' ? row.name : '',
+                    },
+                  })
+                }
+              >
+                <CalendarPlus size={13} /> + Event
+              </Button>
+            </div>
           </div>
         </div>
 
@@ -316,7 +386,25 @@ export function RecordDetail({
           <div className="mt-4 rounded-xl border border-brand-2/20 bg-[#edf2f2] p-3 text-xs text-ink">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <b className="font-bold text-brand-2">
-                {row.relationType || 'Family'}{row.relatedTo ? ` of ${row.relatedTo}` : ''}
+                {row.relationType || 'Family'}
+                {row.relatedTo ? (
+                  <>
+                    {' '}of{' '}
+                    {go ? (
+                      <button
+                        type="button"
+                        onClick={() => openRelatedPerson(row.relatedTo)}
+                        className="underline decoration-brand-2/50 underline-offset-2 hover:text-brand"
+                      >
+                        {row.relatedTo}
+                      </button>
+                    ) : (
+                      row.relatedTo
+                    )}
+                  </>
+                ) : (
+                  ''
+                )}
               </b>
               <Badge status={row.studyTogether && row.sharedConfirmed ? 'Shared' : 'Neutral'}>
                 {row.studyTogether && row.sharedConfirmed ? 'Studying Together' : 'Studying Separately'}
@@ -339,7 +427,18 @@ export function RecordDetail({
 
         {table === 'students' && studentChecklist && !studentChecklist.isComplete && (
           <div className="mt-4 rounded-xl border border-gold/30 bg-[#fbf7ec] p-3 text-xs text-gold">
-            <b className="block font-bold">Needs attention (tracked in Tasks)</b>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <b className="font-bold">Needs attention (tracked in Tasks)</b>
+              {go && (
+                <button
+                  type="button"
+                  onClick={() => go('Tasks')}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold underline underline-offset-2 hover:text-ink"
+                >
+                  View in Tasks <ExternalLink size={10} />
+                </button>
+              )}
+            </div>
             <ul className="mt-1 list-disc pl-4 text-[11px]">
               {studentChecklist.paymentPending && (
                 <li>Confirm payment status (currently {row.payment || 'Pending'})</li>
@@ -368,45 +467,78 @@ export function RecordDetail({
                 </Badge>
               )}
             </div>
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-lg border border-line bg-white py-2">
-                <b className="block font-display text-sm text-brand">{studentSummary.present}</b>
-                <span className="text-[10px] text-muted">Present</span>
+            {onOpenStudentCalendar ? (
+              <button
+                type="button"
+                onClick={() => onOpenStudentCalendar(row)}
+                title="Open student attendance calendar"
+                className="grid w-full grid-cols-3 gap-2 text-center transition hover:opacity-90"
+              >
+                <div className="rounded-lg border border-line bg-white py-2">
+                  <b className="block font-display text-sm text-brand">{studentSummary.present}</b>
+                  <span className="text-[10px] text-muted">Present</span>
+                </div>
+                <div className="rounded-lg border border-line bg-white py-2">
+                  <b className="block font-display text-sm text-danger">{studentSummary.absent}</b>
+                  <span className="text-[10px] text-muted">Absent</span>
+                </div>
+                <div className="rounded-lg border border-line bg-white py-2">
+                  <b className="block font-display text-sm text-gold">{studentSummary.pendingCount}</b>
+                  <span className="text-[10px] text-muted">Pending</span>
+                </div>
+              </button>
+            ) : (
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-lg border border-line bg-white py-2">
+                  <b className="block font-display text-sm text-brand">{studentSummary.present}</b>
+                  <span className="text-[10px] text-muted">Present</span>
+                </div>
+                <div className="rounded-lg border border-line bg-white py-2">
+                  <b className="block font-display text-sm text-danger">{studentSummary.absent}</b>
+                  <span className="text-[10px] text-muted">Absent</span>
+                </div>
+                <div className="rounded-lg border border-line bg-white py-2">
+                  <b className="block font-display text-sm text-gold">{studentSummary.pendingCount}</b>
+                  <span className="text-[10px] text-muted">Pending</span>
+                </div>
               </div>
-              <div className="rounded-lg border border-line bg-white py-2">
-                <b className="block font-display text-sm text-danger">{studentSummary.absent}</b>
-                <span className="text-[10px] text-muted">Absent</span>
-              </div>
-              <div className="rounded-lg border border-line bg-white py-2">
-                <b className="block font-display text-sm text-gold">{studentSummary.pendingCount}</b>
-                <span className="text-[10px] text-muted">Pending</span>
-              </div>
-            </div>
+            )}
             <div>
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                 <span className="text-[11px] font-semibold text-muted">
                   Weekly Classes ({studentSummary.slots.length})
                 </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setModal({
-                      type: 'record',
-                      table: 'slots',
-                      record: {
-                        studentId: row.id,
-                        studentName: row.name,
-                        teacher: row.teacher || '',
-                        time: row.time || '',
-                        status: 'Active',
-                        from: todayISO(),
-                      },
-                    })
-                  }
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-2 hover:text-brand"
-                >
-                  <Plus size={12} /> Add class
-                </button>
+                <div className="flex items-center gap-2.5">
+                  {go && (
+                    <button
+                      type="button"
+                      onClick={() => go('Schedule', { scheduleTab: 'Weekly' })}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted hover:text-brand hover:underline"
+                    >
+                      Full Schedule
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setModal({
+                        type: 'record',
+                        table: 'slots',
+                        record: {
+                          studentId: row.id,
+                          studentName: row.name,
+                          teacher: row.teacher || '',
+                          time: row.time || '',
+                          status: 'Active',
+                          from: todayISO(),
+                        },
+                      })
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-2 hover:text-brand"
+                  >
+                    <Plus size={12} /> Add class
+                  </button>
+                </div>
               </div>
               {studentSummary.slots.length === 0 ? (
                 <p className="text-xs text-muted">No weekly classes assigned yet.</p>
@@ -418,11 +550,32 @@ export function RecordDetail({
                       className="rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <b className="min-w-0 truncate font-semibold text-ink">{sl.weekday}</b>
+                        {canEdit ? (
+                          <button
+                            type="button"
+                            onClick={() => setModal({ type: 'record', table: 'slots', record: sl })}
+                            className="min-w-0 truncate text-left font-semibold text-ink hover:text-brand hover:underline"
+                            title="Edit weekly class"
+                          >
+                            {sl.weekday}
+                          </button>
+                        ) : (
+                          <b className="min-w-0 truncate font-semibold text-ink">{sl.weekday}</b>
+                        )}
                         <Badge status={sl.status}>{sl.status}</Badge>
                       </div>
                       <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-muted">
-                        <span className="min-w-0 truncate">{sl.teacher || 'No teacher'}</span>
+                        {sl.teacher && go ? (
+                          <button
+                            type="button"
+                            onClick={() => openTeacher(sl.teacher)}
+                            className="min-w-0 truncate text-left text-brand-2 hover:text-brand hover:underline"
+                          >
+                            {sl.teacher}
+                          </button>
+                        ) : (
+                          <span className="min-w-0 truncate">{sl.teacher || 'No teacher'}</span>
+                        )}
                         <TimeTag t={sl.time} compact />
                       </div>
                     </div>
@@ -481,14 +634,25 @@ export function RecordDetail({
                   Assigned Students
                 </span>
                 <div className="flex flex-wrap gap-1.5">
-                  {teacherSummary.students.map((st) => (
-                    <span
-                      key={st.id}
-                      className="rounded-md border border-line bg-white px-2 py-1 text-[11px] font-medium text-ink"
-                    >
-                      {st.name}
-                    </span>
-                  ))}
+                  {teacherSummary.students.map((st) =>
+                    go ? (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => openStudent(st.id || st.name)}
+                        className="rounded-md border border-line bg-white px-2 py-1 text-[11px] font-medium text-brand-2 transition hover:border-brand/30 hover:bg-mint/40 hover:text-brand"
+                      >
+                        {st.name}
+                      </button>
+                    ) : (
+                      <span
+                        key={st.id}
+                        className="rounded-md border border-line bg-white px-2 py-1 text-[11px] font-medium text-ink"
+                      >
+                        {st.name}
+                      </span>
+                    )
+                  )}
                 </div>
               </div>
             )}
@@ -535,6 +699,45 @@ export function RecordDetail({
                     <TimeTag t={row[key]} />
                   ) : key === 'fee' ? (
                     fmtFee(row[key])
+                  ) : ['teacher', 'backup1', 'backup2', 'backup3'].includes(key) && table !== 'teachers' && go ? (
+                    <button
+                      type="button"
+                      onClick={() => openTeacher(row[key])}
+                      className="inline-flex items-center gap-1 text-left text-brand underline-offset-2 hover:underline"
+                    >
+                      <span>{row[key]}</span>
+                      <ExternalLink size={11} className="shrink-0" />
+                    </button>
+                  ) : ['student', 'studentName'].includes(key) && table !== 'students' && go ? (
+                    <button
+                      type="button"
+                      onClick={() => openStudent(row[key])}
+                      className="inline-flex items-center gap-1 text-left text-brand underline-offset-2 hover:underline"
+                    >
+                      <span>{row[key]}</span>
+                      <ExternalLink size={11} className="shrink-0" />
+                    </button>
+                  ) : key === 'relatedTo' && go ? (
+                    <button
+                      type="button"
+                      onClick={() => openRelatedPerson(row[key])}
+                      className="inline-flex items-center gap-1 text-left text-brand underline-offset-2 hover:underline"
+                    >
+                      <span>{row[key]}</span>
+                      <ExternalLink size={11} className="shrink-0" />
+                    </button>
+                  ) : key === 'zoom' && table !== 'zoom' && go ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openZoom(row[key])}
+                        className="inline-flex items-center gap-1 text-left text-brand underline-offset-2 hover:underline"
+                      >
+                        <span>{row[key]}</span>
+                        <ExternalLink size={11} className="shrink-0" />
+                      </button>
+                      <CopyChip value={row[key]} label="Copy" />
+                    </div>
                   ) : ['contact', 'whatsapp', 'email', 'zoom', 'webAccount'].includes(key) ||
                     (table === 'zoom' && ['id', 'meeting'].includes(key)) ? (
                     <CopyChip value={row[key]} />
@@ -562,12 +765,24 @@ export function RecordDetail({
           <div className="mt-5 rounded-xl border border-line bg-pale/50 p-3">
             <b className="block text-xs font-bold text-ink">Open linked tasks ({linkedTasks.length})</b>
             <div className="mt-2 space-y-1.5">
-              {linkedTasks.map((tk) => (
-                <div key={tk.id} className="flex items-center justify-between gap-2 rounded-lg border border-line bg-white px-2.5 py-1.5 text-[11px]">
-                  <span className="truncate font-medium text-ink">{tk.title}</span>
-                  <Badge status={tk.priority} className="px-1.5 py-0 text-[10px]">{tk.priority}</Badge>
-                </div>
-              ))}
+              {linkedTasks.map((tk) =>
+                go ? (
+                  <button
+                    key={tk.id}
+                    type="button"
+                    onClick={() => openTask(tk)}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-line bg-white px-2.5 py-1.5 text-left text-[11px] transition hover:border-brand/30 hover:bg-mint/25"
+                  >
+                    <span className="truncate font-medium text-ink">{tk.title}</span>
+                    <Badge status={tk.priority} className="px-1.5 py-0 text-[10px]">{tk.priority}</Badge>
+                  </button>
+                ) : (
+                  <div key={tk.id} className="flex items-center justify-between gap-2 rounded-lg border border-line bg-white px-2.5 py-1.5 text-[11px]">
+                    <span className="truncate font-medium text-ink">{tk.title}</span>
+                    <Badge status={tk.priority} className="px-1.5 py-0 text-[10px]">{tk.priority}</Badge>
+                  </div>
+                )
+              )}
             </div>
           </div>
         )}
@@ -601,7 +816,7 @@ export function RecordDetail({
                 </div>
               ))}
             </div>
-            {row.enrollment !== 'Enrolled' && (
+            {row.enrollment !== 'Enrolled' ? (
               <div className="space-y-2">
                 {onEnrollFromDemo && (
                   <Button
@@ -623,7 +838,36 @@ export function RecordDetail({
                       <PhoneCall size={15} /> Move to Follow-ups
                     </Button>
                   )}
+                {row.enrollment === 'Follow-up' && go && (
+                  <Button
+                    variant="secondary"
+                    className="w-full"
+                    onClick={() => go('Follow-ups')}
+                  >
+                    <PhoneCall size={15} /> Open Follow-ups
+                  </Button>
+                )}
+                {matchedDemoStudent && go && (
+                  <Button
+                    variant="soft"
+                    className="w-full"
+                    onClick={() => go('Students', { selected: matchedDemoStudent })}
+                  >
+                    <ExternalLink size={14} /> Open Student Profile
+                  </Button>
+                )}
               </div>
+            ) : (
+              matchedDemoStudent &&
+              go && (
+                <Button
+                  variant="soft"
+                  className="w-full"
+                  onClick={() => go('Students', { selected: matchedDemoStudent })}
+                >
+                  <ExternalLink size={14} /> Open Student Profile
+                </Button>
+              )
             )}
           </div>
         )}
@@ -701,22 +945,14 @@ export function RecordDetail({
   return (
     <>
       {/* Desktop Sticky Sidebar Panel */}
-      <aside className="sticky top-20 hidden h-[calc(100vh-100px)] overflow-hidden rounded-xl border border-line bg-white shadow-[0_2px_12px_rgba(23,77,63,0.05)] xl:block">
+      <aside className="sticky top-20 hidden h-[calc(100dvh-156px)] min-h-[320px] flex-col overflow-hidden rounded-xl border border-line bg-white shadow-[0_2px_12px_rgba(23,77,63,0.05)] xl:flex">
         {content}
       </aside>
 
       {/* Mobile / Tablet Slide-Over Drawer */}
-      <div
-        className="fixed inset-0 z-40 flex justify-end bg-ink/35 backdrop-blur-[1px] xl:hidden"
-        onMouseDown={onClose}
-      >
-        <div
-          className="h-full w-full max-w-[380px] overflow-hidden shadow-2xl"
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          {content}
-        </div>
-      </div>
+      <SlideOverDrawer open onClose={onClose} breakpointClass="xl:hidden" lockOnlyBelowXl>
+        {content}
+      </SlideOverDrawer>
     </>
   );
 }

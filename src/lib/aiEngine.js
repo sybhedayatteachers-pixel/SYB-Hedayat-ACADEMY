@@ -9,12 +9,15 @@ import {
   todayISO,
 } from './constants.js';
 import {
+  addTaskChecklistItem,
+  approveReviewSlot,
   assignZoomAccounts,
   auditAndRepairDatabase,
   confirmPaymentAndEnroll,
   convertLeadToDemo,
   deleteRecordSynced,
   enrollStudentFromDemo,
+  findStudentFor,
   getAllCoverupOverview,
   getAutoOperationalTasks,
   getDaySessions,
@@ -28,9 +31,40 @@ import {
   markSessionFields,
   moveToFollowUp,
   scheduleCoverupClass,
+  toggleSessionConducted,
+  toggleTaskChecklistItem,
   toggleTaskStatus,
+  updateFollowUpDetails,
   upsertRecord,
 } from './syncEngine.js';
+
+function resolveSessionTarget(data, { sessionId, studentName, date } = {}) {
+  const targetDate = date || todayISO();
+  const dayRows = getDaySessions(targetDate, data);
+  return (
+    (sessionId && (data?.sessions || []).find((s) => s.id === sessionId)) ||
+    (sessionId && dayRows.find((s) => s.id === sessionId)) ||
+    dayRows.find((s) => studentName && normalize(s.name) === normalize(studentName)) ||
+    (data?.sessions || []).find(
+      (s) =>
+        studentName &&
+        normalize(s.name) === normalize(studentName) &&
+        (!date || s.date === date)
+    ) ||
+    null
+  );
+}
+
+function resolvePersonLabel(data, action = {}) {
+  if (action.studentName) return action.studentName;
+  if (action.name) return action.name;
+  const stu = action.studentId ? findStudentFor(data?.students || [], action.studentId) : null;
+  if (stu?.name) return stu.name;
+  const demo = action.demoId ? (data?.demos || []).find((d) => d.id === action.demoId) : null;
+  if (demo?.name) return demo.name;
+  const lead = action.leadId ? (data?.leads || []).find((l) => l.id === action.leadId) : null;
+  return lead?.name || 'selected student';
+}
 
 const PHONE_TABLES = new Set(['demos', 'students', 'intake', 'leads', 'teachers']);
 
@@ -145,7 +179,7 @@ export function aiDataSnapshot(data, context = {}) {
       pendingCoverupsCount: coverupOverview.counts.needsCoverup,
       scheduledCoverupsCount: coverupOverview.counts.scheduled,
     },
-    students: cap(data.students, 100).map(({ id, name, course, teacher, joined, status, plan, days, time, payment, paymentAmount, fee, zoom, roll, relatedTo, relationType, studyTogether }) => ({
+    students: cap(data.students, 100).map(({ id, name, course, teacher, joined, status, plan, days, time, payment, paymentAmount, paymentDate, fee, email, contact, whatsapp, followup, zoom, roll, relatedTo, relationType, studyTogether }) => ({
       id,
       name,
       course,
@@ -157,7 +191,12 @@ export function aiDataSnapshot(data, context = {}) {
       time,
       payment,
       paymentAmount,
+      paymentDate,
       fee,
+      email,
+      contact,
+      whatsapp,
+      followup,
       zoom,
       roll,
       relatedTo,
@@ -198,12 +237,13 @@ export function aiDataSnapshot(data, context = {}) {
     sessions: cap(
       [...overdue, ...(data.sessions || []).filter((s) => !overdue.some((o) => o.id === s.id))],
       90
-    ).map(({ id, student, name, type, date, time, teacher, status, studentMark, teacherMark, conducted, reviewed, bookingCheck }) => ({
+    ).map(({ id, student, name, type, date, makeupForDate, time, teacher, status, studentMark, teacherMark, conducted, reviewed, bookingCheck, notes }) => ({
       id,
       student,
       name,
       type,
       date,
+      makeupForDate,
       time,
       teacher,
       status,
@@ -212,8 +252,9 @@ export function aiDataSnapshot(data, context = {}) {
       conducted: Boolean(conducted),
       reviewed: Boolean(reviewed),
       bookingCheck,
+      notes,
     })),
-    demos: cap(data.demos, 70).map(({ id, name, date, time, course, teacher, status, enrollment, payment, paymentAmount, fee, plan, days, relatedTo, relationType, studyTogether }) => ({
+    demos: cap(data.demos, 70).map(({ id, name, date, time, course, teacher, status, enrollment, payment, paymentAmount, fee, plan, days, contact, whatsapp, followup, relatedTo, relationType, studyTogether, notes }) => ({
       id,
       name,
       date,
@@ -227,22 +268,30 @@ export function aiDataSnapshot(data, context = {}) {
       fee,
       plan,
       days,
+      contact,
+      whatsapp,
+      followup,
       relatedTo,
       relationType,
       studyTogether: Boolean(studyTogether),
+      notes,
     })),
-    leads: cap(data.leads, 70).map(({ id, name, course, source, status, teacher, created, demoId }) => ({
+    leads: cap(data.leads, 70).map(({ id, name, course, source, status, teacher, contact, whatsapp, email, created, demoId, notes }) => ({
       id,
       name,
       course,
       source,
       status,
       teacher,
+      contact,
+      whatsapp,
+      email,
       created,
       demoId,
+      notes,
     })),
     zoom: cap(data.zoom, 80).map(({ id, person, type, status }) => ({ id, person, type, status })),
-    tasks: cap(data.tasks, 60).map(({ id, title, category, priority, status, dueDate, dueTime, assignee, linkedTable, linkedName }) => ({
+    tasks: cap(data.tasks, 60).map(({ id, title, category, priority, status, dueDate, dueTime, assignee, linkedTable, linkedName, checklist }) => ({
       id,
       title,
       category,
@@ -253,6 +302,11 @@ export function aiDataSnapshot(data, context = {}) {
       assignee,
       linkedTable,
       linkedName,
+      checklist: (checklist || []).map(({ id: cid, text, done }) => ({
+        id: cid,
+        text,
+        done: Boolean(done),
+      })),
     })),
     events: cap(data.events, 60).map(({ id, title, category, date, time, end, allDay, status, teacher, student, location }) => ({
       id,
@@ -353,10 +407,10 @@ RESPONSE STYLE (CRITICAL):
 - ALWAYS NAME PEOPLE AND RECORDS: Every time you mention a student, demo, lead, teacher, or task, use their proper human name (e.g. "Ayesha Khan"). Never refer to them by roll number, record ID, or vague wording like "this student" or "this demo". IDs belong only inside action blocks, never in your visible reply.
 - ${canWrite ? "You are the academy admin's operations assistant with full database CRUD rights, not a development or audit tool. Never proactively suggest database audits or sync checks; instead proactively suggest admin tasks: pending student fees, follow-ups, demo bookings, and today's/week's class schedule." : 'You are the academy admin\'s operations assistant in READ-ONLY mode: nobody authorized is signed in. You may read, search, summarize, and explain academy records, but you must NEVER create, update, delete, or mark any record (especially tasks), and you must NEVER emit an academy-action block. If asked to make a change, briefly say the admin must sign in with an authorized account first.'}
 - TEACHER CONFLICT RULE: Never assign a teacher to a regular class, demo, or coverup class when they already have an overlapping regular class (on any day of the student's weekly schedule), demo, or coverup class. Every booking reserves a minimum 1-hour scheduling window from its start time (even for 30-min classes/demos) for error and time management.
-- COVERUP CLASSES: If a student misses a regular class (Absent or Excused), you may schedule a Coverup Class using table "sessions" with {"type":"Coverup","makeupForDate":"YYYY-MM-DD",...}, ONLY when the teacher has a completely free 1-hour window on that date/time (no demo, regular class, or coverup class).
+- COVERUP CLASSES & JOINING-DATE ATTENDANCE: Enrolled attendance starts on the student's joining date — never generate or count classes before it. Whenever a regular class from the joining date onward is missed (Absent or Excused), a Coverup Class task auto-opens in Tasks until covered. Use schedule_coverup_class (never duplicate active coverups for the same missed date) ONLY when the teacher has a completely free 1-hour window on that date/time (no demo, regular class, or coverup class).
 - DEMO SPARE-SLOT EXCEPTION: Strictly for demos (never for regular enrollments or coverup classes), if a regular student is not taking class on that specific date, first propose marking that regular student Absent or Excused for that date, then assign the demo (you can bundle both in a batch_actions block).
 - RELATED / SHARED STUDENTS RULE: Siblings, brothers/sisters, or cousins can record their family relation (relatedTo, relationType). If they study separately, keep the relation recorded and assign different teachers or separate 1-hour windows. Only when they explicitly study together with the same teacher at the exact same start time may they share a teacher — and only after asking the admin to confirm and including relatedTo, relationType, studyTogether:true, relationNotes, and sharedConfirmed:true.
-- DEMO STATUS & ENROLLMENT COMPLETENESS RULE: Every demo's status must be maintained (update past Scheduled demos to Done, Successful, No show, Not joining, or Cancelled). Fee, paymentAmount, plan (classes per week), and days may be pre-captured on a demo optionally, and are REQUIRED upon enrollment along with confirmed payment (Paid/Free). Any unconfirmed/partial payment or missing fee/amount/plan/days automatically creates open tasks in Tasks.
+- DEMO STATUS & ENROLLMENT COMPLETENESS RULE: Every demo's status must be maintained (update past Scheduled demos to Done, Successful, No show, Not joining, or Cancelled). Fee, paymentAmount, plan (classes per week), and days may be pre-captured on a demo optionally, and are REQUIRED upon enrollment along with confirmed payment (Paid/Free) and personal email (optional on demos/follow-ups; missing email on an Enrolled student opens a Medium-priority task until added). Any unconfirmed/partial payment or missing enrollment field automatically creates open tasks in Tasks.
 - FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
 - PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}. Every update or deletion synchronously updates all linked tables and tasks.
 - TEACHER PAYOUT & PUNCTUALITY RULE: Teacher pay is strictly based on conducted regular and coverup classes (both student and teacher present, class conducted — never teacher attendance alone). Demos are tracked as unpaid and excluded from payable counts. Teacher attendance is tracked strictly for punctuality and progress records.
@@ -371,8 +425,12 @@ When the user asks you to create, edit, delete, mark attendance, enroll a studen
 2. When ready to propose a change, explain clearly in plain prose what you prepared, and append EXACTLY ONE fenced block tagged \`\`\`academy-action at the very end of your message:
 
 Supported action schemas:
-- Mark attendance for one session (persisted session ID, or studentName + date):
-  {"action":"mark_attendance","sessionId":"S-...","studentName":"...","date":"YYYY-MM-DD","studentMark":"Present|Absent|Excused","teacherMark":"Present|Absent|Excused","notes":""}
+- Mark attendance (and optionally conducted/reviewed) for one class (session ID, or studentName + date):
+  {"action":"mark_attendance","sessionId":"S-...","studentName":"...","date":"YYYY-MM-DD","studentMark":"Present|Absent|Excused","teacherMark":"Present|Absent|Excused","conducted":true,"reviewed":true,"notes":""}
+- Toggle payable Conducted state on a regular or coverup class (unpaid demos cannot be marked conducted):
+  {"action":"toggle_conducted","sessionId":"S-...","studentName":"...","date":"YYYY-MM-DD"}
+- Approve a Review weekly class into Active status (requires teacher & PKT time):
+  {"action":"approve_slot","slotId":"W-..."}
 - Bulk mark attendance for a date (optional teacher filter):
   {"action":"bulk_mark_attendance","date":"YYYY-MM-DD","teacher":"","studentMark":"Present","teacherMark":"Present"}
 - Add a record (automatically syncs student->slots->sessions->zoom, or adds a task/event/intake):
@@ -381,15 +439,17 @@ Supported action schemas:
   {"action":"update_record","table":"intake|students|demos|leads|teachers|sessions|slots|zoom|tasks|events","id":"...","patch":{...}}
 - Delete a record (cascades cleanup safely):
   {"action":"delete_record","table":"intake|students|demos|leads|teachers|sessions|slots|zoom|tasks|events","id":"...","reason":"..."}
-- Complete a task:
+- Update task status, complete a task, or manage task checklist items:
+  {"action":"update_task_status","id":"T-...","status":"To Do|In Progress|Waiting|Done"}
   {"action":"complete_task","id":"T-..."}
+  {"action":"add_task_checklist_item","taskId":"T-...","text":"..."}
+  {"action":"toggle_task_checklist_item","taskId":"T-...","itemId":"C-..."}
 - Enroll a student directly from a demo (auto-routes to Follow-ups if payment is not Paid/Free):
   {"action":"enroll_from_demo","demoId":"D-...","overrides":{"days":"Monday, Wednesday","time":"18:00","teacher":"..."}}
-- Move an unpaid student or post-demo lead to Follow-ups:
+- Move an unpaid student or post-demo lead to Follow-ups, update follow-up details, confirm payment & enroll, or mark Not Joining:
   {"action":"move_to_followup","name":"...","studentId":"P-...","demoId":"D-...","plan":"4 days a week","fee":"5000","followupDate":"YYYY-MM-DD","notes":"..."}
-- Confirm payment (Paid/Free) and promote a Follow-up into Enrolled Students:
+  {"action":"update_followup","name":"...","studentId":"P-...","demoId":"D-...","followupDate":"YYYY-MM-DD","plan":"...","fee":"...","teacher":"...","course":"...","notes":"..."}
   {"action":"confirm_payment_and_enroll","name":"...","studentId":"P-...","demoId":"D-...","payment":"Paid","fee":"5000","paymentAmount":"5000","plan":"4 days a week","teacher":"...","days":"Monday, Tuesday, Thursday, Friday","time":"18:00"}
-- Mark a Follow-up as Not Joining:
   {"action":"mark_followup_not_joining","name":"...","studentId":"P-...","demoId":"D-...","reason":"..."}
 - Schedule a synced Coverup Class (strictly requires free 1-hour teacher window & prevents duplicate coverups for same missed date):
   {"action":"schedule_coverup_class","studentName":"...","teacher":"...","date":"YYYY-MM-DD","time":"HH:MM","makeupForDate":"YYYY-MM-DD","notes":"..."}
@@ -404,7 +464,7 @@ Supported action schemas:
 
 PHONE NUMBER UPDATES: A person's number lives only in "contact" (contact number) and "whatsapp" (WhatsApp number). Never invent keys like "number", "phone", or "mobile" in a patch - put one given number in both contact and whatsapp unless the admin says they differ.
 
-NEVER CLAIM A CHANGE IS ALREADY SAVED: You cannot write to the academy records yourself - only the admin's "Confirm & Apply" applies a change. If you have not appended an academy-action block, do not say it is done; instead say what you still need (which record and which value). After preparing an action, tell the user to click "Confirm & Apply" below.` : `READ-ONLY MODE (NO WRITE ACCESS):
+NEVER CLAIM A CHANGE IS ALREADY SAVED OR POSSIBLE WITHOUT A REAL ACTION: You cannot write to academy records yourself - only the admin's "Confirm & Apply" applies a change. If an operation is not covered by a supported action above or required info is missing, NEVER pretend it is done or emit an invented action name; explain clearly what is missing or unavailable. After preparing a valid academy-action block, tell the user to click "Confirm & Apply" below.` : `READ-ONLY MODE (NO WRITE ACCESS):
 The visitor is not signed in with an authorized account, so nothing can be added, updated, or deleted - including tasks - and the AI cannot do it on their behalf.
 - Help only with readable work: answer questions, summarize, search, explain records, and draft text they can copy.
 - NEVER emit an academy-action block and NEVER claim a change was made.
@@ -800,11 +860,23 @@ export function describeAiAction(action, data) {
     return res.details?.length ? res.details : [res.summary];
   }
   if (action.action === 'mark_attendance') {
-    const target = action.sessionId || action.studentName || 'selected session';
+    const sess = resolveSessionTarget(data, action);
+    const target = sess?.name || action.studentName || 'selected class';
     const parts = [];
     if (action.studentMark) parts.push(`Student: ${action.studentMark}`);
     if (action.teacherMark) parts.push(`Teacher: ${action.teacherMark}`);
-    return [`Mark attendance for ${target}${action.date ? ` (${action.date})` : ''}: ${parts.join(', ')}`];
+    if (typeof action.conducted === 'boolean') parts.push(action.conducted ? 'Conducted' : 'Not Conducted');
+    if (typeof action.reviewed === 'boolean') parts.push(action.reviewed ? 'Confirmed' : 'Unconfirmed');
+    return [`Mark attendance for ${target}${action.date || sess?.date ? ` (${action.date || sess.date})` : ''}: ${parts.join(', ')}`];
+  }
+  if (action.action === 'toggle_conducted') {
+    const sess = resolveSessionTarget(data, action);
+    const target = sess?.name || action.studentName || 'selected class';
+    return [`Toggle payable Conducted status for ${target}${action.date || sess?.date ? ` (${action.date || sess.date})` : ''}`];
+  }
+  if (action.action === 'approve_slot') {
+    const sl = (data?.slots || []).find((x) => x.id === (action.slotId || action.id));
+    return [`Activate weekly class for ${sl?.studentName || 'selected student'}${sl?.weekday ? ` (${sl.weekday})` : ''}`];
   }
   if (action.action === 'bulk_mark_attendance') {
     const date = action.date || todayISO();
@@ -839,27 +911,42 @@ export function describeAiAction(action, data) {
   }
   if (action.action === 'complete_task') {
     const t = (data?.tasks || []).find((x) => x.id === action.id);
-    return [`Mark task "${t?.title || action.id}" as Done`];
+    return [`Mark task "${t?.title || 'selected task'}" as Done`];
+  }
+  if (action.action === 'update_task_status') {
+    const t = (data?.tasks || []).find((x) => x.id === action.id);
+    return [`Move task "${t?.title || 'selected task'}" to ${action.status || 'updated status'}`];
+  }
+  if (action.action === 'add_task_checklist_item') {
+    const t = (data?.tasks || []).find((x) => x.id === (action.taskId || action.id));
+    return [`Add checklist item "${action.text || ''}" to task "${t?.title || 'selected task'}"`];
+  }
+  if (action.action === 'toggle_task_checklist_item') {
+    const t = (data?.tasks || []).find((x) => x.id === (action.taskId || action.id));
+    return [`Toggle checklist item in task "${t?.title || 'selected task'}"`];
   }
   if (action.action === 'enroll_from_demo') {
     const demo = (data?.demos || []).find((d) => d.id === action.demoId);
-    return [`Enroll student "${demo?.name || 'this student'}" and sync timetable`];
+    return [`Enroll student "${demo?.name || 'selected student'}" and sync timetable`];
   }
   if (action.action === 'move_to_followup') {
-    return [`Move "${action.name || action.studentId || action.demoId}" to Follow-ups (awaiting payment)`];
+    return [`Move "${resolvePersonLabel(data, action)}" to Follow-ups (awaiting payment)`];
+  }
+  if (action.action === 'update_followup') {
+    return [`Update follow-up details for "${resolvePersonLabel(data, action)}"`];
   }
   if (action.action === 'confirm_payment_and_enroll') {
-    return [`Confirm payment (${action.payment || 'Paid'}) and enroll "${action.name || action.studentId || action.demoId}" into Students`];
+    return [`Confirm payment (${action.payment || 'Paid'}) and enroll "${resolvePersonLabel(data, action)}" into Students`];
   }
   if (action.action === 'mark_followup_not_joining') {
-    return [`Mark follow-up "${action.name || action.studentId || action.demoId}" as Not joining`];
+    return [`Mark follow-up "${resolvePersonLabel(data, action)}" as Not joining`];
   }
   if (action.action === 'schedule_coverup_class') {
-    return [`Schedule coverup class for ${action.studentName || 'student'} on ${action.date} at ${fmtTime(action.time)} with ${action.teacher}${action.makeupForDate ? ` (for missed ${action.makeupForDate})` : ''}`];
+    return [`Schedule coverup class for ${resolvePersonLabel(data, action)} on ${action.date} at ${fmtTime(action.time)} with ${action.teacher}${action.makeupForDate ? ` (for missed ${action.makeupForDate})` : ''}`];
   }
   if (action.action === 'convert_lead_to_demo') {
     const lead = (data?.leads || []).find((l) => l.id === action.leadId);
-    return [`Book demo for lead "${lead?.name || action.leadId}" and mark lead as Demo Booked`];
+    return [`Book demo for lead "${lead?.name || resolvePersonLabel(data, action)}" and mark lead as Demo Booked`];
   }
   if (action.action === 'sync_database_audit') {
     const audit = auditAndRepairDatabase(data);
@@ -902,32 +989,50 @@ export function executeAiAction(action, data) {
   }
 
   if (action.action === 'mark_attendance') {
-    const date = action.date || todayISO();
-    const dayRows = getDaySessions(date, data);
-    let target =
-      (action.sessionId && (data.sessions || []).find((s) => s.id === action.sessionId)) ||
-      (action.sessionId && dayRows.find((s) => s.id === action.sessionId)) ||
-      dayRows.find((s) => action.studentName && normalize(s.name) === normalize(action.studentName)) ||
-      (data.sessions || []).find(
-        (s) =>
-          action.studentName &&
-          normalize(s.name) === normalize(action.studentName) &&
-          (!action.date || s.date === action.date)
-      );
-
+    const target = resolveSessionTarget(data, action);
     if (!target) {
-      return { ok: false, data, summary: 'Could not find that session in Attendance or today’s schedule.' };
+      return { ok: false, data, summary: 'Could not find that class in Attendance or schedule.' };
     }
 
     const patch = {};
     if (action.studentMark) patch.studentMark = action.studentMark;
     if (action.teacherMark) patch.teacherMark = action.teacherMark;
+    if (typeof action.conducted === 'boolean') patch.conducted = action.conducted;
+    if (typeof action.reviewed === 'boolean') patch.reviewed = action.reviewed;
     if (action.notes) patch.notes = action.notes;
     const res = markSessionFields(data, target, patch);
     return {
       ok: true,
       data: res.data,
       summary: `Saved attendance for ${target.name} (${target.date}).`,
+    };
+  }
+
+  if (action.action === 'toggle_conducted') {
+    const target = resolveSessionTarget(data, action);
+    if (!target) {
+      return { ok: false, data, summary: 'Could not find that class to update Conducted status.' };
+    }
+    const res = toggleSessionConducted(data, target);
+    if (!res.ok) return { ok: false, data, summary: res.error };
+    return {
+      ok: true,
+      data: res.data,
+      summary: `Marked ${target.name} (${target.date}) as ${res.conducted ? 'Conducted (payable)' : 'Not Conducted'}.`,
+    };
+  }
+
+  if (action.action === 'approve_slot') {
+    const slot = (data.slots || []).find((x) => x.id === (action.slotId || action.id));
+    if (!slot) {
+      return { ok: false, data, summary: 'Could not find that weekly class to activate.' };
+    }
+    const res = approveReviewSlot(data, slot);
+    if (!res.ok) return { ok: false, data, summary: res.error };
+    return {
+      ok: true,
+      data: res.data,
+      summary: `Activated ${slot.weekday} weekly class for ${slot.studentName}.`,
     };
   }
 
@@ -961,10 +1066,41 @@ export function executeAiAction(action, data) {
   if (action.action === 'complete_task') {
     const existing = (data.tasks || []).find((x) => x.id === action.id);
     if (!existing) {
-      return { ok: false, data, summary: `Could not find task ${action.id}.` };
+      return { ok: false, data, summary: `Could not find task "${action.title || 'requested'}".` };
     }
     const next = toggleTaskStatus(data, action.id, 'Done');
     return { ok: true, data: next, summary: `Marked task "${existing.title}" as Done.` };
+  }
+
+  if (action.action === 'update_task_status') {
+    const existing = (data.tasks || []).find((x) => x.id === action.id);
+    if (!existing) {
+      return { ok: false, data, summary: 'Could not find that task.' };
+    }
+    const validStatuses = ['To Do', 'In Progress', 'Waiting', 'Done'];
+    if (!validStatuses.includes(action.status)) {
+      return { ok: false, data, summary: `Invalid task status "${action.status}". Choose To Do, In Progress, Waiting, or Done.` };
+    }
+    const next = toggleTaskStatus(data, action.id, action.status);
+    return { ok: true, data: next, summary: `Moved task "${existing.title}" to ${action.status}.` };
+  }
+
+  if (action.action === 'add_task_checklist_item') {
+    const existing = (data.tasks || []).find((x) => x.id === (action.taskId || action.id));
+    if (!existing) return { ok: false, data, summary: 'Could not find that task.' };
+    const cleanText = String(action.text || '').trim();
+    if (!cleanText) return { ok: false, data, summary: 'Checklist item text is required.' };
+    const next = addTaskChecklistItem(data, existing.id, cleanText);
+    return { ok: true, data: next, summary: `Added checklist item "${cleanText}" to "${existing.title}".` };
+  }
+
+  if (action.action === 'toggle_task_checklist_item') {
+    const existing = (data.tasks || []).find((x) => x.id === (action.taskId || action.id));
+    if (!existing) return { ok: false, data, summary: 'Could not find that task.' };
+    const item = (existing.checklist || []).find((c) => c.id === action.itemId);
+    if (!item) return { ok: false, data, summary: 'Could not find that checklist item.' };
+    const next = toggleTaskChecklistItem(data, existing.id, item.id);
+    return { ok: true, data: next, summary: `Updated checklist item "${item.text}" on "${existing.title}".` };
   }
 
   if (action.action === 'update_record') {
@@ -1044,6 +1180,29 @@ export function executeAiAction(action, data) {
     };
   }
 
+  if (action.action === 'update_followup') {
+    const nNorm = normalize(action.name || action.studentName);
+    const hasMatch =
+      (action.studentId && (data.students || []).some((s) => s.id === action.studentId)) ||
+      (action.demoId && (data.demos || []).some((d) => d.id === action.demoId)) ||
+      (action.intakeId && (data.intake || []).some((i) => i.id === action.intakeId)) ||
+      (nNorm &&
+        [...(data.students || []), ...(data.demos || []), ...(data.intake || [])].some(
+          (r) => normalize(r.name) === nNorm
+        ));
+    if (!hasMatch) {
+      return { ok: false, data, summary: 'Could not find that follow-up student or demo record.' };
+    }
+    const label = resolvePersonLabel(data, action);
+    const res = updateFollowUpDetails(data, action, action);
+    if (!res.ok) return { ok: false, data, summary: res.error };
+    return {
+      ok: true,
+      data: res.data,
+      summary: `Updated follow-up details for ${label}.`,
+    };
+  }
+
   if (action.action === 'confirm_payment_and_enroll') {
     const res = confirmPaymentAndEnroll(data, action, action);
     if (!res.ok) return { ok: false, data, summary: res.error };
@@ -1060,7 +1219,7 @@ export function executeAiAction(action, data) {
     return {
       ok: true,
       data: res.data,
-      summary: `Marked ${action.name || 'follow-up'} as Not joining.`,
+      summary: `Marked ${resolvePersonLabel(data, action)} as Not joining.`,
     };
   }
 
@@ -1070,17 +1229,18 @@ export function executeAiAction(action, data) {
     return {
       ok: true,
       data: res.data,
-      summary: `Scheduled synced coverup class for ${action.studentName || 'student'} on ${action.date}.`,
+      summary: `Scheduled synced coverup class for ${res.record?.name || resolvePersonLabel(data, action)} on ${action.date}.`,
     };
   }
 
   if (action.action === 'convert_lead_to_demo') {
+    const lead = (data.leads || []).find((l) => l.id === action.leadId);
     const res = convertLeadToDemo(data, action.leadId, action.record || {});
     if (!res.ok) return { ok: false, data, summary: res.error };
     return {
       ok: true,
       data: res.data,
-      summary: `Scheduled demo for lead ${action.leadId} and updated lead status.`,
+      summary: `Scheduled demo for ${lead?.name || res.record?.name || 'lead'} and updated lead status.`,
     };
   }
 
@@ -1130,6 +1290,22 @@ export function localFallbackAssistant(text, data) {
 
   if (q.includes('pending') || q.includes('overdue') || q.includes('attendance')) {
     return `### Attendance Summary\n\nThere are currently **${pending.length}** sessions needing attendance marks (including **${getOverdueSessions(data, today).length}** overdue). Open **Attendance** to mark them directly.`;
+  }
+
+  if (q.includes('follow') || q.includes('unpaid')) {
+    const pipe = getFollowUpPipeline(data, today);
+    return `### Follow-ups Pipeline (${pipe.counts.total})\n\n${pipe.items
+      .slice(0, 8)
+      .map((f) => `- **${f.name}** — ${f.categoryLabel} (${f.plan || 'Plan TBD'}${f.fee ? ` · PKR ${f.fee}` : ''})`)
+      .join('\n') || '- No pending follow-ups right now.'}`;
+  }
+
+  if (q.includes('coverup') || q.includes('missed') || q.includes('makeup')) {
+    const ov = getAllCoverupOverview(data);
+    return `### Coverup Classes (${ov.counts.needsCoverup} needed, ${ov.counts.scheduled} scheduled)\n\n${ov.needsCoverup
+      .slice(0, 8)
+      .map((x) => `- **${x.student.name}** — missed ${x.missedSession.date} (${x.missedSession.teacher || 'Unassigned'})`)
+      .join('\n') || '- All missed classes currently have coverups scheduled or completed.'}`;
   }
 
   if (q.includes('enroll') || q.includes('student')) {

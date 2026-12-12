@@ -155,25 +155,99 @@ export function EmptyState({ icon: Icon, title, sub, action }) {
   );
 }
 
-export function ModalShell({ eyebrow, title, sub, onClose, maxWidth = 'max-w-[580px]', children, footer }) {
+let bodyLockCount = 0;
+let savedScrollY = 0;
+let savedHtmlStyles = { overflow: '', overscrollBehavior: '' };
+let savedBodyStyles = {
+  overflow: '',
+  position: '',
+  top: '',
+  left: '',
+  right: '',
+  width: '',
+  overscrollBehavior: '',
+};
+let openModalCount = 0;
+
+/**
+ * Reference-counted mobile-safe body scroll lock. Locks both html and body with
+ * fixed positioning so iOS/Android touch scrolling inside drawers or sidebars
+ * never bleeds through to the page behind, restoring exact scroll position.
+ */
+export function useBodyScrollLock(active = true) {
   useEffect(() => {
+    if (!active || typeof document === 'undefined' || typeof window === 'undefined') return undefined;
+    const docEl = document.documentElement;
+    const body = document.body;
+    if (bodyLockCount === 0) {
+      savedScrollY = window.scrollY || window.pageYOffset || 0;
+      savedHtmlStyles = {
+        overflow: docEl.style.overflow,
+        overscrollBehavior: docEl.style.overscrollBehavior,
+      };
+      savedBodyStyles = {
+        overflow: body.style.overflow,
+        position: body.style.position,
+        top: body.style.top,
+        left: body.style.left,
+        right: body.style.right,
+        width: body.style.width,
+        overscrollBehavior: body.style.overscrollBehavior,
+      };
+      docEl.style.overflow = 'hidden';
+      docEl.style.overscrollBehavior = 'none';
+      body.style.overflow = 'hidden';
+      body.style.position = 'fixed';
+      body.style.top = `-${savedScrollY}px`;
+      body.style.left = '0';
+      body.style.right = '0';
+      body.style.width = '100%';
+      body.style.overscrollBehavior = 'none';
+    }
+    bodyLockCount += 1;
+    return () => {
+      bodyLockCount = Math.max(0, bodyLockCount - 1);
+      if (bodyLockCount === 0) {
+        docEl.style.overflow = savedHtmlStyles.overflow;
+        docEl.style.overscrollBehavior = savedHtmlStyles.overscrollBehavior;
+        body.style.overflow = savedBodyStyles.overflow;
+        body.style.position = savedBodyStyles.position;
+        body.style.top = savedBodyStyles.top;
+        body.style.left = savedBodyStyles.left;
+        body.style.right = savedBodyStyles.right;
+        body.style.width = savedBodyStyles.width;
+        body.style.overscrollBehavior = savedBodyStyles.overscrollBehavior;
+        window.scrollTo(0, savedScrollY);
+      }
+    };
+  }, [active]);
+}
+
+export function ModalShell({ eyebrow, title, sub, onClose, maxWidth = 'max-w-[580px]', children, footer }) {
+  useBodyScrollLock(true);
+
+  useEffect(() => {
+    openModalCount += 1;
     const onKey = (e) => {
       if (e.key === 'Escape') onClose?.();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      openModalCount = Math.max(0, openModalCount - 1);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [onClose]);
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-ink/35 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex touch-none items-end justify-center overflow-hidden bg-ink/35 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       onMouseDown={onClose}
     >
       <div
-        className={`flex max-h-[92dvh] w-full ${maxWidth} flex-col overflow-hidden rounded-t-2xl border border-line bg-white shadow-2xl sm:rounded-2xl`}
+        className={`flex max-h-[92dvh] w-full ${maxWidth} flex-col overflow-hidden rounded-t-2xl border border-line bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:rounded-2xl`}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="min-w-0">
             {eyebrow && (
               <span className="text-[10px] font-bold uppercase tracking-widest text-muted">
@@ -194,12 +268,72 @@ export function ModalShell({ eyebrow, title, sub, onClose, maxWidth = 'max-w-[58
             <X size={18} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>
+        <div className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">{children}</div>
         {footer && (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-line bg-pale/50 px-5 py-3.5">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-line bg-pale/50 px-4 py-3 sm:px-5 sm:py-3.5">
             {footer}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Full-height viewport-bounded slide-over drawer. When `lockOnlyBelowXl` is
+ * true, body scroll lock and Escape handling stay inactive at >= xl so a
+ * desktop sticky side panel never blocks main page scrolling.
+ */
+export function SlideOverDrawer({
+  open = true,
+  onClose,
+  breakpointClass = '',
+  lockOnlyBelowXl = false,
+  widthClass = 'max-w-[380px]',
+  zIndexClass = 'z-40',
+  children,
+}) {
+  const [isBelowXl, setIsBelowXl] = useState(() =>
+    typeof window === 'undefined' ? true : !window.matchMedia('(min-width: 1280px)').matches
+  );
+
+  useEffect(() => {
+    if (!lockOnlyBelowXl || typeof window === 'undefined') return undefined;
+    const mq = window.matchMedia('(min-width: 1280px)');
+    const update = () => setIsBelowXl(!mq.matches);
+    update();
+    if (mq.addEventListener) mq.addEventListener('change', update);
+    else mq.addListener(update);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', update);
+      else mq.removeListener(update);
+    };
+  }, [lockOnlyBelowXl]);
+
+  const isOverlayActive = open && (!lockOnlyBelowXl || isBelowXl);
+  useBodyScrollLock(isOverlayActive);
+
+  useEffect(() => {
+    if (!isOverlayActive) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && openModalCount === 0) onClose?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOverlayActive, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className={`fixed inset-0 ${zIndexClass} flex touch-none justify-end overflow-hidden bg-ink/35 backdrop-blur-[1px] ${breakpointClass}`}
+      onMouseDown={onClose}
+    >
+      <div
+        className={`flex h-full max-h-[100dvh] w-full ${widthClass} flex-col overflow-hidden bg-white shadow-2xl`}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        {children}
       </div>
     </div>
   );
@@ -335,7 +469,7 @@ export function SortableTh({
 export function Toast({ message }) {
   if (!message) return null;
   return (
-    <div className="fixed bottom-5 left-1/2 z-[80] flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-medium text-white shadow-lg">
+    <div className="fixed bottom-[4.5rem] left-1/2 z-[80] flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-medium text-white shadow-lg lg:bottom-5">
       <Check size={15} className="shrink-0 text-mint" />
       <span className="truncate">{message}</span>
     </div>

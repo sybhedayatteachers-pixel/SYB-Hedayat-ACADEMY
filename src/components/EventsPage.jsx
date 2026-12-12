@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
@@ -32,7 +32,7 @@ import {
 import { sortItems } from '../lib/sorting.js';
 import { checkTeacherAvailability, getCalendarEvents, getDayActivity } from '../lib/syncEngine.js';
 import { usePermissions } from '../lib/permissions.js';
-import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, SortControl, StatCard, TimeTag } from './ui.jsx';
+import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, SlideOverDrawer, SortControl, StatCard, TimeTag } from './ui.jsx';
 
 const TODAY_EVENT_SORTS = [
   { key: 'time', label: 'Time', type: 'time', getValue: (it) => (it.allDay ? '' : it.time) },
@@ -133,6 +133,7 @@ export function EventsPage({
   const [calendarSort, setCalendarSort] = useState({ key: 'date', dir: 'asc' });
   const [activeItem, setActiveItem] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const detailScrollRef = useRef(null);
 
   // If navigated from global search with a selected event
   React.useEffect(() => {
@@ -266,6 +267,10 @@ export function EventsPage({
     return activeItem;
   }, [activeItem, data.events]);
 
+  useEffect(() => {
+    if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0;
+  }, [liveInspect?.uid]);
+
   const teacherCheck = useMemo(() => {
     if (!liveInspect?.teacher || !liveInspect?.date || !liveInspect?.time) return null;
     return checkTeacherAvailability(
@@ -322,7 +327,7 @@ export function EventsPage({
   }, [items, calendarSort, dayItemSort]);
 
   const detailContent = liveInspect && (
-    <div className="flex h-full min-h-0 flex-col bg-white">
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
       <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[11px] font-bold uppercase tracking-widest text-muted">
           {liveInspect.layer === 'events' ? 'Event Details' : `${liveInspect.category} Details`}
@@ -340,7 +345,10 @@ export function EventsPage({
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-5">
+      <div
+        ref={detailScrollRef}
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-5 pb-8"
+      >
         <div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge status={liveInspect.category}>{liveInspect.category}</Badge>
@@ -740,7 +748,7 @@ export function EventsPage({
       </Card>
 
       {/* Controls Card */}
-      <Card className="overflow-hidden">
+      <Card className="overflow-clip">
         <div className="space-y-3 border-b border-line px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -863,7 +871,7 @@ export function EventsPage({
 
         {/* MONTH VIEW + DAY INSPECTOR */}
         {view === 'Month' && (
-          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px]">
+          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] xl:items-start">
             <div className="overflow-x-auto border-b border-line xl:border-b-0 xl:border-r">
               <div className="min-w-[640px]">
                 <div className="grid grid-cols-7 border-b border-line bg-pale/60 text-center text-[10px] font-bold uppercase tracking-wider text-muted">
@@ -940,77 +948,84 @@ export function EventsPage({
             </div>
 
             {/* Day Inspector / Event Detail */}
-            <div className="bg-white xl:sticky xl:top-20 xl:h-[calc(100vh-100px)] xl:overflow-hidden">
-              {liveInspect ? (
-                detailContent
-              ) : (
-                <div className="flex h-full min-h-0 flex-col">
-                  <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
-                    <div>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
-                        Selected day
-                      </span>
-                      <h3 className="font-display text-sm font-bold text-ink">
-                        {prettyDate(selectedDay)}
-                      </h3>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() =>
-                        setModal({
-                          type: 'record',
-                          table: 'events',
-                          record: { date: selectedDay, time: '17:00', end: '17:30', status: 'Scheduled', category: 'Academy Event' },
-                        })
-                      }
-                    >
-                      <Plus size={13} /> Event
-                    </Button>
+            <div className="bg-white xl:sticky xl:top-20 xl:flex xl:h-[calc(100dvh-156px)] xl:min-h-[320px] xl:flex-col xl:overflow-hidden">
+              {liveInspect && (
+                <div className="hidden xl:flex xl:h-full xl:min-h-0 xl:flex-1 xl:flex-col">
+                  {detailContent}
+                </div>
+              )}
+              <div
+                className={`flex h-full min-h-0 flex-1 flex-col ${
+                  liveInspect ? 'xl:hidden' : ''
+                }`}
+              >
+                <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                      Selected day
+                    </span>
+                    <h3 className="font-display text-sm font-bold text-ink">
+                      {prettyDate(selectedDay)}
+                    </h3>
                   </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      setModal({
+                        type: 'record',
+                        table: 'events',
+                        record: { date: selectedDay, time: '17:00', end: '17:30', status: 'Scheduled', category: 'Academy Event' },
+                      })
+                    }
+                  >
+                    <Plus size={13} /> Event
+                  </Button>
+                </div>
 
-                  {dayItems.length === 0 ? (
+                {dayItems.length === 0 ? (
+                  <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
                     <EmptyState
                       icon={CalendarDays}
                       title="Nothing scheduled for this day"
                       sub="Turn on more calendar filters above or add an event for this day."
                     />
-                  ) : (
-                    <div className="min-h-0 flex-1 divide-y divide-line overflow-y-auto overscroll-contain">
-                      {dayItems.map((it) => (
-                        <button
-                          key={it.uid}
-                          type="button"
-                          onClick={() => setActiveItem(it)}
-                          className="flex w-full items-start gap-2.5 px-4 py-3 text-left transition hover:bg-pale/60"
-                        >
-                          <div className="w-16 shrink-0 text-[11px]">
-                            {it.allDay ? (
-                              <span className="font-semibold text-muted">All day</span>
-                            ) : (
-                              <TimeTag t={it.time} compact />
-                            )}
+                  </div>
+                ) : (
+                  <div className="min-h-0 flex-1 divide-y divide-line overflow-y-auto overscroll-contain">
+                    {dayItems.map((it) => (
+                      <button
+                        key={it.uid}
+                        type="button"
+                        onClick={() => setActiveItem(it)}
+                        className="flex w-full items-start gap-2.5 px-4 py-3 text-left transition hover:bg-pale/60"
+                      >
+                        <div className="w-16 shrink-0 text-[11px]">
+                          {it.allDay ? (
+                            <span className="font-semibold text-muted">All day</span>
+                          ) : (
+                            <TimeTag t={it.time} compact />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <b className="block truncate text-xs font-semibold text-ink">
+                            {it.title}
+                          </b>
+                          <span className="mt-0.5 block truncate text-[11px] text-muted">
+                            {it.teacher ? `${it.teacher} · ` : ''}
+                            {it.subtitle}
+                          </span>
+                          <div className="mt-1 flex gap-1">
+                            <Badge status={it.category}>{it.category}</Badge>
+                            <Badge status={it.status}>{it.status}</Badge>
                           </div>
-                          <div className="min-w-0 flex-1">
-                            <b className="block truncate text-xs font-semibold text-ink">
-                              {it.title}
-                            </b>
-                            <span className="mt-0.5 block truncate text-[11px] text-muted">
-                              {it.teacher ? `${it.teacher} · ` : ''}
-                              {it.subtitle}
-                            </span>
-                            <div className="mt-1 flex gap-1">
-                              <Badge status={it.category}>{it.category}</Badge>
-                              <Badge status={it.status}>{it.status}</Badge>
-                            </div>
-                          </div>
-                          <ChevronRight size={14} className="mt-1 shrink-0 text-muted" />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+                        </div>
+                        <ChevronRight size={14} className="mt-1 shrink-0 text-muted" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1151,19 +1166,19 @@ export function EventsPage({
         )}
       </Card>
 
-      {/* Slide-over detail drawer for Week & Agenda views */}
-      {liveInspect && view !== 'Month' && (
-        <div
-          className="fixed inset-0 z-40 flex justify-end bg-ink/35 backdrop-blur-[1px]"
-          onMouseDown={() => setActiveItem(null)}
+      {/* Slide-over detail drawer for Week & Agenda views (and < xl in Month view) */}
+      {liveInspect && (
+        <SlideOverDrawer
+          open
+          onClose={() => {
+            setActiveItem(null);
+            setSelected(null);
+          }}
+          breakpointClass={view === 'Month' ? 'xl:hidden' : ''}
+          lockOnlyBelowXl={view === 'Month'}
         >
-          <div
-            className="h-full w-full max-w-[380px] overflow-hidden shadow-2xl"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            {detailContent}
-          </div>
-        </div>
+          {detailContent}
+        </SlideOverDrawer>
       )}
     </div>
   );

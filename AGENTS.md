@@ -17,6 +17,7 @@
   If `npm run sync:rules` cannot be run in an environment, update all listed target files directly so they remain identical to `AGENTS.md`.
 - **Size Management**: Keep `AGENTS.md` under **15 KB** so it always fits cleanly inside **Devin's 16 KiB** auto-load limit as well as Antigravity's 24 KB limit. If it approaches 15 KB, split detailed domain specs into `docs/rules/<topic>.md`, reference them from `AGENTS.md` with a mandatory instruction to read them before editing related code, and run `npm run sync:rules` so `opencode.json` includes them automatically.
 - **Proactive Engineering Care**: While implementing user requirements, also take care of data validation, edge cases (loading, empty, and error states), auth/security hygiene, responsive behavior, avoiding regressions in existing features, and verifying the build (`npm run build`) after code changes.
+- **Mandatory SYB Agent Capability Parity**: After **every** new feature, rule, field, or improvement, update the SYB Agent (`src/lib/aiEngine.js`) in the same change with snapshot visibility, clear prompt instructions, and real executable actions (`describeAiAction` + `executeAiAction`), and verify them — so the AI can actually perform every task and never says "done" for an unsupported or unapplied action.
 
 ---
 
@@ -47,6 +48,7 @@ _(No custom system requirements added yet. Add entries here whenever the user de
 - Do not display tab/section pickers (`Add tab`, `Focus section`) in the chat composer; the agent reads academy context automatically.
 - Always show transparent live thinking progress (step-by-step activity and streamed reasoning) while the agent works.
 - Always name students, demos, leads, and teachers properly in replies and summaries - never by roll number/ID or vague "this student/demo". Sent prompts must be copyable and editable without undoing saved changes.
+- **Capability Parity & Honest Execution**: Keep the SYB Agent updated in lockstep with every app feature and improvement (snapshot fields, rules, and executable actions). The agent must never claim a change is "done" unless a real supported action was prepared and applied; if a capability is unavailable or validation fails, it must state that clearly.
 - The chat panel opens in `compact` layout by default (a user-chosen size persists); responsiveness must hold from 320px phones to full screen.
 
 ### 3.2 Events & Calendar
@@ -118,6 +120,8 @@ _(Add user-defined role, access control, and permission requirements here.)_
 ### 6.2 Layout, UX & Interaction Rules
 
 - Use plain, non-technical academy-administration English everywhere in UI copy (e.g. `Dashboard`, `Enrollment Intake`, `Staff Access`, `Weekly Classes`, `Board View`, `Reminders`, `Save Backup`). Never expose developer, database, or technical jargon (`JSON`, `dataset`, `database audit`, `sync fixes`, `Kanban`, `layers`, `modules`, `tables`, `templates`, `slots`) to academy admins.
+- **Scrollable Modals, Drawers & Sticky Panels**: Every modal (`ModalShell`), slide-over drawer (`SlideOverDrawer`), sticky panel, and popover must use viewport-bounded flex heights (`flex-col`, `shrink-0` header/footer, `min-h-0 flex-1 overflow-y-auto overscroll-contain`), never put `overflow-hidden` on a `sticky` ancestor (use `overflow-clip`), clear floating controls, and lock `html`/`body` scroll (`useBodyScrollLock`, `position: fixed` on `body`) when a full-screen overlay or mobile sidebar is open.
+- **Quick Access & Cross-Entity Linking**: Keep `+ Quick Add` visible in the top bar on all screen sizes, provide the mobile bottom quick-nav bar (`Home`, `Attendance`, `Students`, `Tasks`, `Menu`) below `lg`, keep `RecordDetail` actions compact, and make related entities (students, teachers, demos, Zoom accounts, schedules, tasks) clickable across views.
 
 ---
 
@@ -127,15 +131,12 @@ _(Add user-defined role, access control, and permission requirements here.)_
 - Handle loading, empty, and error states gracefully across all UI flows and async operations.
 - Keep code modular, readable, and consistent with existing project patterns; avoid duplicating logic.
 - Run `npm run build` after code changes to verify there are no syntax or build errors before reporting completion.
+- Verify SYB Agent capability parity (snapshot visibility, prompt guidance, `describeAiAction` + `executeAiAction`) whenever adding or modifying features or workflows.
 
 ---
 
 ## 8. Change Log
 
 - Older entries are archived in [docs/change-log.md](docs/change-log.md).
-- **2026-12-11**: Added Follow-ups pipeline & Enrollment Payment Gate rule in Section 3.5 and `docs/rules/academy-operations.md`, keeping unpaid committed/post-demo students out of active `Enrolled` Students until payment is confirmed (`Paid`/`Free`), and synced all AI rule files.
-- **2026-12-11**: Added Student Attendance Calendar Modal (disabled off-days, day-click class/teacher details, inline marking) and synced Coverup Class ledger rules in Section 3.3 and `docs/rules/academy-operations.md`, and synced all AI rule files.
-- **2026-12-11**: Required proper names (never IDs or vague "this student/demo") in SYB Agent output and copy/edit of sent prompts without undoing saved changes (Section 3.1), and synced all AI rule files.
-- **2026-12-11**: Added Joining-Date Attendance Start rule in Section 3.3 (tracking starts on the joining date; every missed class auto-opens a Coverup Class task), detailed in `docs/rules/academy-operations.md`, and synced.
-- **2026-12-11**: Added Signed-Out AI Limit in Section 4 (10 SYB Agent requests per minute for visitors who are not signed in, no limit for signed-in members, and an explicit access message when a signed-out or view-only user asks for a change), enforced it in the chat handler, and synced all AI rule files.
-- **2026-12-11**: Added Strict Sign-In Requirement for Changes in Section 4 (nobody signed in = unauthenticated: no task or record add/update/delete, and the AI stays read-only) and enforced it in code (read-only SYB Agent prompt and blocked action blocks when `canEdit` is false), and synced all AI rule files.
+- **2026-12-12**: Added Scrollable Modals, Drawers & Sticky Panels rule in Section 6.2; added ref-counted `useBodyScrollLock` and `SlideOverDrawer` in `ui.jsx`, fixed sticky/drawer scrolling across `RecordDetail`, `TasksPage`, `EventsPage` (`overflow-clip`), Global Search, Notifications, `ChatPanel`, and `InviteModal`, and synced all AI rule files.
+- **2026-12-12**: Upgraded `useBodyScrollLock` to mobile-safe fixed-body scroll lock (`touch-none` backdrops, `overscroll-none` sidebar), added always-visible `+ Quick Add`, mobile bottom quick-nav bar, compact `RecordDetail` actions, and 1-click cross-entity links across `RecordDetail`, `AttendancePage`, `SchedulePage`, `TeacherPayoutsPage`, and `StudentAttendanceModal`; synced all rule files.

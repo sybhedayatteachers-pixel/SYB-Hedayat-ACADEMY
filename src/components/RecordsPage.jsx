@@ -911,6 +911,7 @@ export function RecordsPage({
             table={table}
             row={selectedRow}
             data={data}
+            go={go}
             setModal={setModal}
             onDelete={onDelete}
             onRemoveMember={onRemoveMember}

@@ -28,6 +28,7 @@ import {
 import { describeAiAction, stripStreamingActionBlock } from '../lib/aiEngine.js';
 import { copyRichResponse } from '../lib/richCopy.js';
 import { FormattedMessage } from './FormattedMessage.jsx';
+import { useBodyScrollLock } from './ui.jsx';
 
 function formatDuration(ms) {
   const sec = Math.max(0.1, (Number(ms) || 0) / 1000);
@@ -94,7 +95,7 @@ function ThinkingBlock({
       {isOpen && hasBody && (
         <div
           ref={scrollRef}
-          className="max-h-64 space-y-2.5 overflow-y-auto border-t border-line px-3 py-2.5 text-xs"
+          className="max-h-64 space-y-2.5 overflow-y-auto overscroll-contain border-t border-line px-3 py-2.5 text-xs"
         >
           {steps.length > 0 && (
             <ul className="space-y-1.5">
@@ -121,7 +122,7 @@ function ThinkingBlock({
               <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-muted">
                 Reasoning
               </div>
-              <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-pale px-2.5 py-2 font-sans text-xs leading-relaxed text-ink/80">
+              <div className="max-h-40 overflow-y-auto overscroll-contain whitespace-pre-wrap rounded-lg bg-pale px-2.5 py-2 font-sans text-xs leading-relaxed text-ink/80">
                 {reasoning}
               </div>
             </div>
@@ -335,6 +336,24 @@ export function ChatPanel({
   const [openMenu, setOpenMenu] = useState(null); // 'layout' | 'prefs' | 'history' | null
   const [alwaysExpandThinking, setAlwaysExpandThinking] = useState(false);
   const [isNearBottom, setIsNearBottom] = useState(true);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window === 'undefined' ? false : !window.matchMedia('(min-width: 640px)').matches
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const mq = window.matchMedia('(min-width: 640px)');
+    const update = () => setIsMobileViewport(!mq.matches);
+    update();
+    if (mq.addEventListener) mq.addEventListener('change', update);
+    else mq.addListener(update);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', update);
+      else mq.removeListener(update);
+    };
+  }, []);
+
+  useBodyScrollLock(layoutSize === 'full' || isMobileViewport);
 
   const feedRef = useRef(null);
   const inputRef = useRef(null);
@@ -532,8 +551,8 @@ export function ChatPanel({
     layoutSize === 'full'
       ? 'inset-0 h-[100dvh] sm:inset-4 sm:h-auto sm:rounded-2xl'
       : layoutSize === 'wide'
-        ? 'inset-0 h-[100dvh] sm:inset-auto sm:bottom-4 sm:right-4 sm:h-[min(740px,calc(100vh-32px))] sm:w-[min(860px,calc(100vw-32px))] sm:rounded-2xl'
-        : 'inset-0 h-[100dvh] sm:inset-auto sm:bottom-4 sm:right-4 sm:h-[min(680px,calc(100vh-32px))] sm:w-[min(440px,calc(100vw-32px))] sm:rounded-2xl';
+        ? 'inset-0 h-[100dvh] sm:inset-auto sm:bottom-4 sm:right-4 sm:h-[min(740px,calc(100dvh-32px))] sm:w-[min(860px,calc(100vw-32px))] sm:rounded-2xl'
+        : 'inset-0 h-[100dvh] sm:inset-auto sm:bottom-4 sm:right-4 sm:h-[min(680px,calc(100dvh-32px))] sm:w-[min(440px,calc(100vw-32px))] sm:rounded-2xl';
 
   const lastMsg = chat[chat.length - 1];
   const isThinkingPhase = aiBusy && lastMsg?.pending && lastMsg?.phase !== 'writing';
@@ -551,7 +570,7 @@ export function ChatPanel({
       onClick={() => openMenu && setOpenMenu(null)}
     >
       {/* Single-Row Header */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-white px-3.5 py-2.5 sm:px-4">
+      <header className="relative flex shrink-0 items-center justify-between gap-2 border-b border-line bg-white px-3.5 py-2.5 sm:px-4">
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="grid size-8 shrink-0 place-items-center rounded-xl bg-brand text-white shadow-2xs">
             <Sparkles size={15} />
@@ -635,8 +654,8 @@ export function ChatPanel({
             </button>
 
             {openMenu === 'history' && (
-              <div className="absolute right-0 top-10 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-line bg-white shadow-xl">
-                <div className="flex items-center justify-between border-b border-line px-3 py-2.5">
+              <div className="absolute right-0 top-10 z-50 flex max-h-[calc(100dvh-6rem)] w-80 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-line bg-white shadow-xl">
+                <div className="flex shrink-0 items-center justify-between border-b border-line px-3 py-2.5">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-muted">
                     History
                   </span>
@@ -644,7 +663,7 @@ export function ChatPanel({
                     {conversations.length} conversation{conversations.length === 1 ? '' : 's'}
                   </span>
                 </div>
-                <div className="max-h-72 overflow-y-auto">
+                <div className="min-h-0 max-h-72 flex-1 overflow-y-auto overscroll-contain">
                   {conversations.length === 0 ? (
                     <div className="px-3 py-6 text-center text-xs text-muted">
                       No saved conversations yet.
@@ -776,11 +795,11 @@ export function ChatPanel({
       </header>
 
       {/* Main Content Area: Welcome Canvas or Conversation Feed */}
-      <div className="relative flex-1 overflow-hidden bg-pale/40">
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-pale/40">
         <div
           ref={feedRef}
           onScroll={handleFeedScroll}
-          className="h-full overflow-y-auto overscroll-contain px-3.5 py-5 sm:px-5 sm:py-6"
+          className="h-full touch-pan-y overflow-y-auto overscroll-contain px-3.5 py-5 sm:px-5 sm:py-6"
         >
           {!hasMessages ? (
             <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center py-2">

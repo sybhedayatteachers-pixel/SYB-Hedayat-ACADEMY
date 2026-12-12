@@ -12,7 +12,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { WEEKDAYS, prettyDate, shiftDate, todayISO } from '../lib/constants.js';
+import { WEEKDAYS, normalize, prettyDate, shiftDate, todayISO } from '../lib/constants.js';
 import { sortItems, toggleSortState } from '../lib/sorting.js';
 import { getDaySessions } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, TimeTag } from './ui.jsx';
@@ -63,6 +63,29 @@ export function SchedulePage({
   const { canEdit } = usePermissions();
   const today = todayISO();
   const [tab, setTab] = useState(initialTab);
+
+  const openTeacher = (name) => {
+    if (!name || !go) return;
+    const q = normalize(name);
+    const matched = (data?.teachers || []).find((t) => normalize(t.name) === q);
+    go('Teachers', matched ? { selected: matched } : {});
+  };
+
+  const openStudentOrDemo = (item) => {
+    if (!go || !item) return;
+    const isDemo = item.kind === 'Demo' || item.type === 'Demo';
+    if (isDemo) {
+      const q = normalize(item.name || item.studentName);
+      const dm = (data?.demos || []).find((d) => normalize(d.id) === normalize(item.id) || (q && normalize(d.name) === q));
+      go('Demos', dm ? { selected: dm } : {});
+      return;
+    }
+    const q = normalize(item.studentName || item.name);
+    const st = (data?.students || []).find(
+      (s) => (item.studentId && s.id === item.studentId) || (item.student && s.id === item.student) || (q && normalize(s.name) === q)
+    );
+    go('Students', st ? { selected: st } : {});
+  };
   const [date, setDate] = useState(today);
   const [kindFilter, setKindFilter] = useState('All');
   const [teacherFilter, setTeacherFilter] = useState('All');
@@ -344,11 +367,32 @@ export function SchedulePage({
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-2">
-                            <b className="text-sm font-bold text-ink">{x.name || '—'}</b>
+                            {go && x.name ? (
+                              <button
+                                type="button"
+                                onClick={() => openStudentOrDemo(x)}
+                                className="text-left text-sm font-bold text-ink underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {x.name}
+                              </button>
+                            ) : (
+                              <b className="text-sm font-bold text-ink">{x.name || '—'}</b>
+                            )}
                             <Badge status={x.kind === 'Demo' ? 'Scheduled' : 'Active'}>{x.kind}</Badge>
                           </div>
                           <div className="mt-1 text-xs text-muted">
-                            Teacher: {x.teacher || 'Unassigned'}
+                            Teacher:{' '}
+                            {x.teacher && go ? (
+                              <button
+                                type="button"
+                                onClick={() => openTeacher(x.teacher)}
+                                className="text-brand-2 underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {x.teacher}
+                              </button>
+                            ) : (
+                              x.teacher || 'Unassigned'
+                            )}
                           </div>
                         </div>
                         <TimeTag t={x.time} />
@@ -399,8 +443,32 @@ export function SchedulePage({
                           <td className="px-4 py-3">
                             <Badge status={x.kind === 'Demo' ? 'Scheduled' : 'Active'}>{x.kind}</Badge>
                           </td>
-                          <td className="px-4 py-3 font-semibold text-ink">{x.name || '—'}</td>
-                          <td className="px-4 py-3 text-muted">{x.teacher || 'Unassigned'}</td>
+                          <td className="px-4 py-3 font-semibold text-ink">
+                            {go && x.name ? (
+                              <button
+                                type="button"
+                                onClick={() => openStudentOrDemo(x)}
+                                className="text-left font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {x.name}
+                              </button>
+                            ) : (
+                              x.name || '—'
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-muted">
+                            {x.teacher && go ? (
+                              <button
+                                type="button"
+                                onClick={() => openTeacher(x.teacher)}
+                                className="text-left text-brand-2 underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {x.teacher}
+                              </button>
+                            ) : (
+                              x.teacher || 'Unassigned'
+                            )}
+                          </td>
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge status={x.studentMark || x.status}>
@@ -486,11 +554,18 @@ export function SchedulePage({
                       <div className="py-6 text-center text-xs text-muted">No classes</div>
                     ) : (
                       daySlots.map((slot) => (
-                        <button
+                        <div
                           key={slot.id}
-                          type="button"
+                          role="button"
+                          tabIndex={0}
                           onClick={() => setModal({ type: 'record', table: 'slots', record: slot })}
-                          className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2.5 text-left transition hover:bg-white"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setModal({ type: 'record', table: 'slots', record: slot });
+                            }
+                          }}
+                          className="flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2 py-2.5 text-left transition hover:bg-white"
                         >
                           <span className="mt-1 h-7 w-1 shrink-0 rounded-full bg-brand-2" />
                           <div className="min-w-0 flex-1">
@@ -502,14 +577,40 @@ export function SchedulePage({
                                 </Badge>
                               )}
                             </div>
-                            <b className="mt-0.5 block truncate text-xs font-semibold text-ink">
-                              {slot.studentName}
-                            </b>
-                            <small className="block truncate text-[11px] text-muted">
-                              {slot.teacher || 'No teacher'}
-                            </small>
+                            {go && slot.studentName ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openStudentOrDemo(slot);
+                                }}
+                                className="mt-0.5 block max-w-full truncate text-left text-xs font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {slot.studentName}
+                              </button>
+                            ) : (
+                              <b className="mt-0.5 block truncate text-xs font-semibold text-ink">
+                                {slot.studentName}
+                              </b>
+                            )}
+                            {slot.teacher && go ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openTeacher(slot.teacher);
+                                }}
+                                className="block max-w-full truncate text-left text-[11px] text-brand-2 underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {slot.teacher}
+                              </button>
+                            ) : (
+                              <small className="block truncate text-[11px] text-muted">
+                                {slot.teacher || 'No teacher'}
+                              </small>
+                            )}
                           </div>
-                        </button>
+                        </div>
                       ))
                     )}
                   </div>
@@ -542,11 +643,32 @@ export function SchedulePage({
                     <div key={slot.id} className="flex items-center justify-between gap-3 p-4">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <b className="truncate text-sm font-bold text-ink">{slot.studentName}</b>
+                          {go && slot.studentName ? (
+                            <button
+                              type="button"
+                              onClick={() => openStudentOrDemo(slot)}
+                              className="truncate text-left text-sm font-bold text-ink underline-offset-2 hover:text-brand hover:underline"
+                            >
+                              {slot.studentName}
+                            </button>
+                          ) : (
+                            <b className="truncate text-sm font-bold text-ink">{slot.studentName}</b>
+                          )}
                           <Badge status={slot.status}>{slot.status}</Badge>
                         </div>
                         <div className="mt-1 text-xs text-muted">
-                          {slot.weekday} · <TimeTag t={slot.time} compact /> · {slot.teacher || 'Unassigned'}
+                          {slot.weekday} · <TimeTag t={slot.time} compact /> ·{' '}
+                          {slot.teacher && go ? (
+                            <button
+                              type="button"
+                              onClick={() => openTeacher(slot.teacher)}
+                              className="text-brand-2 underline-offset-2 hover:text-brand hover:underline"
+                            >
+                              {slot.teacher}
+                            </button>
+                          ) : (
+                            slot.teacher || 'Unassigned'
+                          )}
                         </div>
                       </div>
                       <div className="flex shrink-0 gap-1">
@@ -585,10 +707,32 @@ export function SchedulePage({
                       {allSlots.map((slot) => (
                         <tr key={slot.id} className="hover:bg-pale/50">
                           <td className="px-4 py-3 font-semibold text-ink">
-                            {slot.studentName}
+                            {go && slot.studentName ? (
+                              <button
+                                type="button"
+                                onClick={() => openStudentOrDemo(slot)}
+                                className="text-left font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {slot.studentName}
+                              </button>
+                            ) : (
+                              slot.studentName
+                            )}
                             <div className="text-[10px] font-normal text-muted">{slot.id}</div>
                           </td>
-                          <td className="px-4 py-3 text-ink">{slot.teacher || '—'}</td>
+                          <td className="px-4 py-3 text-ink">
+                            {slot.teacher && go ? (
+                              <button
+                                type="button"
+                                onClick={() => openTeacher(slot.teacher)}
+                                className="text-left text-brand-2 underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {slot.teacher}
+                              </button>
+                            ) : (
+                              slot.teacher || '—'
+                            )}
+                          </td>
                           <td className="px-4 py-3 text-ink">{slot.weekday}</td>
                           <td className="px-4 py-3 tabular-nums">
                             <TimeTag t={slot.time} />

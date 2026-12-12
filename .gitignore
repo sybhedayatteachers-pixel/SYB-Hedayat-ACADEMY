@@ -5,3 +5,9 @@ dist/
 .env.*.local
 *.log
 .DS_Store
+
+# WhatsApp bot service (secrets / runtime)
+services/whatsapp-bot/.env
+services/whatsapp-bot/auth_info_baileys/
+services/whatsapp-bot/node_modules/
+

@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleHelp,
+  ExternalLink,
   ListChecks,
   Plus,
   RefreshCw,
@@ -81,6 +82,7 @@ const ATTENDANCE_SORTS = {
 export function AttendancePage({
   data,
   initialDate,
+  go,
   onMark,
   onToggleReviewed,
   onToggleConducted,
@@ -213,6 +215,22 @@ export function AttendancePage({
     onOpenStudentCalendar(stu || { id: row.student || '', name: sessionStudentName(row), teacher: row.teacher || '' }, {
       initialDate: row.date || date,
     });
+  };
+
+  const findStudentProfileForRow = (row) =>
+    findStudentFor(data?.students || [], row.student || sessionStudentName(row));
+
+  const openStudentProfile = (row) => {
+    if (!go) return;
+    const stu = findStudentProfileForRow(row);
+    if (stu) go('Students', { selected: stu });
+  };
+
+  const openTeacher = (name) => {
+    if (!name || !go) return;
+    const q = normalize(name);
+    const matched = (data?.teachers || []).find((t) => normalize(t.name) === q);
+    go('Teachers', matched ? { selected: matched } : {});
   };
 
   const overdue = useMemo(
@@ -527,10 +545,32 @@ export function AttendancePage({
                             >
                               {sessionStudentName(r)}
                             </button>
+                            {go && findStudentProfileForRow(r) && (
+                              <button
+                                type="button"
+                                onClick={() => openStudentProfile(r)}
+                                title="Open student profile"
+                                aria-label="Open student profile"
+                                className="grid size-5 place-items-center rounded text-muted transition hover:bg-mint hover:text-brand"
+                              >
+                                <ExternalLink size={12} />
+                              </button>
+                            )}
                             {r.type === 'Coverup' && <Badge status="Coverup Class">Coverup</Badge>}
                           </div>
                           <div className="mt-0.5 text-xs text-muted">
-                            {r.teacher || 'Unassigned'} · <TimeTag t={r.time} compact />
+                            {r.teacher && go ? (
+                              <button
+                                type="button"
+                                onClick={() => openTeacher(r.teacher)}
+                                className="text-brand-2 underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {r.teacher}
+                              </button>
+                            ) : (
+                              r.teacher || 'Unassigned'
+                            )}{' '}
+                            · <TimeTag t={r.time} compact />
                             {r.type === 'Coverup' && r.makeupForDate && (
                               <span> · For {prettyDate(r.makeupForDate)}</span>
                             )}
@@ -621,6 +661,17 @@ export function AttendancePage({
                               >
                                 <span>{sessionStudentName(r)}</span>
                               </button>
+                              {go && findStudentProfileForRow(r) && (
+                                <button
+                                  type="button"
+                                  onClick={() => openStudentProfile(r)}
+                                  title="Open student profile"
+                                  aria-label="Open student profile"
+                                  className="grid size-5 place-items-center rounded text-muted transition hover:bg-mint hover:text-brand"
+                                >
+                                  <ExternalLink size={12} />
+                                </button>
+                              )}
                               {r.type === 'Coverup' && <Badge status="Coverup Class">Coverup</Badge>}
                             </div>
                             {r.type === 'Coverup' && r.makeupForDate && (
@@ -629,7 +680,19 @@ export function AttendancePage({
                               </div>
                             )}
                           </td>
-                          <td className="px-4 py-3 text-muted">{r.teacher || 'Unassigned'}</td>
+                          <td className="px-4 py-3 text-muted">
+                            {r.teacher && go ? (
+                              <button
+                                type="button"
+                                onClick={() => openTeacher(r.teacher)}
+                                className="text-left text-brand-2 underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {r.teacher}
+                              </button>
+                            ) : (
+                              r.teacher || 'Unassigned'
+                            )}
+                          </td>
                           <td className="px-4 py-3">
                             <MarkButtons row={r} field="studentMark" />
                           </td>
@@ -820,15 +883,40 @@ export function AttendancePage({
                             {prettyDate(r.date)}
                           </td>
                           <td className="px-4 py-3 font-semibold text-ink">
-                            <button
-                              type="button"
-                              onClick={() => openStudentCalForRow(r)}
-                              className="text-left font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
-                            >
-                              {sessionStudentName(r)}
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openStudentCalForRow(r)}
+                                className="text-left font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {sessionStudentName(r)}
+                              </button>
+                              {go && findStudentProfileForRow(r) && (
+                                <button
+                                  type="button"
+                                  onClick={() => openStudentProfile(r)}
+                                  title="Open student profile"
+                                  aria-label="Open student profile"
+                                  className="grid size-5 place-items-center rounded text-muted transition hover:bg-mint hover:text-brand"
+                                >
+                                  <ExternalLink size={12} />
+                                </button>
+                              )}
+                            </div>
                           </td>
-                          <td className="px-4 py-3 text-muted">{r.teacher || 'Unassigned'}</td>
+                          <td className="px-4 py-3 text-muted">
+                            {r.teacher && go ? (
+                              <button
+                                type="button"
+                                onClick={() => openTeacher(r.teacher)}
+                                className="text-left text-brand-2 underline-offset-2 hover:text-brand hover:underline"
+                              >
+                                {r.teacher}
+                              </button>
+                            ) : (
+                              r.teacher || 'Unassigned'
+                            )}
+                          </td>
                           <td className="px-4 py-3">
                             <MarkButtons row={r} field="studentMark" />
                           </td>
@@ -1076,9 +1164,38 @@ export function AttendancePage({
                       <div className="flex items-center gap-2">
                         <CalendarDays size={14} className="shrink-0 text-brand opacity-70 group-hover:opacity-100" />
                         <span className="group-hover:text-brand group-hover:underline">{student.name}</span>
+                        {go && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              go('Students', { selected: student });
+                            }}
+                            title="Open student profile"
+                            aria-label="Open student profile"
+                            className="grid size-5 place-items-center rounded text-muted transition hover:bg-mint hover:text-brand"
+                          >
+                            <ExternalLink size={12} />
+                          </button>
+                        )}
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-muted">{student.teacher || '—'}</td>
+                    <td className="px-4 py-3 text-muted">
+                      {student.teacher && go ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openTeacher(student.teacher);
+                          }}
+                          className="text-left text-brand-2 underline-offset-2 hover:text-brand hover:underline"
+                        >
+                          {student.teacher}
+                        </button>
+                      ) : (
+                        student.teacher || '—'
+                      )}
+                    </td>
                     <td className="px-4 py-3">
                       <Badge status={student.status}>{student.status}</Badge>
                     </td>
@@ -1135,7 +1252,17 @@ export function AttendancePage({
                 {teacherSummaries.map(({ teacher, summary }) => (
                   <tr key={teacher.id} className="hover:bg-pale/50">
                     <td className="px-4 py-3 font-semibold text-ink">
-                      {teacher.name}
+                      {go ? (
+                        <button
+                          type="button"
+                          onClick={() => go('Teachers', { selected: teacher })}
+                          className="text-left font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
+                        >
+                          {teacher.name}
+                        </button>
+                      ) : (
+                        teacher.name
+                      )}
                       <div className="text-[10px] font-normal text-muted">{teacher.id}</div>
                     </td>
                     <td className="px-4 py-3">

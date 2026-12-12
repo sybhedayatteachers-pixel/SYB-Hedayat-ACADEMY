@@ -1,4 +1,4 @@
-import { defineConfig, loadEnv } from 'vite';
+﻿import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { onRequestGet, onRequestOptions, onRequestPost } from './functions/api/ai.js';
@@ -74,4 +74,13 @@ function localAiProxyPlugin() {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), localAiProxyPlugin()],
+  server: {
+    proxy: {
+      '/api/whatsapp': {
+        target: 'http://140.245.2.93:3000',
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/api\/whatsapp/, ''),
+      },
+    },
+  },
 });
