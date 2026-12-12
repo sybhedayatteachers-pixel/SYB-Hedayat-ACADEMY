@@ -9,6 +9,7 @@ import {
   todayISO,
 } from './constants.js';
 import {
+  assignZoomAccounts,
   auditAndRepairDatabase,
   confirmPaymentAndEnroll,
   convertLeadToDemo,
@@ -240,7 +241,7 @@ export function aiDataSnapshot(data, context = {}) {
       created,
       demoId,
     })),
-    zoom: cap(data.zoom, 50).map(({ id, person, type, status }) => ({ id, person, type, status })),
+    zoom: cap(data.zoom, 80).map(({ id, person, type, status }) => ({ id, person, type, status })),
     tasks: cap(data.tasks, 60).map(({ id, title, category, priority, status, dueDate, dueTime, assignee, linkedTable, linkedName }) => ({
       id,
       title,
@@ -359,6 +360,7 @@ RESPONSE STYLE (CRITICAL):
 - FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
 - PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}. Every update or deletion synchronously updates all linked tables and tasks.
 - TEACHER PAYOUT & PUNCTUALITY RULE: Teacher pay is strictly based on conducted regular and coverup classes (both student and teacher present, class conducted — never teacher attendance alone). Demos are tracked as unpaid and excluded from payable counts. Teacher attendance is tracked strictly for punctuality and progress records.
+- ZOOM ACCOUNTS RULE: When the admin pastes a Zoom account list, match every entry to the exact student/teacher name shown in the snapshot and prepare ONE assign_zoom_accounts action for the whole list (never one update per person). Existing accounts are updated, missing accounts are added automatically, and students/teachers get the email assigned. Never store, repeat, or ask for Zoom passwords.
 
 DATABASE SNAPSHOT (JSON):
 ${JSON.stringify(snapshot)}
@@ -397,6 +399,8 @@ Supported action schemas:
   {"action":"sync_database_audit","applyFix":true}
 - Multiple operations at once:
   {"action":"batch_actions","actions":[...]}
+- Assign a whole Zoom account list at once (updates students/teachers, adds missing accounts; never include passwords):
+  {"action":"assign_zoom_accounts","accounts":[{"student":"Exact student name","email":"student001@sybhedayat.com"},{"teacher":"Exact teacher name","email":"tutor001@sybhedayat.com"},{"person":"SYB Hedayat","type":"Admin","email":"admin@sybhedayat.com"}]}
 
 PHONE NUMBER UPDATES: A person's number lives only in "contact" (contact number) and "whatsapp" (WhatsApp number). Never invent keys like "number", "phone", or "mobile" in a patch - put one given number in both contact and whatsapp unless the admin says they differ.
 
@@ -410,27 +414,45 @@ The visitor is not signed in with an authorized account, so nothing can be added
 export function stripStreamingActionBlock(text) {
   const raw = String(text || '');
 
-  // Check for complete academy-action or json action fence
-  const fullMatch = raw.match(/```(?:academy-action|json)\s*\n?([\s\S]*?)```/);
-  if (fullMatch) {
+  // Collect every complete academy-action block. A reply sometimes splits a
+  // large update into several blocks - all of them must be applied, not just
+  // the first one.
+  const fenceRe = /```(?:academy-action|json)\s*\n?([\s\S]*?)```/g;
+  const actions = [];
+  let blockError = null;
+  let cleaned = raw;
+  let fenceMatch;
+  while ((fenceMatch = fenceRe.exec(raw))) {
+    const fence = fenceMatch[0];
+    const isActionFence = fence.slice(0, 18).includes('academy-action');
     let parsedAction = null;
     try {
-      const candidate = JSON.parse(fullMatch[1].trim());
+      const candidate = JSON.parse(fenceMatch[1].trim());
       if (candidate && candidate.action) parsedAction = candidate;
     } catch {
       // Ignore malformed JSON
     }
-    if (parsedAction || fullMatch[0].includes('academy-action')) {
-      return {
-        visibleText: raw.replace(fullMatch[0], '').trim(),
-        hasPendingBlock: false,
-        action: parsedAction,
-        blockError:
-          !parsedAction && fullMatch[0].includes('academy-action')
-            ? 'The prepared update could not be read, so nothing was applied. Please ask me to prepare it again.'
-            : null,
-      };
+    if (parsedAction) {
+      actions.push(parsedAction);
+      cleaned = cleaned.replace(fence, '');
+    } else if (isActionFence) {
+      blockError =
+        'The prepared update could not be read, so nothing was applied. Please ask me to prepare it again.';
+      cleaned = cleaned.replace(fence, '');
     }
+  }
+
+  if (actions.length) {
+    return {
+      visibleText: cleaned.trim(),
+      hasPendingBlock: false,
+      action: actions.length === 1 ? actions[0] : { action: 'batch_actions', actions },
+      blockError: null,
+    };
+  }
+
+  if (blockError) {
+    return { visibleText: cleaned.trim(), hasPendingBlock: false, action: null, blockError };
   }
 
   // Check for unclosed streaming block so raw JSON never flashes while streaming
@@ -773,6 +795,10 @@ export function describeAiAction(action, data) {
   if (action.action === 'batch_actions' && Array.isArray(action.actions)) {
     return action.actions.flatMap((sub) => describeAiAction(sub, data));
   }
+  if (action.action === 'assign_zoom_accounts') {
+    const res = assignZoomAccounts(data, action.accounts || []);
+    return res.details?.length ? res.details : [res.summary];
+  }
   if (action.action === 'mark_attendance') {
     const target = action.sessionId || action.studentName || 'selected session';
     const parts = [];
@@ -850,13 +876,29 @@ export function executeAiAction(action, data) {
   if (action.action === 'batch_actions' && Array.isArray(action.actions)) {
     let working = data;
     const summaries = [];
+    const skipped = [];
     for (const sub of action.actions) {
       const res = executeAiAction(sub, working);
-      if (!res.ok) return { ok: false, data, summary: res.summary };
+      if (!res.ok) {
+        // One already-correct or conflicting row must not discard the whole
+        // batch (e.g. a 35-row Zoom list where a few rows already match).
+        skipped.push(res.summary);
+        continue;
+      }
       working = res.data;
       summaries.push(res.summary);
     }
-    return { ok: true, data: working, summary: summaries.join(' ') };
+    if (!summaries.length) {
+      return { ok: false, data, summary: skipped.join(' ') || 'No changes were applied.' };
+    }
+    const tail = skipped.length ? `Skipped ${skipped.length}: ${skipped.join(' ')}` : '';
+    return { ok: true, data: working, summary: [...summaries, tail].filter(Boolean).join(' ') };
+  }
+
+  if (action.action === 'assign_zoom_accounts') {
+    const res = assignZoomAccounts(data, action.accounts || []);
+    if (!res.ok) return { ok: false, data, summary: res.summary };
+    return { ok: true, data: res.data, summary: res.summary };
   }
 
   if (action.action === 'mark_attendance') {

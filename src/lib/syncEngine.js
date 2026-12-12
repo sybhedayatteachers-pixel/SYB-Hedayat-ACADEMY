@@ -338,6 +338,24 @@ export function hydrateAndRepairData(raw) {
     }
   }
 
+  // Every student/teacher Zoom email must exist in the Zoom Accounts list.
+  const ensureZoomAccount = (personName, personType, email) => {
+    const clean = String(email || '').trim();
+    if (!clean || !clean.includes('@')) return;
+    if (next.zoom.some((z) => normalize(z.id) === normalize(clean))) return;
+    next.zoom.push({
+      id: clean,
+      person: personName || '',
+      type: personType || 'Student',
+      status: personName ? 'Assigned' : 'Available',
+      source: 'Auto-linked',
+      meeting: '',
+      notes: '',
+    });
+  };
+  for (const s of next.students) ensureZoomAccount(s.name, 'Student', s.zoom);
+  for (const t of next.teachers) ensureZoomAccount(t.name, 'Teacher', t.zoom);
+
   // Normalize tasks & events
   next.tasks = next.tasks.map((t, idx) => ({
     ...t,
@@ -2026,8 +2044,9 @@ function checkBookingConflict(data, table, clean, existingId, oldRecord = null) 
 }
 
 function syncZoomBinding(next, personName, personType, zoomEmail, meetingLink) {
-  if (!zoomEmail) return;
-  const zIdx = next.zoom.findIndex((z) => normalize(z.id) === normalize(zoomEmail));
+  const email = String(zoomEmail || '').trim();
+  if (!email || !email.includes('@')) return;
+  const zIdx = next.zoom.findIndex((z) => normalize(z.id) === normalize(email));
   if (zIdx >= 0) {
     next.zoom[zIdx] = {
       ...next.zoom[zIdx],
@@ -2036,7 +2055,216 @@ function syncZoomBinding(next, personName, personType, zoomEmail, meetingLink) {
       status: personName ? 'Assigned' : next.zoom[zIdx].status,
       meeting: meetingLink || next.zoom[zIdx].meeting || '',
     };
+  } else {
+    // A student/teacher was given a Zoom email that is not in the Zoom
+    // Accounts list yet - add it so the account is never silently lost.
+    next.zoom.push({
+      id: email,
+      person: personName || '',
+      type: personType || 'Student',
+      status: personName ? 'Assigned' : 'Available',
+      source: 'Auto-linked',
+      meeting: meetingLink || '',
+      notes: '',
+    });
   }
+}
+
+const ZOOM_ROLE_WORDS = new Set(['student', 'teacher', 'tutor', 'admin', 'test', 'academy']);
+
+function zoomNameTokens(value) {
+  return String(value || '')
+    .replace(/\([^)]*\)/g, ' ')
+    .split(/[^a-z0-9]+/i)
+    .map((t) => t.toLowerCase())
+    .filter((t) => t && !ZOOM_ROLE_WORDS.has(t));
+}
+
+function editDistance(a, b) {
+  const s = String(a || '');
+  const t = String(b || '');
+  if (!s) return t.length;
+  if (!t) return s.length;
+  let prev = Array.from({ length: t.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= s.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= t.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (s[i - 1] === t[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[t.length];
+}
+
+function tokenSimilarity(a, b) {
+  if (a === b) return 1;
+  const dist = editDistance(a, b);
+  const maxLen = Math.max(a.length, b.length);
+  const score = maxLen ? 1 - dist / maxLen : 0;
+  return score >= 0.8 ? score : 0;
+}
+
+// Names in the Zoom list are often written loosely ("Student Lisa Ahmad",
+// "Sami-ul-Islam") while the academy record says "Lisa ahmed" or
+// "Samiul Islam Ridwan". Match conservatively so a wrong student is never
+// assigned: partial or ambiguous names stay unmatched for the admin to fix.
+function zoomNameSimilarity(a, b) {
+  const ta = zoomNameTokens(a);
+  const tb = zoomNameTokens(b);
+  if (!ta.length || !tb.length) return 0;
+  let matched = 0;
+  for (const token of ta) {
+    let best = 0;
+    for (const other of tb) best = Math.max(best, tokenSimilarity(token, other));
+    matched += best;
+  }
+  let matchedReverse = 0;
+  for (const token of tb) {
+    let best = 0;
+    for (const other of ta) best = Math.max(best, tokenSimilarity(token, other));
+    matchedReverse += best;
+  }
+  const precision = matchedReverse / tb.length;
+  const recall = matched / ta.length;
+  if (!precision || !recall) return 0;
+  return (2 * precision * recall) / (precision + recall);
+}
+
+function bestZoomPersonMatch(people, name) {
+  const query = String(name || '').trim();
+  if (!query) return null;
+  const ranked = (people || [])
+    .map((person) => ({ person, score: zoomNameSimilarity(query, person.name) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+  if (!ranked.length) return null;
+  const best = ranked[0];
+  const second = ranked[1]?.score || 0;
+  if (best.score < 0.85) return null;
+  if (best.score - second < 0.05) return null; // ambiguous between two people
+  return best.person;
+}
+
+function resolveZoomEntryTarget(next, entry) {
+  const explicitStudent = entry.student || entry.studentName;
+  const explicitTeacher = entry.teacher || entry.teacherName;
+  const personName = entry.person || entry.name || '';
+  const typeHint = String(entry.type || '').trim();
+  if (explicitStudent) {
+    const match = bestZoomPersonMatch(next.students, explicitStudent);
+    return match ? { kind: 'Student', person: match } : null;
+  }
+  if (explicitTeacher) {
+    const match = bestZoomPersonMatch(next.teachers, explicitTeacher);
+    return match ? { kind: 'Teacher', person: match } : null;
+  }
+  if (personName && typeHint === 'Student') {
+    const match = bestZoomPersonMatch(next.students, personName);
+    return match ? { kind: 'Student', person: match } : null;
+  }
+  if (personName && typeHint === 'Teacher') {
+    const match = bestZoomPersonMatch(next.teachers, personName);
+    return match ? { kind: 'Teacher', person: match } : null;
+  }
+  return null;
+}
+
+// Bulk Zoom assignment used by the SYB Agent: one compact action updates
+// students/teachers and adds any missing Zoom account in the same step.
+export function assignZoomAccounts(data, entries = []) {
+  const next = cloneData(data);
+  const details = [];
+  const unmatched = [];
+  const seen = new Set();
+  const claimed = new Set();
+  let linkedStudents = 0;
+  let linkedTeachers = 0;
+  let created = 0;
+  let updated = 0;
+
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const email = String(entry?.email || entry?.id || entry?.zoom || '').trim();
+    if (!email || !email.includes('@') || seen.has(normalize(email))) continue;
+    seen.add(normalize(email));
+
+    const resolved = resolveZoomEntryTarget(next, entry);
+    const claimKey = resolved ? `${resolved.kind}:${resolved.person.id}` : '';
+    // A person must never receive two accounts from the same list.
+    const target = claimKey && !claimed.has(claimKey) ? resolved : null;
+    if (claimKey && target) claimed.add(claimKey);
+    const hintedType = String(entry.type || '').trim();
+    const typeLabel =
+      target?.kind ||
+      (hintedType === 'Teacher' || entry.teacher || entry.teacherName
+        ? 'Teacher'
+        : hintedType || 'Student');
+    const personName =
+      target?.person?.name || String(entry.person || entry.name || entry.student || entry.teacher || '').trim();
+    const zIdx = next.zoom.findIndex((z) => normalize(z.id) === normalize(email));
+
+    if (zIdx >= 0) {
+      next.zoom[zIdx] = {
+        ...next.zoom[zIdx],
+        person: personName || next.zoom[zIdx].person || '',
+        type: target?.kind || next.zoom[zIdx].type || typeLabel,
+        status: target ? 'Assigned' : next.zoom[zIdx].status || 'Available',
+        ...(entry.meeting ? { meeting: entry.meeting } : {}),
+      };
+      updated += 1;
+    } else {
+      next.zoom.push({
+        id: email,
+        person: personName,
+        type: typeLabel,
+        status: target || personName ? 'Assigned' : 'Available',
+        source: 'Zoom list',
+        meeting: entry.meeting || '',
+        notes: entry.notes || '',
+      });
+      created += 1;
+    }
+
+    if (target?.kind === 'Student') {
+      const stu = target.person;
+      const before = stu.zoom || '';
+      next.students = next.students.map((s) => (s.id === stu.id ? { ...s, zoom: email } : s));
+      next.intake = next.intake.map((row) =>
+        row.id === stu.id || normalize(row.name) === normalize(stu.name) ? { ...row, zoom: email } : row
+      );
+      linkedStudents += 1;
+      details.push(
+        `Assign ${email} to student ${stu.name}${before && before !== email ? ` (was ${before})` : ''}`
+      );
+    } else if (target?.kind === 'Teacher') {
+      const teacher = target.person;
+      const before = teacher.zoom || '';
+      next.teachers = next.teachers.map((t) => (t.id === teacher.id ? { ...t, zoom: email } : t));
+      linkedTeachers += 1;
+      details.push(
+        `Assign ${email} to teacher ${teacher.name}${before && before !== email ? ` (was ${before})` : ''}`
+      );
+    } else {
+      details.push(`${zIdx >= 0 ? 'Update' : 'Add'} Zoom account ${email}${personName ? ` (${personName})` : ''}`);
+      if (entry.student || entry.studentName || entry.teacher || entry.teacherName) {
+        unmatched.push(
+          `${entry.student || entry.studentName || entry.teacher || entry.teacherName} (${email})`
+        );
+      }
+    }
+  }
+
+  if (!details.length) {
+    return { ok: false, data, summary: 'No valid Zoom account emails were provided.', details: [] };
+  }
+
+  const linked = [];
+  if (linkedStudents) linked.push(`${linkedStudents} student${linkedStudents === 1 ? '' : 's'}`);
+  if (linkedTeachers) linked.push(`${linkedTeachers} teacher${linkedTeachers === 1 ? '' : 's'}`);
+  const summary = `Zoom accounts saved: ${created} added, ${updated} updated${
+    linked.length ? `, linked to ${linked.join(' and ')}` : ''
+  }.${unmatched.length ? ` Could not match: ${unmatched.join(', ')}.` : ''}`;
+
+  return { ok: true, data: next, summary, details };
 }
 
 function recomputeStudentDaysFromSlots(next, studentId, studentName) {
@@ -3662,9 +3890,24 @@ export function getFollowUpPipeline(data, refDate = todayISO()) {
     const e = ensureEntry(s.name, s.id);
     if (!e.student) e.student = s;
   }
+  // Prefer the demo that best represents the student's current state: an explicit
+  // Follow-up flag wins, then an open demo, then the most recent date.
+  const demoRank = (d) => {
+    if (!d) return -1;
+    return (
+      (d.enrollment === 'Follow-up' ? 100 : d.enrollment === 'Pending' ? 20 : 0) +
+      (!['Cancelled', 'Not joining'].includes(d.status) ? 10 : 0) +
+      (['Done', 'Successful'].includes(d.status) ? 5 : 0)
+    );
+  };
   for (const d of demos) {
     const e = ensureEntry(d.name, d.id);
-    if (!e.demo || (e.demo.status === 'Cancelled' && d.status !== 'Cancelled')) {
+    if (!e.demo) {
+      e.demo = d;
+      continue;
+    }
+    const diff = demoRank(d) - demoRank(e.demo);
+    if (diff > 0 || (diff === 0 && (d.date || '') > (e.demo.date || ''))) {
       e.demo = d;
     }
   }
@@ -3687,6 +3930,7 @@ export function getFollowUpPipeline(data, refDate = todayISO()) {
     if (
       student &&
       student.status === 'Enrolled' &&
+      demo?.enrollment !== 'Follow-up' &&
       (isPaymentConfirmed(student.payment) || studentHasActiveSlots(data, student))
     ) {
       continue;
@@ -3732,9 +3976,12 @@ export function getFollowUpPipeline(data, refDate = todayISO()) {
     );
 
     if (!student && demo) {
+      // An explicit Follow-up flag always wins, even if the demo was closed as
+      // No show / Unsuccessful / Cancelled / Not joining.
       if (
         ['Cancelled', 'Not joining', 'Unsuccessful', 'No show'].includes(demo.status) &&
-        !reschedulePending
+        !reschedulePending &&
+        demo.enrollment !== 'Follow-up'
       ) {
         continue;
       }

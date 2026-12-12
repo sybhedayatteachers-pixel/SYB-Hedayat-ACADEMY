@@ -704,10 +704,9 @@ export function ChatPanel({
           <button
             type="button"
             onClick={onNewChat}
-            disabled={aiBusy}
             title="New conversation"
             aria-label="New conversation"
-            className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-pale hover:text-ink disabled:opacity-45"
+            className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-pale hover:text-ink"
           >
             <SquarePen size={15} />
           </button>

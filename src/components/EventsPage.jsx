@@ -322,8 +322,8 @@ export function EventsPage({
   }, [items, calendarSort, dayItemSort]);
 
   const detailContent = liveInspect && (
-    <div className="flex h-full flex-col bg-white">
-      <div className="flex items-center justify-between border-b border-line px-4 py-3">
+    <div className="flex h-full min-h-0 flex-col bg-white">
+      <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[11px] font-bold uppercase tracking-widest text-muted">
           {liveInspect.layer === 'events' ? 'Event Details' : `${liveInspect.category} Details`}
         </span>
@@ -340,7 +340,7 @@ export function EventsPage({
         </button>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-5">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-5">
         <div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge status={liveInspect.category}>{liveInspect.category}</Badge>
@@ -940,12 +940,12 @@ export function EventsPage({
             </div>
 
             {/* Day Inspector / Event Detail */}
-            <div className="bg-white">
+            <div className="bg-white xl:sticky xl:top-20 xl:h-[calc(100vh-100px)] xl:overflow-hidden">
               {liveInspect ? (
                 detailContent
               ) : (
-                <div className="flex h-full flex-col">
-                  <div className="flex items-center justify-between border-b border-line px-4 py-3">
+                <div className="flex h-full min-h-0 flex-col">
+                  <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
                     <div>
                       <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
                         Selected day
@@ -976,7 +976,7 @@ export function EventsPage({
                       sub="Turn on more calendar filters above or add an event for this day."
                     />
                   ) : (
-                    <div className="divide-y divide-line">
+                    <div className="min-h-0 flex-1 divide-y divide-line overflow-y-auto overscroll-contain">
                       {dayItems.map((it) => (
                         <button
                           key={it.uid}

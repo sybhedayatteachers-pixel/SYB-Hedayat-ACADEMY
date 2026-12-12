@@ -276,7 +276,7 @@ export function TasksPage({
   };
 
   const detailBody = activeTask && (
-    <div className="flex h-full flex-col bg-white">
+    <div className="flex h-full min-h-0 flex-col bg-white">
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[11px] font-bold uppercase tracking-widest text-muted">
           Task Details
@@ -291,7 +291,7 @@ export function TasksPage({
         </button>
       </div>
 
-      <div className="flex-1 space-y-5 overflow-y-auto px-4 py-5">
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-5">
         <div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge status={activeTask.priority}>{activeTask.priority}</Badge>
@@ -1039,7 +1039,7 @@ export function TasksPage({
 
         {/* Desktop Sticky Task Panel */}
         {activeTask && (
-          <aside className="sticky top-20 hidden max-h-[calc(100vh-100px)] overflow-hidden rounded-xl border border-line bg-white shadow-[0_2px_12px_rgba(23,77,63,0.05)] xl:block">
+          <aside className="sticky top-20 hidden h-[calc(100vh-100px)] overflow-hidden rounded-xl border border-line bg-white shadow-[0_2px_12px_rgba(23,77,63,0.05)] xl:block">
             {detailBody}
           </aside>
         )}

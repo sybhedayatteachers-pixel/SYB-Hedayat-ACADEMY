@@ -279,7 +279,7 @@ export function StudentAttendanceModal({
 
         {/* Month Switcher & Monthly Stats */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 rounded-xl border border-line bg-pale/60 p-1">
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-line bg-pale/60 p-1">
             <button
               type="button"
               onClick={() => shiftMonth(-1)}
@@ -288,7 +288,7 @@ export function StudentAttendanceModal({
             >
               <ChevronLeft size={16} />
             </button>
-            <b className="min-w-[140px] text-center font-display text-sm font-bold text-ink">
+            <b className="min-w-0 flex-1 px-1 text-center font-display text-sm font-bold text-ink sm:min-w-[140px] sm:flex-none">
               {calendar.monthLabel}
             </b>
             <button
@@ -330,8 +330,8 @@ export function StudentAttendanceModal({
         {/* Calendar Grid + Day Detail Panel */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.15fr_1fr]">
           {/* Monthly Calendar */}
-          <div className="space-y-3 rounded-xl border border-line bg-white p-3.5">
-            <div className="grid grid-cols-7 gap-1.5 text-center text-[10px] font-bold uppercase tracking-wider text-muted">
+          <div className="space-y-3 rounded-xl border border-line bg-white p-2.5 sm:p-3.5">
+            <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-bold uppercase tracking-wider text-muted sm:gap-1.5">
               {WEEKDAY_HEADERS.map((wd) => {
                 const isClassDay = calendar.scheduledWeekdays.some(
                   (d) => d.slice(0, 3).toLowerCase() === wd.toLowerCase()
@@ -347,9 +347,9 @@ export function StudentAttendanceModal({
               })}
             </div>
 
-            <div className="grid grid-cols-7 gap-1.5">
+            <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
               {Array.from({ length: calendar.leadingBlanks }).map((_, i) => (
-                <div key={`blank-${i}`} className="min-h-[60px] rounded-lg bg-pale/25" />
+                <div key={`blank-${i}`} className="min-h-[52px] rounded-lg bg-pale/25 sm:min-h-[60px]" />
               ))}
 
               {calendar.days.map((day) => {
@@ -365,7 +365,7 @@ export function StudentAttendanceModal({
                         ? `${prettyDate(day.date)} — ${CELL_TAG[day.state] || 'Class'}`
                         : `${prettyDate(day.date)} — Off day (no class scheduled)`
                     }
-                    className={`relative flex min-h-[60px] flex-col justify-between rounded-lg border p-1.5 text-left transition ${
+                    className={`relative flex min-h-[52px] flex-col justify-between rounded-lg border p-1 text-left transition sm:min-h-[60px] sm:p-1.5 ${
                       CELL_STYLES[day.state] || CELL_STYLES.disabled
                     } ${selected ? 'ring-2 ring-brand ring-offset-1' : ''}`}
                   >

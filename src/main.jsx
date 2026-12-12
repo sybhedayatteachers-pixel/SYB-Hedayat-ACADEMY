@@ -1414,7 +1414,15 @@ function App() {
   }
 
   function resetChat() {
-    if (aiBusy) return;
+    // Starting a new conversation should also stop a long-running reply.
+    if (aiBusy) aiAbortRef.current?.abort();
+    // Drop the remembered conversation first, otherwise the restore effect
+    // below immediately reopens it and the New chat button appears dead.
+    try {
+      localStorage.removeItem(`syb_active_chat_${member.id}`);
+    } catch {
+      // localStorage may be unavailable
+    }
     setChat([]);
     setActiveChatId('');
     setPendingAction(null);
@@ -1782,7 +1790,7 @@ function App() {
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 top-11 z-40 w-72 rounded-xl border border-line bg-white p-2 shadow-xl">
+                <div className="absolute right-0 top-11 z-40 max-h-[calc(100vh-6rem)] w-72 overflow-y-auto rounded-xl border border-line bg-white p-2 shadow-xl">
                   <div className="border-b border-line px-2.5 py-2 text-xs font-bold text-ink">
                     Notifications ({notifCount})
                   </div>
