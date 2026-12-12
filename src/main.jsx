@@ -8,6 +8,7 @@ import {
   Bot,
   MessageCircle,
   BookOpen,
+  BookOpenText,
   CalendarDays,
   CalendarRange,
   CheckSquare,
@@ -89,6 +90,7 @@ import { StudentAttendanceModal } from './components/StudentAttendanceModal.jsx'
 import { IssuesPage } from './components/IssuesPage.jsx';
 import { FollowUpsPage } from './components/FollowUpsPage.jsx';
 import { PaymentDetailsPage } from './components/PaymentDetailsPage.jsx';
+import { CoursesPage } from './components/CoursesPage.jsx';
 import { TeacherPayoutsPage } from './components/TeacherPayoutsPage.jsx';
 import { RecordsPage } from './components/RecordsPage.jsx';
 import { ImportModal, InviteModal, QuickAddModal, RecordFormModal } from './components/Modals.jsx';
@@ -346,7 +348,7 @@ function App() {
       return undefined;
     }
 
-    setSync('Savingâ€¦');
+    setSync('Saving…');
     const timer = setTimeout(async () => {
       lastSavedAtRef.current = Date.now();
       const { error } = await backend
@@ -510,6 +512,7 @@ function App() {
         'Follow-ups',
         'Teacher Payouts',
         'Payment Details',
+        'Courses',
         'WhatsApp Inbox',
         'WhatsApp Bot',
       ].includes(page)
@@ -540,6 +543,7 @@ function App() {
           ['Demos', Video],
           ['Follow-ups', PhoneCall],
           ['Students', GraduationCap],
+          ['Courses', BookOpenText],
           ['Payment Details', CreditCard],
         ],
       ],
@@ -631,6 +635,7 @@ function App() {
       'Demos',
       'Follow-ups',
       'Students',
+      'Courses',
       'Payment Details',
       'Teachers',
       'Teacher Payouts',
@@ -708,14 +713,14 @@ function App() {
     if (!guardEdit()) return;
     const res = markSessionAttendance(data, row, field, value);
     setData(res.data);
-    setToast(`${row.name || 'Student'} Â· ${field === 'studentMark' ? 'student' : 'teacher'} marked ${value}`);
+    setToast(`${row.name || 'Student'} · ${field === 'studentMark' ? 'student' : 'teacher'} marked ${value}`);
   }
 
   function handleToggleReviewed(row) {
     if (!guardEdit()) return;
     const res = toggleSessionReviewed(data, row);
     setData(res.data);
-    setToast(`${row.name || 'Student'} Â· ${res.session?.reviewed ? 'attendance confirmed âœ“' : 'confirmation cleared'}`);
+    setToast(`${row.name || 'Student'} · ${res.session?.reviewed ? 'attendance confirmed ✓' : 'confirmation cleared'}`);
   }
 
   function handleToggleConducted(row) {
@@ -727,7 +732,7 @@ function App() {
     }
     setData(res.data);
     setToast(
-      `${row.name || 'Student'} Â· ${
+      `${row.name || 'Student'} · ${
         res.conducted ? 'marked conducted (payable)' : 'marked not conducted (unpaid)'
       }`
     );
@@ -1022,7 +1027,7 @@ function App() {
       'Teacher Present': r.teacherPresent,
       'Teacher Absent': r.teacherAbsent,
       'Teacher Excused': r.teacherExcused,
-      'Punctuality %': r.punctualityRate != null ? `${r.punctualityRate}%` : 'â€”',
+      'Punctuality %': r.punctualityRate != null ? `${r.punctualityRate}%` : '—',
     }));
     const ws = XLSX.utils.json_to_sheet(sheetRows);
     const wb = XLSX.utils.book_new();
@@ -1167,7 +1172,7 @@ function App() {
       steps.map((s) => ({
         ...s,
         status: 'done',
-        label: s.label.replace(/[…]+$|â€¦$/, ''),
+        label: s.label.replace(/[…]+$|…$/, ''),
       }));
 
     const assistantStub = {
@@ -1228,7 +1233,7 @@ function App() {
               const prevSteps = (cur.thinkingSteps || []).map((s) => ({
                 ...s,
                 status: 'done',
-                label: s.label.replace(/[…]+$|â€¦$/, ''),
+                label: s.label.replace(/[…]+$|…$/, ''),
               }));
               const stepLabel = clientRetry
                 ? `Connection busy — retrying automatically (attempt ${attempt} of ${totalAttempts || 3})…`
@@ -1255,7 +1260,7 @@ function App() {
             reasoning: reasoningText,
             thinkingSteps: (cur.thinkingSteps || []).map((s) =>
               s.status === 'active'
-                ? { ...s, status: 'done', label: s.label.replace(/[…]+$|â€¦$/, '') }
+                ? { ...s, status: 'done', label: s.label.replace(/[…]+$|…$/, '') }
                 : s
             ),
           }));
@@ -1269,13 +1274,13 @@ function App() {
           updateLastAssistant((cur) => {
             let steps = (cur.thinkingSteps || []).map((s) =>
               s.status === 'active'
-                ? { ...s, status: 'done', label: s.label.replace(/[…]+$|â€¦$/, '') }
+                ? { ...s, status: 'done', label: s.label.replace(/[…]+$|…$/, '') }
                 : s
             );
             if (parsed.hasPendingBlock) {
               steps = steps.map((s) =>
                 s.id === 'write'
-                  ? { ...s, status: 'done', label: s.label.replace(/[…]+$|â€¦$/, '') }
+                  ? { ...s, status: 'done', label: s.label.replace(/[…]+$|…$/, '') }
                   : s
               );
               if (!steps.some((s) => s.id === 'action')) {
@@ -1358,7 +1363,7 @@ function App() {
             ...(cur.thinkingSteps || []).map((s) => ({
               ...s,
               status: 'done',
-              label: s.label.replace(/[…]+$|â€¦$/, ''),
+              label: s.label.replace(/[…]+$|…$/, ''),
             })),
             {
               id: 'repair-action',
@@ -1732,7 +1737,7 @@ function App() {
   if (!authState.ready) {
     return (
       <div className="flex min-h-screen items-center justify-center gap-2.5 bg-pale text-xs text-muted">
-        <LoaderCircle className="animate-spin text-brand" size={18} /> Connecting to your workspaceâ€¦
+        <LoaderCircle className="animate-spin text-brand" size={18} /> Connecting to your workspace…
       </div>
     );
   }
@@ -1953,7 +1958,7 @@ function App() {
               title="Open Attendance register"
             >
               <span className="text-brand">{presentCount} Present</span>
-              <span className="text-muted">Â·</span>
+              <span className="text-muted">·</span>
               <span className="text-gold">{pendingCount} Pending</span>
             </button>
 
@@ -1976,9 +1981,9 @@ function App() {
               className="flex h-9 items-center gap-2 rounded-lg border border-line bg-pale px-2.5 text-xs text-muted transition hover:border-brand/30 hover:text-ink sm:w-52"
             >
               <Search size={15} />
-              <span className="hidden flex-1 text-left sm:inline">Search students, teachers, demosâ€¦</span>
+              <span className="hidden flex-1 text-left sm:inline">Search students, teachers, demos…</span>
               <kbd className="hidden rounded border border-line bg-white px-1.5 py-0.5 text-[10px] text-muted sm:inline">
-                âŒ˜K
+                ⌘K
               </kbd>
             </button>
 
@@ -2086,7 +2091,7 @@ function App() {
                   value={globalQuery}
                   onChange={(e) => setGlobalQuery(e.target.value)}
                   onKeyDown={(e) => e.key === 'Escape' && setSearchOpen(false)}
-                  placeholder="Search tasks, events, students, demos, leads, teachersâ€¦"
+                  placeholder="Search tasks, events, students, demos, leads, teachers…"
                   className="flex-1 border-0 bg-transparent text-sm text-ink outline-0 placeholder:text-muted"
                 />
                 <button
@@ -2123,7 +2128,7 @@ function App() {
                       {row.name || row.title || row.studentName || row.person}
                     </b>
                     <small className="text-[11px] text-muted">
-                      {row.id} Â· {row.course || row.category || row.weekday || row.status || ''}
+                      {row.id} · {row.course || row.category || row.weekday || row.status || ''}
                     </small>
                   </button>
                 ))}
@@ -2232,6 +2237,8 @@ function App() {
               askPrompt={askPrompt}
             />
           )}
+
+          {page === 'Courses' && <CoursesPage onNotify={setToast} />}
 
           {page === 'Payment Details' && <PaymentDetailsPage data={data} onNotify={setToast} />}
 
@@ -2383,7 +2390,7 @@ function App() {
           </span>
           <span>SYB Agent</span>
           <kbd className="hidden rounded border border-line bg-pale px-1.5 py-0.5 text-[10px] font-medium text-muted sm:inline">
-            âŒ˜J
+            ⌘J
           </kbd>
         </button>
       )}
