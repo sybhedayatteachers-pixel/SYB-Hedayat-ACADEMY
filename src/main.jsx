@@ -5,6 +5,7 @@ import { createClient } from '@supabase/supabase-js';
 import {
   AlertTriangle,
   Bell,
+  Bot,
   MessageCircle,
   BookOpen,
   CalendarDays,
@@ -544,7 +545,8 @@ function App() {
           ['Teacher Payouts', Wallet],
           ['Zoom Accounts', Video],
           ['Staff Access', Shield],
-          ['WhatsApp Bot', MessageCircle],
+          ['WhatsApp Inbox', MessageCircle],
+          ['WhatsApp Bot', Bot],
           ['Settings', Settings],
         ],
       ],
