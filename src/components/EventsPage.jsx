@@ -37,7 +37,7 @@ import { checkTeacherAvailability, getCalendarEvents, getDayActivity } from '../
 import { usePermissions } from '../lib/permissions.js';
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, SlideOverDrawer, SortControl, StatCard, TimeTag } from './ui.jsx';
 import { EntityHover } from './EntityHover.jsx';
-import { KIND_META, KindTag, itemColorClasses, kindMeta } from './KindTag.jsx';
+import { KIND_META, KindTag, itemColorClasses, itemKind, kindMeta } from './KindTag.jsx';
 import { QuickCopyHubPage } from './QuickCopyHubPage.jsx';
 import {
   buildCalendarDayMessage,
