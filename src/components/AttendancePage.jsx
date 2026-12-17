@@ -10,6 +10,7 @@ import {
   CircleHelp,
   ExternalLink,
   ListChecks,
+  Lock,
   Plus,
   RefreshCw,
   Search,
@@ -32,6 +33,7 @@ import {
 } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, TimeTag } from './ui.jsx';
 import { EntityHover } from './EntityHover.jsx';
+import { KindTag } from './KindTag.jsx';
 import { usePermissions } from '../lib/permissions.js';
 import { buildAttendanceDetailsMessage, copyTextToClipboard } from '../lib/shareMessages.js';
 
@@ -41,10 +43,14 @@ const stateOf = (r) => r.studentMark || r.teacherMark || 'Pending';
 // AttendancePage re-mounts on every render, which drops input focus and
 // destroys button state whenever the page re-renders (e.g. while typing
 // in the search box). Stable identity = no remounts.
-function MarkButtons({ row, field, canAttendance, onMark }) {
-  if (!canAttendance) {
+function MarkButtons({ row, field, canAttendance, onMark, locked = false }) {
+  if (!canAttendance || locked) {
     return (
-      <span className="inline-flex h-8 items-center rounded-lg border border-line bg-pale px-2.5 text-xs font-semibold text-muted">
+      <span
+        title={locked ? 'Attendance is confirmed and locked. Reopen the confirmation to edit it.' : undefined}
+        className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-pale px-2.5 text-xs font-semibold text-muted"
+      >
+        {locked && <Lock size={11} />}
         {row[field] || 'Pending'}
       </span>
     );
@@ -668,7 +674,7 @@ export function AttendancePage({
                                 <ExternalLink size={12} />
                               </button>
                             )}
-                            {r.type === 'Coverup' && <Badge status="Coverup Class">Coverup</Badge>}
+                            {(r.type === 'Coverup' || r.type === 'Demo') && <KindTag item={r} />}
                           </div>
                           <div className="mt-0.5 text-xs text-muted">
                             {r.teacher && go ? (
@@ -691,11 +697,11 @@ export function AttendancePage({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Student:</span>
-                          <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} />
+                          <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Teacher:</span>
-                          <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} />
+                          <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -704,13 +710,29 @@ export function AttendancePage({
                             <button
                               type="button"
                               onClick={() => onToggleConducted(r)}
-                              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                              disabled={Boolean(r.reviewed)}
+                              title={r.reviewed ? 'Reopen the confirmation to change this.' : undefined}
+                              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                 isSessionConducted(r)
                                   ? 'border-brand/40 bg-mint text-brand'
                                   : 'border-line bg-white text-muted hover:text-ink'
                               }`}
                             >
                               <Check size={12} /> {isSessionConducted(r) ? 'Conducted' : 'Not Conducted'}
+                            </button>
+                          )}
+                          {canAttendance && onToggleReviewed && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleReviewed(r)}
+                              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                                r.reviewed
+                                  ? 'border-gold/40 bg-[#fdf4e4] text-gold'
+                                  : 'border-line bg-white text-muted hover:text-ink'
+                              }`}
+                            >
+                              {r.reviewed ? <RefreshCw size={12} /> : <Check size={12} />}
+                              {r.reviewed ? 'Reopen' : 'Confirm'}
                             </button>
                           )}
                         </div>
@@ -802,7 +824,7 @@ export function AttendancePage({
                                   <ExternalLink size={12} />
                                 </button>
                               )}
-                              {r.type === 'Coverup' && <Badge status="Coverup Class">Coverup</Badge>}
+                              {(r.type === 'Coverup' || r.type === 'Demo') && <KindTag item={r} />}
                               <button type="button" onClick={() => copyAttendanceDetails(r)} title="Copy full attendance details" aria-label={`Copy attendance details for ${sessionStudentName(r)}`} className="grid size-7 shrink-0 place-items-center rounded-lg border border-line bg-white text-muted hover:border-brand/30 hover:text-brand">
                                 <Copy size={13} />
                               </button>
@@ -825,19 +847,24 @@ export function AttendancePage({
                             </span>
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} />
+                            <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} />
+                            <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
                           </td>
                           <td className="px-4 py-3 align-middle">
                             {r.type === 'Demo' ? (
-                              <Badge status="Demo Class">Unpaid demo</Badge>
+                              <span className="inline-flex flex-wrap items-center gap-1">
+                                <KindTag item={r} />
+                                <Badge status="Pending">Unpaid</Badge>
+                              </span>
                             ) : onToggleConducted ? (
                               <button
                                 type="button"
                                 onClick={() => onToggleConducted(r)}
-                                className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                                disabled={Boolean(r.reviewed)}
+                                title={r.reviewed ? 'Reopen the confirmation to change this.' : undefined}
+                                className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                   isSessionConducted(r)
                                     ? 'border-brand/40 bg-mint text-brand'
                                     : 'border-line bg-white text-muted hover:text-ink'
@@ -852,17 +879,18 @@ export function AttendancePage({
                             )}
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            {onToggleReviewed && (
+                            {canAttendance && onToggleReviewed && (
                               <button
                                 type="button"
                                 onClick={() => onToggleReviewed(r)}
                                 className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
                                   r.reviewed
-                                    ? 'border-brand/40 bg-mint text-brand'
+                                    ? 'border-gold/40 bg-[#fdf4e4] text-gold'
                                     : 'border-line bg-white text-muted hover:text-ink'
                                 }`}
                               >
-                                <Check size={12} /> {r.reviewed ? 'Confirmed' : 'Confirm'}
+                                {r.reviewed ? <RefreshCw size={12} /> : <Check size={12} />}
+                                {r.reviewed ? 'Reopen' : 'Confirm'}
                               </button>
                             )}
                           </td>
@@ -993,11 +1021,11 @@ export function AttendancePage({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Student:</span>
-                          <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} />
+                          <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Teacher:</span>
-                          <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} />
+                          <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
                         </div>
                       </div>
                     </div>
@@ -1060,10 +1088,10 @@ export function AttendancePage({
                             </span>
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} />
+                            <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} />
+                            <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
                           </td>
                         </tr>
                       ))}
@@ -1200,8 +1228,8 @@ export function AttendancePage({
                             </div>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <MarkButtons row={coverupSession} field="studentMark" canAttendance={canAttendance} onMark={onMark} />
-                            <MarkButtons row={coverupSession} field="teacherMark" canAttendance={canAttendance} onMark={onMark} />
+                            <MarkButtons row={coverupSession} field="studentMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(coverupSession.reviewed)} />
+                            <MarkButtons row={coverupSession} field="teacherMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(coverupSession.reviewed)} />
                             <Button
                               size="sm"
                               variant="secondary"

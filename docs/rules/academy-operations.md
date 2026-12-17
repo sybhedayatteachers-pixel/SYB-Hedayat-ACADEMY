@@ -52,6 +52,7 @@
 
 ## 5. Pure & Transparent Cross-System Synchronization
 
+- **Confirmed Attendance Is Locked**: once a class's attendance is confirmed (`reviewed: true`), its student/teacher marks and Conducted state are read-only everywhere (Attendance page, student attendance calendar, record forms, bulk "mark all present", and SYB Agent actions). Staff must use **Reopen** first, which explicitly clears the confirmation; a save may also reopen and edit in one step (`reviewed: false`). The shared database remains the only store, and other admins' changes arrive through Realtime plus a 20-second/focus refresh of the shared copy, so a dropped live connection never hides a mark made on another device.
 - Every create, edit, status change, attendance mark, or delete in any module (`Students`, `Demos`, `Enrollment Intake`, `Schedule`, `Attendance`, `Teachers`, `Leads`, `Zoom Accounts`, `Tasks`, `Events`) must synchronously propagate to all linked records, derived schedules, intake attention flags, and auto-tasks in one atomic state update:
   - `Students` <-> `Intake` <-> `Schedule (Slots)` <-> `Attendance (Sessions)` <-> `Zoom Accounts` <-> `Leads`
   - `Demos` <-> `Leads` <-> `Intake` <-> `Students` (on enrollment)

@@ -234,6 +234,19 @@ export function fmtMoneyWithPkr(value, recordOrCurrency) {
   return pkr != null && currency !== 'PKR' ? `${base} (≈ PKR ${groupMoneyNumber(pkr)})` : base;
 }
 
+// Money labels for a record's payment cell: the agreed fee when set, plus the
+// amount actually paid when it differs. A foreign-currency payment can be
+// saved with only `paymentAmount` (e.g. £30) while `fee` stays empty, so the
+// paid amount must still be visible, and it is never duplicated when equal.
+export function moneySummaryParts(record = {}) {
+  const parts = [];
+  if (record.fee) parts.push(fmtMoney(record.fee, record));
+  const paid = parseMoneyAmount(record.paymentAmount).numeric;
+  const fee = parseMoneyAmount(record.fee).numeric;
+  if (paid != null && paid !== fee) parts.push(`paid ${fmtMoney(record.paymentAmount, record)}`);
+  return parts;
+}
+
 export function feeForPlan(planText) {
   const s = String(planText || '').trim().toLowerCase();
   if (!s) return '';

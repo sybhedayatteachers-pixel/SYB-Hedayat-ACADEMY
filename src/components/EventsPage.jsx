@@ -37,6 +37,7 @@ import { checkTeacherAvailability, getCalendarEvents, getDayActivity } from '../
 import { usePermissions } from '../lib/permissions.js';
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, SlideOverDrawer, SortControl, StatCard, TimeTag } from './ui.jsx';
 import { EntityHover } from './EntityHover.jsx';
+import { KIND_META, KindTag, itemColorClasses, kindMeta } from './KindTag.jsx';
 import { QuickCopyHubPage } from './QuickCopyHubPage.jsx';
 import {
   buildCalendarDayMessage,
@@ -69,16 +70,8 @@ const CALENDAR_SORTS = [
 const LAYER_META = [
   { key: 'events', label: 'Events & Meetings', dot: 'bg-brand', pill: 'border-brand/30 bg-mint text-brand' },
   { key: 'demos', label: 'Demo Classes', dot: 'bg-gold', pill: 'border-gold/30 bg-[#f7f1e5] text-gold' },
-  { key: 'classes', label: 'Regular Classes', dot: 'bg-brand-2', pill: 'border-brand-2/30 bg-[#edf2f2] text-brand-2' },
-  { key: 'tasks', label: 'Task Due Dates', dot: 'bg-danger', pill: 'border-danger/30 bg-danger/10 text-danger' },
+  { key: 'classes', label: 'Classes & Coverups', dot: 'bg-brand-2', pill: 'border-brand-2/30 bg-[#edf2f2] text-brand-2' },
 ];
-
-function itemColorClasses(layer) {
-  if (layer === 'events') return 'border-brand/25 bg-mint/80 text-brand';
-  if (layer === 'demos') return 'border-gold/30 bg-[#f7f1e5] text-gold';
-  if (layer === 'classes') return 'border-brand-2/25 bg-[#edf2f2] text-brand-2';
-  return 'border-danger/25 bg-danger/10 text-danger';
-}
 
 function monthRange(anchorDate) {
   const d = new Date(`${anchorDate}T12:00:00`);
@@ -140,7 +133,6 @@ export function EventsPage({
     events: true,
     demos: true,
     classes: true,
-    tasks: true,
   });
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [teacherFilter, setTeacherFilter] = useState('All');
@@ -231,7 +223,7 @@ export function EventsPage({
     setCategoryFilter('All');
     setTeacherFilter('All');
     setSearch('');
-    setLayers({ events: true, demos: true, classes: true, tasks: true });
+    setLayers({ events: true, demos: true, classes: true });
   };
 
   const dayItemSort = useMemo(
@@ -363,9 +355,6 @@ export function EventsPage({
     if (it.sourceTable === 'demos') {
       const row = (data.demos || []).find((r) => r.id === it.sourceId);
       go('Demos', row ? { selected: row } : {});
-    } else if (it.sourceTable === 'tasks') {
-      const row = (data.tasks || []).find((r) => r.id === it.sourceId);
-      go('Tasks', row ? { selected: row } : {});
     } else if (it.sourceTable === 'sessions') {
       go('Attendance', { date: it.date || today });
     }
@@ -762,8 +751,15 @@ export function EventsPage({
                     </button>
                   )}
                 </div>
-                <span className="text-xs font-medium text-brand-2">
-                  {selectedDayActivity.demos.length} demos · {selectedDayActivity.classes.length} classes · {selectedDayActivity.events.length} events
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-brand-2">
+                  <span>{selectedDayActivity.demos.length} demos</span>
+                  <span>· {selectedDayActivity.classes.length} classes</span>
+                  {selectedDayItems.some((x) => itemKind(x) === 'coverup') && (
+                    <span className="text-[#7a4fa3]">
+                      ({selectedDayItems.filter((x) => itemKind(x) === 'coverup').length} coverup)
+                    </span>
+                  )}
+                  <span>· {selectedDayActivity.events.length} events</span>
                 </span>
                 <Button size="sm" variant="secondary" onClick={copyDayDetails} disabled={!selectedDayItems.length}>
                   <Copy size={13} /> Copy Day
@@ -805,60 +801,78 @@ export function EventsPage({
           />
         ) : (
           <div className="divide-y divide-line">
-            {sortedSelectedDayItems.map((it) => (
-              <div
-                key={it.uid}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5"
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-3">
-                  <Badge status={it.badgeLabel}>{it.badgeLabel}</Badge>
-                  <div className="min-w-0">
-                    <b className="block break-words text-xs font-semibold text-ink sm:text-[13px]">
-                      {it.title}
-                    </b>
-                    <span className="mt-0.5 block break-words text-[11px] text-muted">
-                      {it.allDay
-                        ? 'All day'
-                        : it.time
-                          ? `${pktClock(it.time)} PKT`
-                          : 'Time not set'}
-                      {it.teacher ? ` · Teacher: ${it.teacher}` : it.subtitle ? ` · ${it.subtitle}` : ''}
+            {sortedSelectedDayItems.map((it) => {
+              const meta = kindMeta(it);
+              const Icon = meta.icon;
+              return (
+                <div
+                  key={it.uid}
+                  className={`flex flex-wrap items-center justify-between gap-3 border-l-4 px-4 py-3 transition hover:bg-pale/50 sm:px-5 ${meta.accent}`}
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <span className={`grid size-9 shrink-0 place-items-center rounded-lg ${meta.tile}`}>
+                      <Icon size={16} />
                     </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <b className="break-words text-xs font-semibold text-ink sm:text-[13px]">
+                          {it.title}
+                        </b>
+                        <KindTag item={it} />
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock3 size={11} />
+                          {it.allDay
+                            ? 'All day'
+                            : it.time
+                              ? `${pktClock(it.time)} PKT`
+                              : 'Time not set'}
+                        </span>
+                        {it.teacher && <span>· Teacher: {it.teacher}</span>}
+                        {!it.teacher && it.subtitle && <span>· {it.subtitle}</span>}
+                        {it.status && it.status !== 'Scheduled' && (
+                          <Badge status={it.status}>{it.status}</Badge>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {it.layer === 'classes' ? (
+                      <Button
+                        size="sm"
+                        variant="soft"
+                        onClick={() => go('Attendance', { date: selectedDay })}
+                      >
+                        View Session
+                      </Button>
+                    ) : it.layer === 'demos' ? (
+                      <Button
+                        size="sm"
+                        variant="soft"
+                        onClick={() => go('Demos', { selected: it.raw })}
+                      >
+                        View Demo
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="soft"
+                        onClick={() => {
+                          setAnchorDate(selectedDay);
+                          setActiveItem(it);
+                        }}
+                      >
+                        View Details
+                      </Button>
+                    )}
+                    <Button size="sm" variant="secondary" onClick={() => copyCalendarItem(it)}>
+                      <Copy size={13} /> Copy Details
+                    </Button>
                   </div>
                 </div>
-                {it.layer === 'classes' ? (
-                  <Button
-                    size="sm"
-                    variant="soft"
-                    onClick={() => go('Attendance', { date: selectedDay })}
-                  >
-                    View Session
-                  </Button>
-                ) : it.layer === 'demos' ? (
-                  <Button
-                    size="sm"
-                    variant="soft"
-                    onClick={() => go('Demos', { selected: it.raw })}
-                  >
-                    View Demo
-                  </Button>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="soft"
-                    onClick={() => {
-                      setAnchorDate(selectedDay);
-                      setActiveItem(it);
-                    }}
-                  >
-                    View Details
-                  </Button>
-                )}
-                <Button size="sm" variant="secondary" onClick={() => copyCalendarItem(it)}>
-                  <Copy size={13} /> Copy Details
-                </Button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>
@@ -936,7 +950,7 @@ export function EventsPage({
                 className="h-8 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0"
               >
                 <option value="All">All categories</option>
-                {[...EVENT_CATEGORIES, 'Demo Class', 'Regular Class', 'Task Due'].map((c) => (
+                {[...EVENT_CATEGORIES, 'Demo Class', 'Regular Class', 'Coverup Class'].map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -987,6 +1001,22 @@ export function EventsPage({
                 </button>
               );
             })}
+          </div>
+
+          {/* Type color key */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-muted">
+              Type colors:
+            </span>
+            {['class', 'demo', 'coverup', 'event'].map((k) => (
+              <span
+                key={k}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${KIND_META[k].tag}`}
+              >
+                <span className={`size-2 rounded-full ${KIND_META[k].dot}`} />
+                {KIND_META[k].label}
+              </span>
+            ))}
           </div>
         </div>
 
@@ -1048,7 +1078,7 @@ export function EventsPage({
                                 setActiveItem(it);
                               }}
                               className={`block w-full break-words rounded border px-1.5 py-0.5 text-left text-[10px] font-semibold leading-snug transition hover:opacity-85 ${itemColorClasses(
-                                it.layer
+                                it
                               )}`}
                             >
                               {it.time ? `${it.time} ` : ''}
@@ -1136,8 +1166,8 @@ export function EventsPage({
                             {it.teacher ? `${it.teacher} · ` : ''}
                             {it.subtitle}
                           </span>
-                          <div className="mt-1 flex gap-1">
-                            <Badge status={it.category}>{it.category}</Badge>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            <KindTag item={it} />
                             <Badge status={it.status}>{it.status}</Badge>
                           </div>
                         </div>
@@ -1146,8 +1176,8 @@ export function EventsPage({
                     ))}
                   </div>
                 )}
-                <Button size="sm" variant="ghost" onClick={() => copyCalendarItem(it)}>
-                  <Copy size={13} /> Copy
+                <Button size="sm" variant="ghost" onClick={copyDayDetails} disabled={!dayItems.length}>
+                  <Copy size={13} /> Copy Day
                 </Button>
               </div>
             </div>
@@ -1204,7 +1234,7 @@ export function EventsPage({
                           type="button"
                           onClick={() => setActiveItem(it)}
                           className={`block w-full rounded-lg border p-2 text-left transition hover:shadow-2xs ${itemColorClasses(
-                            it.layer
+                            it
                           )}`}
                         >
                           <div className="text-[10px] font-bold">
@@ -1266,7 +1296,7 @@ export function EventsPage({
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge status={it.category}>{it.category}</Badge>
+                              <KindTag item={it} />
                               <Badge status={it.status}>{it.status}</Badge>
                             </div>
                             <b className="mt-1.5 block break-words text-xs font-semibold text-ink">

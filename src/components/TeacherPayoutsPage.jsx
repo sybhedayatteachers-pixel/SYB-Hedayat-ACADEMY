@@ -20,6 +20,7 @@ import { sortItems, toggleSortState } from '../lib/sorting.js';
 import { getTeacherPayoutReport, sessionStudentName } from '../lib/syncEngine.js';
 import { printPayoutSlip } from '../lib/printDocs.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, StatCard, TimeTag } from './ui.jsx';
+import { KindTag } from './KindTag.jsx';
 import { EntityHover } from './EntityHover.jsx';
 
 const PAYOUT_SORTS = [
@@ -128,7 +129,7 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
                         sessionStudentName(s)
                       )}
                     </b>
-                    {s.type === 'Coverup' && <Badge status="Coverup Class">Coverup</Badge>}
+                    {s.type === 'Coverup' && <KindTag item={s} />}
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
                     <span>{prettyDate(s.date)}</span>
@@ -206,7 +207,7 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
           <b className="text-xs font-bold text-ink">
             Demos Taken ({row.demosConducted})
           </b>
-          <Badge status="Demo Class">Unpaid</Badge>
+          <KindTag item={{ kind: 'demo' }} label="Unpaid" />
         </div>
         {row.demosList.length === 0 ? (
           <p className="text-[11px] text-muted">No completed demos in this period.</p>

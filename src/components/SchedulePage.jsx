@@ -18,6 +18,7 @@ import { WEEKDAYS, normalize, prettyDate, shiftDate, todayISO } from '../lib/con
 import { sortItems, toggleSortState } from '../lib/sorting.js';
 import { getDaySessions } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, ModalShell, PageHeader, SortControl, SortableTh, TimeTag } from './ui.jsx';
+import { KindTag } from './KindTag.jsx';
 import { EntityHover } from './EntityHover.jsx';
 import { usePermissions } from '../lib/permissions.js';
 import { buildScheduleItemMessage, buildScheduleListMessage, copyTextToClipboard } from '../lib/shareMessages.js';
@@ -417,7 +418,7 @@ export function SchedulePage({
                             ) : (
                               <b className="text-sm font-bold text-ink">{x.name || '—'}</b>
                             )}
-                            <Badge status={x.kind === 'Demo' ? 'Scheduled' : 'Active'}>{x.kind}</Badge>
+                            <KindTag item={x} label={x.kind} />
                           </div>
                           <div className="mt-1 text-xs text-muted">
                             Teacher:{' '}
@@ -490,7 +491,7 @@ export function SchedulePage({
                             <TimeTag t={x.time} />
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <Badge status={x.kind === 'Demo' ? 'Scheduled' : 'Active'}>{x.kind}</Badge>
+                            <KindTag item={x} label={x.kind} />
                           </td>
                           <td className="max-w-0 px-4 py-3 font-semibold text-ink">
                             <span className="block min-w-0 break-words">

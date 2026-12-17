@@ -9,6 +9,7 @@ import {
   Edit3,
   ExternalLink,
   GraduationCap,
+  Lock,
   RefreshCw,
 } from 'lucide-react';
 import { normalize, prettyDate, todayISO } from '../lib/constants.js';
@@ -21,6 +22,8 @@ import {
   isSessionConducted,
 } from '../lib/syncEngine.js';
 import { Badge, Button, ModalShell, TimeTag } from './ui.jsx';
+import { KindTag } from './KindTag.jsx';
+import { usePermissions } from '../lib/permissions.js';
 
 const WEEKDAY_HEADERS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -44,7 +47,18 @@ const CELL_STYLES = {
 // StudentAttendanceModal re-mounts on every render, which drops input
 // focus whenever the modal re-renders (e.g. while typing in the coverup
 // form). Stable identity = no remounts.
-function MarkButtons({ row, field, onMark }) {
+function MarkButtons({ row, field, onMark, locked = false }) {
+  if (locked) {
+    return (
+      <span
+        title="Attendance is confirmed and locked. Reopen the confirmation to edit it."
+        className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-pale px-2 text-[11px] font-bold text-muted"
+      >
+        <Lock size={10} />
+        {row[field] || 'Pending'}
+      </span>
+    );
+  }
   return (
     <div className="inline-flex gap-1">
       {['Present', 'Absent', 'Excused'].map((v) => {
@@ -104,10 +118,13 @@ export function StudentAttendanceModal({
   initialCoverupForDate = '',
   onMark,
   onToggleConducted,
+  onToggleReviewed,
   onScheduleCoverup,
   onEditSession,
   onClose,
 }) {
+  const { canEdit, can } = usePermissions();
+  const canAttendance = can ? can('attendance') : canEdit;
   const today = todayISO();
   const seedDate = initialCoverupForDate || initialDate || today;
   const [viewMonth, setViewMonth] = useState(() => parseYearMonth(seedDate));
@@ -517,9 +534,12 @@ export function StudentAttendanceModal({
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="space-y-0.5">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge status={isCoverup ? 'Coverup Class' : 'Regular Class'}>
-                                {isCoverup ? 'Coverup Class' : 'Regular Class'}
-                              </Badge>
+                              <KindTag
+                                item={{
+                                  kind: isCoverup ? 'coverup' : sess.type === 'Demo' ? 'demo' : 'class',
+                                  badgeLabel: isCoverup ? 'Coverup Class' : sess.type === 'Demo' ? 'Demo Class' : 'Regular Class',
+                                }}
+                              />
                               <Badge
                                 status={
                                   conducted
@@ -604,15 +624,15 @@ export function StudentAttendanceModal({
                         )}
 
                         {/* Inline Quick Attendance Controls */}
-                        {onMark && (
+                        {onMark && canAttendance && (
                           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5">
                             <div className="flex items-center gap-1.5">
                               <span className="text-[11px] font-semibold text-muted">Student:</span>
-                              <MarkButtons row={sess} field="studentMark" onMark={onMark} />
+                              <MarkButtons row={sess} field="studentMark" onMark={onMark} locked={Boolean(sess.reviewed)} />
                             </div>
                             <div className="flex items-center gap-1.5">
                               <span className="text-[11px] font-semibold text-muted">Teacher:</span>
-                              <MarkButtons row={sess} field="teacherMark" onMark={onMark} />
+                              <MarkButtons row={sess} field="teacherMark" onMark={onMark} locked={Boolean(sess.reviewed)} />
                             </div>
                           </div>
                         )}
@@ -622,7 +642,9 @@ export function StudentAttendanceModal({
                             <button
                               type="button"
                               onClick={() => onToggleConducted(sess)}
-                              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                              disabled={Boolean(sess.reviewed)}
+                              title={sess.reviewed ? 'Reopen the confirmation to change this.' : undefined}
+                              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                 conducted
                                   ? 'border-brand/40 bg-mint text-brand'
                                   : 'border-line bg-white text-muted hover:text-ink'
@@ -630,6 +652,20 @@ export function StudentAttendanceModal({
                             >
                               <Check size={12} />
                               {conducted ? 'Conducted (Payable)' : 'Mark Conducted'}
+                            </button>
+                          )}
+                          {onToggleReviewed && canAttendance && !sess.template && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleReviewed(sess)}
+                              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                                sess.reviewed
+                                  ? 'border-gold/40 bg-[#fdf4e4] text-gold'
+                                  : 'border-line bg-white text-muted hover:text-ink'
+                              }`}
+                            >
+                              {sess.reviewed ? <RefreshCw size={11} /> : <Check size={11} />}
+                              {sess.reviewed ? 'Reopen confirmation' : 'Confirm attendance'}
                             </button>
                           )}
                           {!sess.template && onEditSession && (

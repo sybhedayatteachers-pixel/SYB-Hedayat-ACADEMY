@@ -30,7 +30,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { TABLES, WEEKDAYS, fmtFee, fmtTime, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
+import { TABLES, WEEKDAYS, fmtTime, moneySummaryParts, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
 import {
   DEMO_DATE_FILTERS,
   buildDemoShareLink,
@@ -747,11 +747,13 @@ export function RecordsPage({
           {row.email ? <CopyChip value={row.email} /> : null}
         </div>,
         prettyDate(row.joined),
-        <div key="pay" className="flex items-center gap-2">
+        <div key="pay" className="flex flex-wrap items-center gap-2">
           <Badge status={row.payment || 'Pending'}>
             {row.payment || '—'}
           </Badge>
-          {row.fee ? <span className="text-xs font-medium text-muted">{fmtFee(row.fee, row)}</span> : null}
+          {moneySummaryParts(row).map((part) => (
+            <span key={part} className="text-xs font-medium text-muted">{part}</span>
+          ))}
         </div>,
         <Badge key="st" status={row.status}>
           {row.status || '—'}
@@ -1600,11 +1602,10 @@ export function RecordsPage({
                           </div>
                         ) : null}
                         {row.plan ? <div className="min-w-0 break-words"><span className="font-semibold text-ink/70">Plan: </span>{row.plan}</div> : null}
-                        {table === 'students' && (row.payment || row.fee) ? (
+                        {table === 'students' && (row.payment || row.fee || row.paymentAmount) ? (
                           <div className="min-w-0 break-words">
                             <span className="font-semibold text-ink/70">Payment: </span>
-                            {row.payment || '—'}
-                            {row.fee ? ` · ${fmtFee(row.fee, row)}` : ''}
+                            {[row.payment || '', ...moneySummaryParts(row)].filter(Boolean).join(' · ')}
                           </div>
                         ) : null}
                         {row.joined ? <div className="min-w-0 break-words"><span className="font-semibold text-ink/70">Joined: </span>{prettyDate(row.joined)}</div> : null}

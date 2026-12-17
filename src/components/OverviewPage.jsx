@@ -45,6 +45,7 @@ import {
 import { printScheduleSheet } from '../lib/printDocs.js';
 import { Badge, Button, Card, CardHeader, EmptyState, SortControl, StatCard, TimeTag } from './ui.jsx';
 import { EntityHover } from './EntityHover.jsx';
+import { KindTag, kindMeta } from './KindTag.jsx';
 import { usePermissions } from '../lib/permissions.js';
 
 const AGENDA_SORTS = [
@@ -592,13 +593,7 @@ export function OverviewPage({
                         <TimeTag t={s.time} compact />
                       </div>
                       <div
-                        className={`h-8 w-1 shrink-0 rounded-full ${
-                          s.agendaType === 'Demo'
-                            ? 'bg-gold'
-                            : s.agendaType === 'Event'
-                              ? 'bg-brand'
-                              : 'bg-brand-2'
-                        }`}
+                        className={`h-8 w-1 shrink-0 rounded-full ${kindMeta(s).bar}`}
                       />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -639,17 +634,7 @@ export function OverviewPage({
                               {s.name || s.student}
                             </button>
                           )}
-                          <Badge
-                            status={
-                              s.agendaType === 'Demo'
-                                ? 'Scheduled'
-                                : s.agendaType === 'Event'
-                                  ? s.category || 'Confirmed'
-                                  : 'Active'
-                            }
-                          >
-                            {s.agendaType}
-                          </Badge>
+                          <KindTag item={s} />
                           {s.studentMark && <Badge status={s.studentMark}>{s.studentMark}</Badge>}
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted">
@@ -756,7 +741,7 @@ export function OverviewPage({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <b className="min-w-0 break-words text-xs font-semibold text-ink">{ev.title}</b>
-                        <Badge status={ev.category}>{ev.category}</Badge>
+                        <KindTag item={{ kind: 'event', badgeLabel: ev.category }} />
                       </div>
                       <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-muted">
                         <span>{prettyDate(ev.date)}</span>

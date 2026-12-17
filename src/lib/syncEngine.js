@@ -2295,6 +2295,7 @@ export function getDayActivity(date = todayISO(), data = {}) {
       layer: 'classes',
       sourceTable: 'sessions',
       sourceId: s.id,
+      kind: s.type === 'Coverup' ? 'coverup' : s.type === 'Demo' ? 'demo' : 'class',
       badgeLabel: s.type === 'Coverup' ? 'Coverup Class' : s.type === 'Demo' ? 'Demo Class' : 'Regular Class',
       category: s.type === 'Coverup' ? 'Coverup Class' : s.type === 'Demo' ? 'Demo Class' : 'Regular Class',
       title: sessionStudentName(s),
@@ -2314,6 +2315,7 @@ export function getDayActivity(date = todayISO(), data = {}) {
       layer: 'demos',
       sourceTable: 'demos',
       sourceId: dm.id,
+      kind: 'demo',
       badgeLabel: 'Demo Class',
       category: 'Demo Class',
       title: dm.name,
@@ -2338,6 +2340,7 @@ export function getDayActivity(date = todayISO(), data = {}) {
       layer: 'events',
       sourceTable: 'events',
       sourceId: ev.id,
+      kind: 'event',
       badgeLabel: ev.category || 'Academy Event',
       category: ev.category || 'Academy Event',
       title: ev.title,
@@ -2379,6 +2382,8 @@ export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
         layer: 'events',
         sourceTable: 'events',
         sourceId: ev.id,
+        kind: 'event',
+        badgeLabel: ev.category || 'Academy Event',
         title: ev.title,
         subtitle: ev.location || ev.attendees || ev.category,
         category: ev.category || 'Academy Event',
@@ -2403,6 +2408,8 @@ export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
         layer: 'demos',
         sourceTable: 'demos',
         sourceId: dm.id,
+        kind: 'demo',
+        badgeLabel: 'Demo Class',
         title: `Demo: ${dm.name}`,
         subtitle: dm.course || 'Trial class',
         category: 'Demo Class',
@@ -2427,6 +2434,8 @@ export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
         layer: 'tasks',
         sourceTable: 'tasks',
         sourceId: t.id,
+        kind: 'task',
+        badgeLabel: 'Task',
         title: `Task: ${t.title}`,
         subtitle: `${t.priority} · ${t.category}`,
         category: 'Task Due',
@@ -2454,6 +2463,8 @@ export function getCalendarEvents(data, { startDate, endDate, layers } = {}) {
           layer: 'classes',
           sourceTable: 'sessions',
           sourceId: s.id,
+          kind: s.type === 'Coverup' ? 'coverup' : 'class',
+          badgeLabel: s.type === 'Coverup' ? 'Coverup Class' : 'Regular Class',
           title: `${s.type === 'Coverup' ? 'Coverup' : 'Class'}: ${sessionStudentName(s)}`,
           subtitle: s.teacher || 'Teacher unassigned',
           category: s.type === 'Coverup' ? 'Coverup Class' : 'Regular Class',
@@ -3110,6 +3121,20 @@ export function upsertRecord(data, table, record) {
 
   const oldRecord = existingId ? next[table].find((x) => x.id === existingId) : null;
   let movedToFollowUp = false;
+
+  // Confirmed attendance is locked everywhere (forms, AI actions, bulk edits).
+  // Reopening sets reviewed: false in the same save, which is allowed.
+  if (table === 'sessions' && oldRecord?.reviewed && clean.reviewed !== false) {
+    const lockedChange = ['studentMark', 'teacherMark', 'conducted'].some(
+      (field) => clean[field] !== undefined && clean[field] !== oldRecord[field]
+    );
+    if (lockedChange) {
+      return {
+        ok: false,
+        error: 'Attendance for this class is confirmed and locked. Reopen the confirmation before editing it.',
+      };
+    }
+  }
 
   if (table === 'students') {
     const effStatus = clean.status ?? oldRecord?.status ?? 'Enrolled';
@@ -3998,10 +4023,27 @@ export function markSessionFields(data, row, patch) {
 }
 
 export function markSessionAttendance(data, row, field, value) {
-  return markSessionFields(data, row, { [field]: value });
+  // Confirmed attendance is locked: a confirmed mark must not be silently
+  // overwritten. Staff reopen the confirmation first, which is explicit.
+  if (row?.reviewed && field !== 'reviewed') {
+    return {
+      ok: false,
+      data,
+      error: 'Attendance for this class is confirmed and locked. Reopen the confirmation to change it.',
+    };
+  }
+  const res = markSessionFields(data, row, { [field]: value });
+  return { ok: true, ...res };
 }
 
 export function toggleSessionConducted(data, row) {
+  if (row?.reviewed) {
+    return {
+      ok: false,
+      data,
+      error: 'Attendance for this class is confirmed and locked. Reopen the confirmation to change it.',
+    };
+  }
   if (row?.type === 'Demo') {
     return {
       ok: false,
@@ -4143,7 +4185,7 @@ export function markAllPresentForDate(data, date, filterTeacher = '') {
   const persistedIds = new Set(rows.filter((r) => !r.template).map((r) => r.id));
 
   next.sessions = next.sessions.map((s) =>
-    persistedIds.has(s.id)
+    persistedIds.has(s.id) && !s.reviewed
       ? {
           ...s,
           studentMark: 'Present',
@@ -4177,7 +4219,10 @@ export function markAllPresentForDate(data, date, filterTeacher = '') {
     });
 
   next.sessions = [...created, ...next.sessions];
-  return { data: next, updatedCount: rows.length };
+  return {
+    data: next,
+    updatedCount: rows.filter((r) => r.template || !r.reviewed).length,
+  };
 }
 
 function findStudentForDemo(students, demo) {

@@ -31,6 +31,7 @@ import {
   zoomMeetings,
 } from '../lib/zoom.js';
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader } from './ui.jsx';
+import { KindTag } from './KindTag.jsx';
 
 const inputCls =
   'h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink outline-0 transition focus:border-brand focus:ring-2 focus:ring-brand/15';
@@ -528,6 +529,7 @@ function MeetingCard({
             <h3 className="font-display text-sm font-bold text-ink">
               {meeting.topic || buildMeetingTopic(meeting.kind, meeting.studentName)}
             </h3>
+            <KindTag item={{ kind: meeting.kind === 'Demo' ? 'demo' : 'class' }} />
             <Badge status={meeting.attendanceApplied ? 'Present' : isPast ? 'Pending' : 'Scheduled'}>
               {meeting.attendanceApplied
                 ? 'Attendance marked'

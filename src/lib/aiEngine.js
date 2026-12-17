@@ -894,6 +894,7 @@ When the user asks you to create, edit, delete, mark attendance, enroll a studen
 Supported action schemas:
 - Mark attendance (and optionally conducted/reviewed) for one class (session ID, or studentName + date):
   {"action":"mark_attendance","sessionId":"S-...","studentName":"...","date":"YYYY-MM-DD","studentMark":"Present|Absent|Excused","teacherMark":"Present|Absent|Excused","conducted":true,"reviewed":true,"notes":""}
+  A class whose attendance is already confirmed (reviewed) is locked: to change its marks, include "reviewed":false in the same action (this reopens it) or tell the admin to reopen the confirmation first. Never claim a locked class was changed.
 - Toggle payable Conducted state on a regular or coverup class (unpaid demos cannot be marked conducted):
   {"action":"toggle_conducted","sessionId":"S-...","studentName":"...","date":"YYYY-MM-DD"}
 - Approve a Review weekly class into Active status (requires teacher & PKT time):
@@ -2554,6 +2555,16 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
     if (typeof action.conducted === 'boolean') patch.conducted = action.conducted;
     if (typeof action.reviewed === 'boolean') patch.reviewed = action.reviewed;
     if (action.notes) patch.notes = action.notes;
+    const changesLocked = ['studentMark', 'teacherMark', 'conducted'].some(
+      (field) => patch[field] !== undefined && patch[field] !== target[field]
+    );
+    if (target.reviewed && patch.reviewed !== false && changesLocked) {
+      return {
+        ok: false,
+        data,
+        summary: 'Attendance for this class is confirmed and locked. Reopen the confirmation before changing it.',
+      };
+    }
     const res = markSessionFields(data, target, patch);
     return {
       ok: true,

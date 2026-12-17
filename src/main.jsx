@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient } from '@supabase/supabase-js';
 import {
@@ -290,6 +290,7 @@ import {
 } from './lib/zoom.js';
 import {
   AppShellSkeleton,
+  Badge,
   Button,
   ModalShell,
   PageSkeleton,
@@ -782,6 +783,10 @@ class ErrorBoundary extends React.Component {
       const isDomTamper =
         /removeChild|insertBefore|replaceChild|not a child of this node/i.test(message);
       const isChunkError = isChunkLoadError(this.state.error);
+      // A page/modal chunk that suspended during a click used to surface as
+      // React #426. Retrying can hit the same cached rejected import, so offer
+      // a real reload as the escape hatch.
+      const isSuspenseError = /suspended while responding to synchronous input/i.test(message);
       return (
         <div className="mx-auto my-8 max-w-lg rounded-2xl border border-danger/25 bg-white p-6 text-center shadow-sm">
           <div className="mx-auto mb-3 grid size-11 place-items-center rounded-xl bg-danger/10 text-danger">
@@ -795,10 +800,12 @@ class ErrorBoundary extends React.Component {
               ? 'A browser extension changed this page and interrupted it. Please reload the page — if it keeps happening, turn off extensions like Grammarly for this site.'
               : isChunkError
                 ? 'A newer version of the app was deployed while this page was open. Reload the page to open this section.'
-                : message}
+                : isSuspenseError
+                  ? 'This section was still loading when it was opened. Reload the page to open it again.'
+                  : message}
           </p>
           <div className="mt-4 flex flex-wrap justify-center gap-2">
-            {isChunkError && (
+            {(isChunkError || isSuspenseError) && (
               <button
                 type="button"
                 onClick={() => window.location.reload()}
@@ -889,6 +896,7 @@ function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [dailyTasksOpen, setDailyTasksOpen] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState(0);
   const [pendingSaves, setPendingSaves] = useState(0);
   const [uiPrefs, setUiPrefs] = useState(() => {
@@ -1112,6 +1120,7 @@ function App() {
   const [cloudError, setCloudError] = useState('');
   const cloudLoadingRef = useRef(false);
   const saveChainRef = useRef(Promise.resolve());
+  const pendingWritesRef = useRef(0); // saves queued or in flight (guards background refresh races)
   const retryTimerRef = useRef(null);
   const retryCountRef = useRef(0);
   const loadedUserIdRef = useRef('');
@@ -1218,38 +1227,42 @@ function App() {
 
   const queueCloudSave = (payload) => {
     setPendingSaves((n) => n + 1);
+    pendingWritesRef.current += 1;
     saveChainRef.current = saveChainRef.current
       .catch(() => {})
       .then(async () => {
-        if (!cloudWritableRef.current) {
-          setPendingSaves((n) => Math.max(0, n - 1));
-          return { ok: false, error: 'Not connected to the shared database yet.' };
-        }
-        setSync('Saving…');
-        const result = await writeCloud(payload);
-        setPendingSaves((n) => Math.max(0, n - 1));
-        if (result.ok) {
-          retryCountRef.current = 0;
-          setCloudError('');
-          setSync('All changes saved');
-          setLastSyncAt(Date.now());
-        } else {
-          setCloudError(result.error || 'Could not reach the shared database.');
-          setSync('Could not save');
-          scheduleCloudRetry();
-          // Database-only CRUD: a change that did not save must not linger
-          // as a local-only copy. Roll the in-memory view back to the last
-          // verified database payload so the DB stays the only truth.
-          const base = cloudBaseRef.current;
-          if (base?.payload && !result.retry) {
-            setData(hydrateAndRepairData(base.payload));
-            setToast(
-              'This change could not be saved to the database, so it was undone. Please check your connection and try again.',
-              { kind: 'error' }
-            );
+        try {
+          if (!cloudWritableRef.current) {
+            return { ok: false, error: 'Not connected to the shared database yet.' };
           }
+          setSync('Saving…');
+          const result = await writeCloud(payload);
+          if (result.ok) {
+            retryCountRef.current = 0;
+            setCloudError('');
+            setSync('All changes saved');
+            setLastSyncAt(Date.now());
+          } else {
+            setCloudError(result.error || 'Could not reach the shared database.');
+            setSync('Could not save');
+            scheduleCloudRetry();
+            // Database-only CRUD: a change that did not save must not linger
+            // as a local-only copy. Roll the in-memory view back to the last
+            // verified database payload so the DB stays the only truth.
+            const base = cloudBaseRef.current;
+            if (base?.payload && !result.retry) {
+              setData(hydrateAndRepairData(base.payload));
+              setToast(
+                'This change could not be saved to the database, so it was undone. Please check your connection and try again.',
+                { kind: 'error' }
+              );
+            }
+          }
+          return result;
+        } finally {
+          pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+          setPendingSaves((n) => Math.max(0, n - 1));
         }
-        return result;
       });
     return saveChainRef.current;
   };
@@ -1386,6 +1399,40 @@ function App() {
   };
   loadCloudRef.current = loadCloud;
 
+  // Pull the shared copy again without disturbing unsaved work. Realtime can
+  // silently stop (tab throttled, socket dropped, publication missing), which
+  // used to leave one admin's attendance marks invisible on other devices
+  // until a manual reload. Polling + focus refresh makes cross-admin sync
+  // eventual even when the live socket is unavailable.
+  const refreshFromCloud = async () => {
+    const client = backendRef.current;
+    if (!client || !authUserRef.current || !cloudWritableRef.current) return;
+    if (cloudLoadingRef.current || pendingWritesRef.current > 0) return;
+    const base = cloudBaseRef.current;
+    if (!base?.updatedAt) return;
+    try {
+      const { data: record, error } = await client
+        .from('academy_state')
+        .select('payload, updated_at')
+        .eq('id', 'main')
+        .maybeSingle();
+      if (error || !record?.payload) return;
+      // A save may have started while we were waiting for the read.
+      if (pendingWritesRef.current > 0 || cloudBaseRef.current?.updatedAt !== base.updatedAt) return;
+      if (record.updated_at === base.updatedAt) return;
+      const remote = hydrateAndRepairData(record.payload);
+      const local = dataRef.current;
+      const merged = hydrateAndRepairData(mergeAcademyData(base.payload, local, remote));
+      rememberCloudBase(remote, record.updated_at);
+      if (!deepEqual(merged, local)) setData(merged);
+      setSync('All changes saved');
+    } catch {
+      // Keep working; the next tick retries.
+    }
+  };
+  const refreshFromCloudRef = useRef(null);
+  refreshFromCloudRef.current = refreshFromCloud;
+
   const retryCloudNow = () => {
     retryCountRef.current = 0;
     if (retryTimerRef.current) {
@@ -1520,16 +1567,19 @@ function App() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'academy_state', filter: 'id=eq.main' },
         (payload) => {
-          if (Date.now() - lastSavedAtRef.current < 2000) return;
           if (!cloudWritableRef.current) return; // shared copy not verified on this device yet
           const remoteRaw = payload?.new?.payload;
           if (!remoteRaw || (remoteRaw.version || 1) < 3) return;
-          const remote = hydrateAndRepairData(remoteRaw);
-          const updatedAt = payload?.new?.updated_at || cloudBaseRef.current?.updatedAt;
+          const updatedAt = payload?.new?.updated_at || '';
           const base = cloudBaseRef.current;
+          // Ignore our own echo and any event older than what this tab already
+          // applied. A time-window check used to drop real updates from other
+          // admins that arrived right after a local save.
+          if (updatedAt && base?.updatedAt && updatedAt <= base.updatedAt) return;
+          const remote = hydrateAndRepairData(remoteRaw);
           const local = dataRef.current;
           const merged = base?.payload ? mergeAcademyData(base.payload, local, remote) : remote;
-          rememberCloudBase(remote, updatedAt);
+          rememberCloudBase(remote, updatedAt || base?.updatedAt);
           setData(hydrateAndRepairData(merged));
           setSync('All changes saved');
         }
@@ -1538,6 +1588,26 @@ function App() {
 
     return () => {
       backend.removeChannel(channel);
+    };
+  }, [backend, authState.user, cloudLoaded]);
+
+  // Safety net for multi-admin sync: re-read the shared copy every 20 seconds
+  // (and whenever the tab regains focus) so changes made by another admin
+  // appear even if the realtime connection is down or throttled.
+  useEffect(() => {
+    if (!backend || !authState.user || !cloudLoaded) return undefined;
+    const tick = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!cloudWritableRef.current) void loadCloudRef.current?.();
+      else void refreshFromCloudRef.current?.();
+    };
+    const timer = setInterval(tick, 20000);
+    window.addEventListener('focus', tick);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', tick);
     };
   }, [backend, authState.user, cloudLoaded]);
 
@@ -1920,6 +1990,47 @@ function App() {
     () => getDayActivity(today, data).total,
     [data, today]
   );
+  // Today's academy events (meetings, milestones) light the bell; today's
+  // classes and demos stay visible in the notification panel as a schedule row.
+  const todayAcademyEventsCount = useMemo(
+    () => (data.events || []).filter((e) => e.date === today && e.status !== 'Cancelled').length,
+    [data.events, today]
+  );
+  // Daily task popup: tasks due today or already overdue, shown once per day
+  // after the workspace loads. Tasks live in Tasks (never in the Events
+  // calendar); this popup is the daily reminder. The dismissal date is a UI
+  // preference in localStorage, never academy data.
+  const dailyPopupTasks = useMemo(
+    () =>
+      (data.tasks || [])
+        .filter((t) => t.status !== 'Done' && t.dueDate && t.dueDate <= today)
+        .sort(
+          (a, b) =>
+            String(a.dueDate).localeCompare(String(b.dueDate)) ||
+            String(a.dueTime || '').localeCompare(String(b.dueTime || ''))
+        ),
+    [data.tasks, today]
+  );
+  const dismissDailyTasks = () => {
+    try {
+      localStorage.setItem('syb_daily_tasks_popup', today);
+    } catch {
+      // Ignore storage failures - the popup simply closes for this visit.
+    }
+    setDailyTasksOpen(false);
+  };
+  useEffect(() => {
+    if (!cloudLoaded || !isAuthorizedMember) return;
+    if (!canMemberViewPage(member, 'Tasks', hasCloudAuth)) return;
+    if (!dailyPopupTasks.length) return;
+    let seenOn = '';
+    try {
+      seenOn = localStorage.getItem('syb_daily_tasks_popup') || '';
+    } catch {
+      seenOn = '';
+    }
+    if (seenOn !== today) setDailyTasksOpen(true);
+  }, [cloudLoaded, isAuthorizedMember, member, hasCloudAuth, dailyPopupTasks, today]);
   const unassignedDemosCount = useMemo(
     () => (data.demos || []).filter((x) => x.status === 'Scheduled' && !x.teacher).length,
     [data.demos]
@@ -1951,7 +2062,8 @@ function App() {
     incompleteStudentsCount +
     overdueTasksCount +
     scheduleConflicts.length +
-    followUpPipeline.counts.overdue;
+    followUpPipeline.counts.overdue +
+    todayAcademyEventsCount;
 
   const dateLabel = useMemo(
     () =>
@@ -1972,22 +2084,29 @@ function App() {
       );
       return;
     }
-    setPage(p);
-    if (options.scheduleTab) setScheduleTab(options.scheduleTab);
-    if (options.date) setAttendanceDate(options.date);
-    if (options.attendanceView) setAttendanceView(options.attendanceView);
-    setSelectedCourseSlug(p === 'Courses' ? options.course || '' : '');
-    setSelected(options.selected || null);
-    setFilter('All');
-    setQuery('');
-    if (p === 'Demos') {
-      const nextDateFilter = options.demoDateFilter !== undefined ? normalizeDemoDateFilter(options.demoDateFilter) : '';
-      setDemoDateFilter(nextDateFilter);
-      if (options.demoStatus) setFilter(options.demoStatus);
-      if (options.demoQuery !== undefined) setQuery(String(options.demoQuery || '').slice(0, 120));
-    }
-    setMobileMenu(false);
-    setNotifOpen(false);
+    // Navigation is a transition: a not-yet-loaded page chunk may suspend
+    // while it loads. A sync (click) update that suspends with no free
+    // Suspense boundary throws React error #426 and blanks the section, so
+    // page changes are always low priority and keep the current page visible
+    // until the next section is ready.
+    startTransition(() => {
+      setPage(p);
+      if (options.scheduleTab) setScheduleTab(options.scheduleTab);
+      if (options.date) setAttendanceDate(options.date);
+      if (options.attendanceView) setAttendanceView(options.attendanceView);
+      setSelectedCourseSlug(p === 'Courses' ? options.course || '' : '');
+      setSelected(options.selected || null);
+      setFilter('All');
+      setQuery('');
+      if (p === 'Demos') {
+        const nextDateFilter = options.demoDateFilter !== undefined ? normalizeDemoDateFilter(options.demoDateFilter) : '';
+        setDemoDateFilter(nextDateFilter);
+        if (options.demoStatus) setFilter(options.demoStatus);
+        if (options.demoQuery !== undefined) setQuery(String(options.demoQuery || '').slice(0, 120));
+      }
+      setMobileMenu(false);
+      setNotifOpen(false);
+    });
     const slug = p.toLowerCase().replaceAll(' ', '-');
     if (p === 'Demos') {
       const nextHash = buildDemoShareLink({
@@ -2110,7 +2229,11 @@ function App() {
     setQuery(value);
   }
 
-  // Hash routing (including legacy schedule hashes)
+  // Hash routing (including legacy schedule hashes). The applied hash is
+  // remembered so a member/permission update never resets the page the admin
+  // is on, while a deep link that arrived before the role was known retries
+  // once the real member is available instead of being silently dropped.
+  const appliedHashRef = useRef({ hash: '', accessKey: '' });
   useEffect(() => {
     const known = [
       'Dashboard',
@@ -2138,37 +2261,64 @@ function App() {
       'Settings',
     ];
     const applyHash = () => {
-      const parsed = parseDemoHash(location.hash);
+      const hash = location.hash;
+      if (!hash) return;
+      // Re-apply when the role changes too: a link opened before the member row
+      // loaded must be re-checked against the real permissions afterwards.
+      const accessKey = `${member?.id || ''}:${member?.role || ''}:${member?.status || ''}:${hasCloudAuth ? 1 : 0}`;
+      if (appliedHashRef.current.hash === hash && appliedHashRef.current.accessKey === accessKey) return;
+      const parsed = parseDemoHash(hash);
+      let target = '';
+      let options = {};
       if (parsed.isDemoLink) {
-        go('Demos', {
+        target = 'Demos';
+        options = {
           demoDateFilter: parsed.dateFilter,
           demoStatus: parsed.statusFilter,
           demoQuery: parsed.query,
-        });
-        return;
+        };
+      } else {
+        const raw = hash.slice(1).toLowerCase();
+        if (!raw) return;
+        if (raw === 'daily-schedule') {
+          target = 'Schedule';
+          options = { scheduleTab: 'Daily' };
+        } else if (raw === 'weekly-schedule') {
+          target = 'Schedule';
+          options = { scheduleTab: 'Weekly' };
+        } else if (raw === 'class-schedule') {
+          target = 'Schedule';
+          options = { scheduleTab: 'Slots' };
+        } else {
+          const titleCase = raw
+            .split('-')
+            .map((x) => (x[0] ? x[0].toUpperCase() + x.slice(1) : ''))
+            .join(' ');
+          const map = {
+            Overview: 'Dashboard',
+            'Student Intake': 'Enrollment Intake',
+            'Zoom Accounts': 'Zoom Accounts',
+            'User Management': 'Staff Access',
+          };
+          target = map[titleCase] || titleCase;
+        }
       }
-      const raw = location.hash.slice(1).toLowerCase();
-      if (!raw) return;
-      if (raw === 'daily-schedule') return go('Schedule', { scheduleTab: 'Daily' });
-      if (raw === 'weekly-schedule') return go('Schedule', { scheduleTab: 'Weekly' });
-      if (raw === 'class-schedule') return go('Schedule', { scheduleTab: 'Slots' });
-      const titleCase = raw
-        .split('-')
-        .map((x) => (x[0] ? x[0].toUpperCase() + x.slice(1) : ''))
-        .join(' ');
-      const map = {
-        Overview: 'Dashboard',
-        'Student Intake': 'Enrollment Intake',
-        'Zoom Accounts': 'Zoom Accounts',
-        'User Management': 'Staff Access',
-      };
-      const target = map[titleCase] || titleCase;
-      if (known.includes(target)) go(target);
+      if (!known.includes(target)) return;
+      // A deep link can arrive before the member row is ready. Leave the hash
+      // unapplied so this effect retries when the real role is known.
+      if (!canMemberViewPage(member, target, hasCloudAuth)) return;
+      appliedHashRef.current = { hash, accessKey };
+      go(target, options);
     };
-    window.addEventListener('hashchange', applyHash);
+    const onHashChange = () => {
+      appliedHashRef.current = { hash: '', accessKey: '' };
+      applyHash();
+    };
+    window.addEventListener('hashchange', onHashChange);
     applyHash();
-    return () => window.removeEventListener('hashchange', applyHash);
-  }, []);
+    return () => window.removeEventListener('hashchange', onHashChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [member?.id, member?.role, member?.status, hasCloudAuth, authState.ready]);
 
   // --- Data Handlers ---
   function saveRecord(table, record) {
@@ -2327,6 +2477,10 @@ function App() {
   function handleMarkAttendance(row, field, value) {
     if (!guardPerm('attendance', 'mark attendance')) return;
     const res = markSessionAttendance(data, row, field, value);
+    if (res.ok === false) {
+      setToast(res.error, { kind: 'warning' });
+      return;
+    }
     setData(res.data);
     setToast(`${row.name || 'Student'} · ${field === 'studentMark' ? 'student' : 'teacher'} marked ${value}`);
   }
@@ -4972,6 +5126,17 @@ function App() {
                   <div className="divide-y divide-line">
                     <button
                       type="button"
+                      onClick={() => go('Events')}
+                      className="flex w-full items-center justify-between gap-2 px-2.5 py-2.5 text-left text-xs hover:bg-pale"
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <CalendarDays size={12} className="shrink-0 text-brand-2" />
+                        <span className="break-words">Today's schedule (classes, demos & events)</span>
+                      </span>
+                      <b className="text-brand-2">{todayEventsCount}</b>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => go('Tasks')}
                       className="flex w-full items-center justify-between px-2.5 py-2.5 text-left text-xs hover:bg-pale"
                     >
@@ -5024,6 +5189,55 @@ function App() {
             </div>
           </div>
         </header>
+
+        {dailyTasksOpen && (
+          <ModalShell
+            eyebrow="TODAY'S TASKS"
+            title={`Today's tasks (${dailyPopupTasks.length})`}
+            sub="These tasks are due today or already overdue. Open one to handle it in Tasks."
+            onClose={dismissDailyTasks}
+            footer={
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="secondary" onClick={dismissDailyTasks}>
+                  Later
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    dismissDailyTasks();
+                    go('Tasks');
+                  }}
+                >
+                  Open Tasks
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-1.5">
+              {dailyPopupTasks.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    dismissDailyTasks();
+                    go('Tasks', { selected: t });
+                  }}
+                  className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-pale/60 px-3 py-2.5 text-left transition hover:bg-pale"
+                >
+                  <span className="min-w-0 flex-1">
+                    <b className="block break-words text-xs font-semibold text-ink">{t.title}</b>
+                    <span className="mt-0.5 block break-words text-[11px] text-muted">
+                      {[t.priority, t.category, t.assignee, t.dueDate < today ? `Overdue since ${prettyDate(t.dueDate)}` : t.dueTime ? `Due ${t.dueTime}` : 'Due today']
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </span>
+                  <Badge status={t.dueDate < today ? 'Overdue' : 'Today'} />
+                </button>
+              ))}
+            </div>
+          </ModalShell>
+        )}
 
         {shortcutsOpen && (
           <ModalShell
@@ -5154,6 +5368,18 @@ function App() {
           />
 
           <ErrorBoundary resetKey={page} onGoHome={() => go('Dashboard')}>
+            {/* The banner loads in its own boundary so a slow banner chunk can
+                never leave the page boundary already suspended (which would
+                turn the next page navigation into React error #426). */}
+            <Suspense fallback={null}>
+              <PageIssueBanner
+                page={page}
+                issues={pageIssues}
+                canEdit={canEdit}
+                onRunAction={handleRunIssueAction}
+                askPrompt={askPrompt}
+              />
+            </Suspense>
             <Suspense
               fallback={
                 <div aria-busy="true">
@@ -5162,14 +5388,6 @@ function App() {
                 </div>
               }
             >
-              <PageIssueBanner
-                page={page}
-                issues={pageIssues}
-                canEdit={canEdit}
-                onRunAction={handleRunIssueAction}
-                askPrompt={askPrompt}
-              />
-
           {page === 'Dashboard' && (
             <OverviewPage
               dateLabel={dateLabel}
@@ -5600,6 +5818,10 @@ function App() {
       )}
 
       {/* Modals */}
+      {/* Every modal component is code-split, so opening one must always have
+          its own Suspense boundary. Without it, a click that opens a modal
+          suspends during a synchronous update and crashes with React #426. */}
+      <Suspense fallback={null}>
       {quickViewRow && quickView && (
         <RecordDetail
           table={quickView.table}
@@ -5628,6 +5850,7 @@ function App() {
           initialCoverupForDate={calendarModal?.initialCoverupForDate || ''}
           onMark={handleMarkAttendance}
           onToggleConducted={handleToggleConducted}
+          onToggleReviewed={handleToggleReviewed}
           onScheduleCoverup={handleScheduleCoverup}
           onEditSession={(sess) => setModal({ type: 'record', table: 'sessions', record: sess })}
           onClose={() => setCalendarModal(null)}
@@ -5665,6 +5888,7 @@ function App() {
           onClose={() => setModal(null)}
         />
       )}
+      </Suspense>
 
       <ToastStack
         toasts={toasts}
