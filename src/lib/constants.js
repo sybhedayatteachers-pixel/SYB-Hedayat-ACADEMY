@@ -97,6 +97,143 @@ export const ACADEMY_PAYMENT_DETAILS = {
   qrImagePath: '/hbl-qr.png',
 };
 
+// ---------------------------------------------------------------------------
+// Multi-currency fees & payments
+//
+// Every student/demo/intake record carries its own `currency` code (PKR by
+// default) for its `fee` and `paymentAmount`, plus an optional manual
+// `fxRateToPKR` (how many PKR one foreign unit was worth when paid, e.g.
+// 340 for GBP) so the PKR equivalent can be shown without ever re-pricing
+// history at today's rate. Amounts are stored as plain numbers; typed text
+// like "£30", "30 pounds" or "PKR 3,000" is parsed into amount + currency
+// by parseMoneyAmount. The standard PKR fee plans only auto-fill PKR
+// records — a foreign-currency fee is always the agreed local amount.
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_CURRENCY = 'PKR';
+export const PAYMENT_CURRENCIES = [
+  { code: 'PKR', label: 'Pakistani Rupee', symbol: 'PKR' },
+  { code: 'GBP', label: 'British Pound', symbol: '£' },
+  { code: 'USD', label: 'US Dollar', symbol: '$' },
+  { code: 'EUR', label: 'Euro', symbol: '€' },
+  { code: 'AED', label: 'UAE Dirham', symbol: 'AED' },
+  { code: 'SAR', label: 'Saudi Riyal', symbol: 'SAR' },
+];
+const CURRENCY_CODES = new Set(PAYMENT_CURRENCIES.map((c) => c.code));
+const CURRENCY_DETECTORS = [
+  ['GBP', /(£|\bgbp\b|british\s*pounds?|pounds?\b|sterling)/i],
+  ['USD', /(\$|\busd\b|dollars?\b)/i],
+  ['EUR', /(€|\beur\b|euros?\b)/i],
+  ['AED', /(\baed\b|dirhams?\b)/i],
+  ['SAR', /(\bsar\b|riyals?\b|saudi)/i],
+  ['PKR', /(\bpkr\b|\brs\.?\b|rupees?\b|rupay)/i],
+];
+
+export function detectCurrencyFromText(text) {
+  const s = String(text ?? '');
+  for (const [code, re] of CURRENCY_DETECTORS) {
+    if (re.test(s)) return code;
+  }
+  return null;
+}
+
+export function normalizeCurrency(value) {
+  const s = String(value ?? '').trim();
+  if (!s) return null;
+  const upper = s.toUpperCase();
+  if (CURRENCY_CODES.has(upper)) return upper;
+  return detectCurrencyFromText(s);
+}
+
+export function currencyLabel(code) {
+  const found = PAYMENT_CURRENCIES.find((c) => c.code === normalizeCurrency(code));
+  return found ? found.label : String(code || DEFAULT_CURRENCY);
+}
+
+export function currencySymbol(code) {
+  const found = PAYMENT_CURRENCIES.find((c) => c.code === normalizeCurrency(code));
+  return found ? found.symbol : String(code || DEFAULT_CURRENCY);
+}
+
+// Splits typed money text ("£30", "30 pounds", "PKR 3,000", "5000") into a
+// plain numeric amount string and the currency it names (if any).
+export function parseMoneyAmount(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return { amount: '', currency: null, numeric: null };
+  const m = raw.replace(/,/g, '').match(/(\d+(?:\.\d+)?)/);
+  const currency = detectCurrencyFromText(raw);
+  if (!m) return { amount: raw, currency, numeric: null };
+  const numeric = Number(m[1]);
+  return {
+    amount: m[1],
+    currency,
+    numeric: Number.isFinite(numeric) ? numeric : null,
+  };
+}
+
+export function resolveMoneyCurrency(value, recordOrCurrency) {
+  const parsedCurrency = parseMoneyAmount(value).currency;
+  if (recordOrCurrency && typeof recordOrCurrency === 'object') {
+    return (
+      parsedCurrency ||
+      normalizeCurrency(recordOrCurrency.currency || recordOrCurrency.paymentCurrency) ||
+      DEFAULT_CURRENCY
+    );
+  }
+  return parsedCurrency || normalizeCurrency(recordOrCurrency) || DEFAULT_CURRENCY;
+}
+
+export function getRecordCurrency(record) {
+  if (!record || typeof record !== 'object') return normalizeCurrency(record) || DEFAULT_CURRENCY;
+  return (
+    normalizeCurrency(record.currency || record.paymentCurrency) ||
+    parseMoneyAmount(record.fee).currency ||
+    parseMoneyAmount(record.paymentAmount).currency ||
+    DEFAULT_CURRENCY
+  );
+}
+
+export function getRecordFxRate(record) {
+  if (!record || typeof record !== 'object') return null;
+  if (getRecordCurrency(record) === 'PKR') return null;
+  const n = Number(String(record.fxRateToPKR ?? record.exchangeRate ?? '').replace(/[^0-9.]/g, ''));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+const groupMoneyNumber = (n) => Number(n).toLocaleString('en-PK', { maximumFractionDigits: 2 });
+
+// "£30", "PKR 3,000", "$40" — the amount in its own currency, never assumed PKR.
+export function fmtMoney(value, recordOrCurrency) {
+  const s = String(value ?? '').trim();
+  if (!s) return '—';
+  const parsed = parseMoneyAmount(s);
+  if (parsed.numeric == null) return s;
+  const currency = resolveMoneyCurrency(s, recordOrCurrency);
+  const grouped = groupMoneyNumber(parsed.numeric);
+  return currency === 'PKR' || currency === 'AED' || currency === 'SAR'
+    ? `${currency} ${grouped}`
+    : `${currencySymbol(currency)}${grouped}`;
+}
+
+export function toPkrEquivalent(value, recordOrCurrency) {
+  const parsed = parseMoneyAmount(value);
+  if (parsed.numeric == null) return null;
+  const currency = resolveMoneyCurrency(value, recordOrCurrency);
+  if (currency === 'PKR') return Math.round(parsed.numeric);
+  const rate =
+    recordOrCurrency && typeof recordOrCurrency === 'object' ? getRecordFxRate(recordOrCurrency) : null;
+  return rate ? Math.round(parsed.numeric * rate) : null;
+}
+
+// Foreign amount plus its saved PKR equivalent, e.g. "£30 (≈ PKR 10,200)".
+// Without a saved exchange rate it stays just "£30" — no rate is ever invented.
+export function fmtMoneyWithPkr(value, recordOrCurrency) {
+  const base = fmtMoney(value, recordOrCurrency);
+  const currency = resolveMoneyCurrency(value, recordOrCurrency);
+  const pkr = toPkrEquivalent(value, recordOrCurrency);
+  return pkr != null && currency !== 'PKR' ? `${base} (≈ PKR ${groupMoneyNumber(pkr)})` : base;
+}
+
 export function feeForPlan(planText) {
   const s = String(planText || '').trim().toLowerCase();
   if (!s) return '';
@@ -110,6 +247,8 @@ export function buildPaymentShareText({
   studentName = '',
   plan = '',
   fee = '',
+  currency = '',
+  fxRateToPKR = '',
   includePlans = true,
   includeAccount = true,
 } = {}) {
@@ -120,12 +259,18 @@ export function buildPaymentShareText({
   lines.push('');
 
   if (includePlans) {
-    const matchedFee = String(fee || '').trim() || feeForPlan(plan);
+    const feeCurrency =
+      normalizeCurrency(currency) || parseMoneyAmount(fee).currency || DEFAULT_CURRENCY;
+    const moneyRecord = { currency: feeCurrency, fxRateToPKR };
+    // Standard PKR plan fees only fill PKR records — a foreign-currency
+    // student always gets their own agreed amount, never a PKR tier in £.
+    const matchedFee =
+      String(fee || '').trim() || (feeCurrency === 'PKR' ? feeForPlan(plan) : '');
     if (plan && matchedFee) {
-      lines.push(`Selected Plan (${plan}): PKR ${matchedFee}/month`);
+      lines.push(`Selected Plan (${plan}): ${fmtMoneyWithPkr(matchedFee, moneyRecord)}/month`);
       lines.push('');
     } else if (matchedFee) {
-      lines.push(`Monthly Fee: PKR ${matchedFee}/month`);
+      lines.push(`Monthly Fee: ${fmtMoneyWithPkr(matchedFee, moneyRecord)}/month`);
       lines.push('');
     } else {
       lines.push(`${ACADEMY_PAYMENT_DETAILS.academyName} — Monthly Fee Plans:`);
@@ -192,11 +337,7 @@ export const gmtClock = (t) => {
   };
 };
 
-export const fmtFee = (v) => {
-  const s = String(v ?? '').trim();
-  if (!s) return '—';
-  return /pkr/i.test(s) ? s : `PKR ${s}`;
-};
+export const fmtFee = (v, recordOrCurrency) => fmtMoney(v, recordOrCurrency);
 
 export const fmtTime = (t) => {
   const p = pktClock(t);
@@ -273,8 +414,10 @@ export const TABLES = {
       ['course', 'Course', 'course-select'],
       ['plan', 'Plan', 'text'],
       ['days', 'Class days', 'weekdays'],
-      ['fee', 'Fee (PKR)', 'text'],
-      ['paymentAmount', 'Amount paid (PKR)', 'text'],
+      ['fee', 'Fee', 'text'],
+      ['paymentAmount', 'Amount paid', 'text'],
+      ['currency', 'Fee currency', 'currency-select'],
+      ['fxRateToPKR', 'Exchange rate (1 unit = PKR)', 'text'],
       ['contact', 'Contact number', 'text'],
       ['whatsapp', 'WhatsApp number', 'text'],
       ['email', 'Personal email', 'email'],
@@ -310,8 +453,10 @@ export const TABLES = {
       ['parent', 'Parent / guardian', 'text'],
       ['country', 'Country', 'text'],
       ['plan', 'Classes per week / Plan', 'text'],
-      ['fee', 'Monthly fee (PKR)', 'text'],
-      ['paymentAmount', 'Amount paid (PKR)', 'text'],
+      ['fee', 'Monthly fee', 'text'],
+      ['paymentAmount', 'Amount paid', 'text'],
+      ['currency', 'Fee currency', 'currency-select'],
+      ['fxRateToPKR', 'Exchange rate (1 unit = PKR)', 'text'],
       ['days', 'Class days', 'weekdays'],
       ['time', 'Class Time (PKT)', 'time'],
       ['payment', 'Payment status', 'select', 'Paid|Pending|Due|Free'],
@@ -355,8 +500,10 @@ export const TABLES = {
       ['status', 'Demo status', 'select', 'Scheduled|Done|Successful|Unsuccessful|No show|Reschedule|Not joining|Cancelled'],
       ['enrollment', 'Enrollment decision', 'select', 'Pending|Follow-up|Enrolled|Not enrolled'],
       ['payment', 'Payment', 'select', 'Pending|Paid|Due|Free'],
-      ['fee', 'Agreed fee (PKR)', 'text'],
-      ['paymentAmount', 'Amount paid (PKR)', 'text'],
+      ['fee', 'Agreed fee', 'text'],
+      ['paymentAmount', 'Amount paid', 'text'],
+      ['currency', 'Fee currency', 'currency-select'],
+      ['fxRateToPKR', 'Exchange rate (1 unit = PKR)', 'text'],
       ['plan', 'Classes per week / Plan', 'text'],
       ['days', 'Preferred class days', 'weekdays'],
       ['followup', 'Follow-up date', 'date'],

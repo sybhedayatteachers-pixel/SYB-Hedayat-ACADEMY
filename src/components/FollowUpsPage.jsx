@@ -20,10 +20,14 @@ import {
 } from 'lucide-react';
 import {
   ACADEMY_FEE_PLANS,
+  PAYMENT_CURRENCIES,
   WEEKDAYS,
   buildPaymentShareText,
   feeForPlan,
   fmtFee,
+  fmtMoneyWithPkr,
+  getRecordCurrency,
+  parseMoneyAmount,
   parseWeekdays,
   prettyDate,
   todayISO,
@@ -99,11 +103,14 @@ function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
   );
 
   const initialPlan = item.plan || '';
-  const initialFee = item.fee || feeForPlan(initialPlan) || '';
+  const initialCurrency = item.currency || getRecordCurrency(item);
+  const initialFee = item.fee || (initialCurrency === 'PKR' ? feeForPlan(initialPlan) : '') || '';
   const [form, setForm] = useState({
     payment: 'Paid',
     plan: initialPlan,
     fee: initialFee,
+    currency: initialCurrency,
+    fxRateToPKR: item.fxRateToPKR || '',
     paymentAmount: item.paymentAmount || initialFee || '',
     paymentDate: todayISO(),
     teacher: item.teacher || '',
@@ -119,18 +126,40 @@ function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
 
   const selectPlan = (p) => {
     setError('');
-    setForm((prev) => ({
-      ...prev,
-      plan: p.label,
-      fee: p.fee,
-      paymentAmount:
-        prev.payment === 'Free'
-          ? '0'
-          : !prev.paymentAmount || prev.paymentAmount === prev.fee
-            ? p.fee
-            : prev.paymentAmount,
-    }));
+    setForm((prev) => {
+      const isPkr = (prev.currency || 'PKR') === 'PKR';
+      return {
+        ...prev,
+        plan: p.label,
+        fee: isPkr ? p.fee : prev.fee,
+        paymentAmount:
+          prev.payment === 'Free'
+            ? '0'
+            : !isPkr
+              ? prev.paymentAmount
+              : !prev.paymentAmount || prev.paymentAmount === prev.fee
+                ? p.fee
+                : prev.paymentAmount,
+      };
+    });
   };
+
+  const handleMoneyBlur = (field, raw) => {
+    const parsed = parseMoneyAmount(raw);
+    if (parsed.currency && parsed.numeric != null) {
+      setForm((prev) => ({ ...prev, [field]: parsed.amount, currency: parsed.currency }));
+    }
+  };
+
+  const handleCurrencyChange = (code) =>
+    setForm((prev) => {
+      const next = { ...prev, currency: code };
+      if (code !== 'PKR' && ACADEMY_FEE_PLANS.some((x) => x.fee === String(prev.fee || '').trim())) {
+        next.fee = '';
+        if (String(prev.paymentAmount || '').trim() === String(prev.fee || '').trim()) next.paymentAmount = '';
+      }
+      return next;
+    });
 
   const toggleDay = (day) => {
     setError('');
@@ -141,7 +170,7 @@ function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
       const next = { ...prev, days: nextDays.join(', ') };
       if (nextDays.length >= 2 && nextDays.length <= 5) {
         const autoPlan = `${nextDays.length} days a week`;
-        const autoFee = feeForPlan(autoPlan);
+        const autoFee = (prev.currency || 'PKR') === 'PKR' ? feeForPlan(autoPlan) : '';
         if (!prev.plan || /^[2-5]\s*days?\s*(a\s*)?week$/i.test(prev.plan)) {
           next.plan = autoPlan;
           if (autoFee && (!prev.fee || ACADEMY_FEE_PLANS.some((x) => x.fee === prev.fee))) {
@@ -222,12 +251,19 @@ function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
                 setForm((prev) => ({
                   ...prev,
                   payment: v,
-                  fee: v === 'Free' ? '0' : prev.fee === '0' ? feeForPlan(prev.plan) : prev.fee,
+                  fee:
+                    v === 'Free'
+                      ? '0'
+                      : prev.fee === '0'
+                        ? (prev.currency || 'PKR') === 'PKR'
+                          ? feeForPlan(prev.plan) || ''
+                          : ''
+                        : prev.fee,
                   paymentAmount:
                     v === 'Free'
                       ? '0'
                       : prev.paymentAmount === '0' || !prev.paymentAmount
-                        ? prev.fee || feeForPlan(prev.plan)
+                        ? prev.fee || ((prev.currency || 'PKR') === 'PKR' ? feeForPlan(prev.plan) : '')
                         : prev.paymentAmount,
                 }));
               }}
@@ -250,27 +286,61 @@ function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
           </div>
 
           <div>
-            <label className={labelCls}>Monthly Fee (PKR)</label>
+            <label className={labelCls}>Monthly Fee ({form.currency || 'PKR'})</label>
             <input
               type="text"
               value={form.fee}
               disabled={form.payment === 'Free'}
               onChange={(e) => setForm((p) => ({ ...p, fee: e.target.value }))}
-              placeholder="e.g. 5000"
+              onBlur={(e) => handleMoneyBlur('fee', e.target.value)}
+              placeholder={form.currency === 'GBP' ? 'e.g. 30' : 'e.g. 5000'}
               className={inputCls}
             />
           </div>
 
           <div>
-            <label className={labelCls}>Amount Paid (PKR)</label>
+            <label className={labelCls}>Amount Paid ({form.currency || 'PKR'})</label>
             <input
               type="text"
               value={form.paymentAmount}
               disabled={form.payment === 'Free'}
               onChange={(e) => setForm((p) => ({ ...p, paymentAmount: e.target.value }))}
-              placeholder="e.g. 5000"
+              onBlur={(e) => handleMoneyBlur('paymentAmount', e.target.value)}
+              placeholder={form.currency === 'GBP' ? 'e.g. 30' : 'e.g. 5000'}
               className={inputCls}
             />
+          </div>
+
+          <div>
+            <label className={labelCls}>Fee Currency</label>
+            <select
+              value={form.currency || 'PKR'}
+              onChange={(e) => handleCurrencyChange(e.target.value)}
+              className={inputCls}
+            >
+              {PAYMENT_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} — {c.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className={labelCls}>Exchange Rate (1 unit = PKR)</label>
+            <input
+              type="text"
+              value={form.fxRateToPKR}
+              disabled={form.currency === 'PKR'}
+              onChange={(e) => setForm((p) => ({ ...p, fxRateToPKR: e.target.value }))}
+              placeholder={form.currency && form.currency !== 'PKR' ? 'e.g. 340 for GBP' : 'Only for foreign currency'}
+              className={inputCls}
+            />
+            {form.currency && form.currency !== 'PKR' && form.fee && form.fxRateToPKR ? (
+              <span className="mt-1 block text-[11px] font-medium text-muted">
+                {fmtMoneyWithPkr(form.fee, form)}
+              </span>
+            ) : null}
           </div>
 
           <div>
@@ -380,12 +450,15 @@ function FollowUpEditModal({ item, data, mode = 'edit', onSave, onClose }) {
     [data?.teachers]
   );
 
+  const editCurrency = item?.currency || getRecordCurrency(item || {});
   const [form, setForm] = useState({
     name: item?.name || '',
     course: item?.course || '',
     teacher: item?.teacher || '',
     plan: item?.plan || '',
-    fee: item?.fee || feeForPlan(item?.plan) || '',
+    fee: item?.fee || (editCurrency === 'PKR' ? feeForPlan(item?.plan) : '') || '',
+    currency: editCurrency,
+    fxRateToPKR: item?.fxRateToPKR || '',
     contact: item?.contact || '',
     whatsapp: item?.whatsapp || '',
     followupDate: item?.followupDate || todayISO(),
@@ -453,7 +526,7 @@ function FollowUpEditModal({ item, data, mode = 'edit', onSave, onClose }) {
               setForm((prev) => ({
                 ...prev,
                 plan: p.label,
-                fee: p.fee,
+                fee: (prev.currency || 'PKR') === 'PKR' ? p.fee : prev.fee,
               }))
             }
           />
@@ -470,14 +543,55 @@ function FollowUpEditModal({ item, data, mode = 'edit', onSave, onClose }) {
             />
           </div>
           <div>
-            <label className={labelCls}>Monthly Fee (PKR)</label>
+            <label className={labelCls}>Monthly Fee ({form.currency || 'PKR'})</label>
             <input
               type="text"
               value={form.fee}
               onChange={(e) => setForm((p) => ({ ...p, fee: e.target.value }))}
-              placeholder="e.g. 5000"
+              onBlur={(e) => {
+                const parsed = parseMoneyAmount(e.target.value);
+                if (parsed.currency && parsed.numeric != null) {
+                  setForm((p) => ({ ...p, fee: parsed.amount, currency: parsed.currency }));
+                }
+              }}
+              placeholder={form.currency === 'GBP' ? 'e.g. 30' : 'e.g. 5000'}
               className={inputCls}
             />
+          </div>
+          <div>
+            <label className={labelCls}>Fee Currency</label>
+            <select
+              value={form.currency || 'PKR'}
+              onChange={(e) => {
+                const code = e.target.value;
+                setForm((prev) => {
+                  const next = { ...prev, currency: code };
+                  if (code !== 'PKR' && ACADEMY_FEE_PLANS.some((x) => x.fee === String(prev.fee || '').trim())) next.fee = '';
+                  return next;
+                });
+              }}
+              className={inputCls}
+            >
+              {PAYMENT_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} — {c.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Exchange Rate (1 unit = PKR)</label>
+            <input
+              type="text"
+              value={form.fxRateToPKR}
+              disabled={form.currency === 'PKR'}
+              onChange={(e) => setForm((p) => ({ ...p, fxRateToPKR: e.target.value }))}
+              placeholder={form.currency && form.currency !== 'PKR' ? 'e.g. 340 for GBP' : 'Only for foreign currency'}
+              className={inputCls}
+            />
+            {form.currency && form.currency !== 'PKR' && form.fee && form.fxRateToPKR ? (
+              <span className="mt-1 block text-[11px] font-medium text-muted">{fmtMoneyWithPkr(form.fee, form)}</span>
+            ) : null}
           </div>
           <div>
             <label className={labelCls}>Plan</label>
@@ -797,7 +911,7 @@ export function FollowUpsPage({
                       <span>
                         Monthly Fee:{' '}
                         <b className="font-semibold text-brand">
-                          {item.fee ? fmtFee(item.fee) : 'Not set'}
+                          {item.fee ? fmtFee(item.fee, item) : 'Not set'}
                         </b>
                       </span>
                       <span>

@@ -86,6 +86,14 @@ runs. `supabase/demo-view-policy.sql` is **deprecated — never run**
 
 ## Change history (DB-relevant, newest first)
 
+- **2026-12-17** — Multi-currency fees/payments: `currency` (PKR/GBP/USD/EUR/AED/SAR,
+  default PKR) + optional manual `fxRateToPKR` fields on student/demo/intake
+  records. Both fields live **inside the `academy_state` JSON payload** next to
+  `fee`/`paymentAmount` — **no table, policy, helper or column change and no
+  new migration** (the JSON column already stores every record field), so
+  `npm run db:apply` is not required for this change. Old records without the
+  fields read as PKR. App + SYB Agent snapshot/prompt/actions synced;
+  `scripts/currency-selftest.mjs` covers the storage chokepoint.
 - **2026-12-15** — Login-only + authorized-only + DB-only CRUD: helpers
   (`academy_member_is_active/can_write/is_admin`), Active-only SELECT,
   non-Viewer WRITE, Admin-only `academy_members` writes, `Teacher` in

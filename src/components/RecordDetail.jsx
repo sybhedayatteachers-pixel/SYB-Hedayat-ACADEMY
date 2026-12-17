@@ -21,7 +21,7 @@ import {
   Video,
   Wallet,
 } from 'lucide-react';
-import { TABLES, WEEKDAYS, buildPaymentShareText, fmtFee, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
+import { TABLES, WEEKDAYS, buildPaymentShareText, fmtMoneyWithPkr, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
 import { buildDemoShareContent } from '../lib/demoShare.js';
 import { buildTeacherInfoText } from '../lib/teacherMessages.js';
 import { copyFormattedContent } from '../lib/richCopy.js';
@@ -205,7 +205,7 @@ export function RecordDetail({
     } else {
       const allowedFields = Object.keys(row || {}).filter((key) => {
         if (key === 'course') return can('students');
-        if (['plan', 'days', 'payment', 'paymentAmount', 'paymentDate', 'fee'].includes(key)) return canFinance;
+        if (['plan', 'days', 'payment', 'paymentAmount', 'paymentDate', 'fee', 'currency', 'fxRateToPKR'].includes(key)) return canFinance;
         return true;
       });
       text = buildRecordDetailsMessage(row, { title: `${cfg?.singular || 'Record'} — ${displayName}`, includeFields: allowedFields });
@@ -308,6 +308,8 @@ export function RecordDetail({
                       studentName: row.name,
                       plan: row.plan,
                       fee: row.fee,
+                      currency: row.currency || '',
+                      fxRateToPKR: row.fxRateToPKR || '',
                       includePlans: true,
                       includeAccount: true,
                     });
@@ -525,8 +527,9 @@ export function RecordDetail({
               )}
               {studentChecklist.partialPayment && (
                 <li>
-                  Collect remaining fee balance: PKR {studentChecklist.partialPayment.balance} (paid PKR{' '}
-                  {studentChecklist.partialPayment.paidNum} of PKR {studentChecklist.partialPayment.feeNum})
+                  Collect remaining fee balance: {fmtMoneyWithPkr(studentChecklist.partialPayment.balance, row)} (paid{' '}
+                  {fmtMoneyWithPkr(studentChecklist.partialPayment.paidNum, row)} of{' '}
+                  {fmtMoneyWithPkr(studentChecklist.partialPayment.feeNum, row)})
                 </li>
               )}
               {studentChecklist.missingFields.map((field) => (
@@ -583,7 +586,7 @@ export function RecordDetail({
                 row.course ? `Course: ${row.course}` : '',
                 row.teacher ? `Teacher: ${row.teacher}` : '',
                 row.plan ? `Plan: ${row.plan}` : '',
-                row.fee ? `Fee: PKR ${fmtFee ? fmtFee(row.fee) : row.fee}` : '',
+                row.fee ? `Fee: ${fmtMoneyWithPkr(row.fee, row)}` : '',
               ]
                 .filter(Boolean)
                 .join(' · ') || 'Course, teacher and fee details are in the fields below.'}
@@ -1060,8 +1063,8 @@ export function RecordDetail({
                     prettyDate(row[key])
                   ) : key === 'time' || key === 'end' ? (
                     <TimeTag t={row[key]} />
-                  ) : key === 'fee' ? (
-                    fmtFee(row[key])
+                  ) : key === 'fee' || key === 'paymentAmount' ? (
+                    fmtMoneyWithPkr(row[key], row)
                   ) : key === 'course' && go ? (
                     <button
                       type="button"

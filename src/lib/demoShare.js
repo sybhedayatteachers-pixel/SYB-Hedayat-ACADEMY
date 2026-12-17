@@ -1,4 +1,4 @@
-import { fmtFee, pktClock, prettyDate } from './constants.js';
+import { fmtFee, fmtMoney, parseMoneyAmount, pktClock, prettyDate } from './constants.js';
 
 const escapeHtml = (s) =>
   String(s ?? '')
@@ -61,11 +61,11 @@ const FIELD_ORDER = [
   'notes',
 ];
 
-function formatValue(key, value) {
+function formatValue(key, value, row) {
   if (key === 'date' || key === 'followup') return prettyDate(value);
-  if (key === 'fee') return fmtFee(value);
-  if (key === 'paymentAmount' && /^\d+(\.\d+)?$/.test(String(value).trim())) {
-    return `PKR ${String(value).trim()}`;
+  if (key === 'fee') return fmtFee(value, row);
+  if (key === 'paymentAmount' && parseMoneyAmount(value).numeric != null) {
+    return fmtMoney(value, row);
   }
   return String(value).trim();
 }
@@ -105,7 +105,7 @@ function buildEntries(row) {
     const value = row[key];
     if (isEmpty(value)) continue;
     if (key === 'studyTogether' && (value === false || value === 'No')) continue;
-    const formatted = formatValue(key, value);
+    const formatted = formatValue(key, value, row);
     if (isEmpty(formatted)) continue;
     entries.push({
       label: LABELS[key] || key,

@@ -576,14 +576,14 @@ function DemoViewOnlyPage({ demos, today, dateFilter, onDateFilterChange, status
             ))}
           </div>
 
-          <div className="ml-auto flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 focus-within:border-brand-2 max-sm:ml-0 max-sm:w-full sm:flex-none lg:w-32 lg:flex-none">
+          <div className="ml-auto flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 focus-within:border-brand-2 max-sm:ml-0 max-sm:w-full sm:w-40">
             <Search size={14} className="shrink-0 text-muted" />
             <input
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
               placeholder="Search demos…"
               aria-label="Search demos"
-              className="w-full border-0 bg-transparent text-xs text-ink outline-0 placeholder:text-muted sm:w-32"
+              className="w-full min-w-0 border-0 bg-transparent text-xs text-ink outline-0 placeholder:text-muted"
             />
             {query && (
               <button

@@ -1,11 +1,16 @@
 import {
   DATA_VERSION,
+  DEFAULT_CURRENCY,
   ENTITY_KEYS,
   WEEKDAYS,
   feeForPlan,
+  fmtMoney,
   genId,
+  getRecordCurrency,
   normalize,
+  normalizeCurrency,
   pad2,
+  parseMoneyAmount,
   parseWeekdays,
   pktClock,
   prettyDate,
@@ -738,6 +743,8 @@ export function hydrateAndRepairData(raw) {
             plan: stu.plan || row.plan || '',
             fee: stu.fee || row.fee || '',
             paymentAmount: stu.paymentAmount || row.paymentAmount || '',
+            currency: stu.currency || row.currency || '',
+            fxRateToPKR: stu.fxRateToPKR || row.fxRateToPKR || '',
             payment: stu.payment || row.payment || 'Pending',
             rosterStatus: 'Enrolled',
             enrollmentRequest: 'Enrolled',
@@ -750,6 +757,8 @@ export function hydrateAndRepairData(raw) {
               plan: stu.plan || row.plan || '',
               fee: stu.fee || row.fee || '',
               paymentAmount: stu.paymentAmount || row.paymentAmount || '',
+              currency: stu.currency || row.currency || '',
+              fxRateToPKR: stu.fxRateToPKR || row.fxRateToPKR || '',
               payment: stu.payment || row.payment || 'Pending',
               followup: stu.followup || row.followup || '',
               rosterStatus: 'Follow-up',
@@ -775,6 +784,35 @@ function parseFeeNumber(val) {
   return Number.isFinite(n) ? n : null;
 }
 
+// Normalizes the payment fields of a student/demo/intake record in place of
+// a copy: fee/paymentAmount become plain numbers, `currency` is the record's
+// single fee currency (typed "£30" / "30 pounds" text picks GBP, default
+// PKR), and `fxRateToPKR` survives only for foreign-currency records. This
+// is the one place where a pounds payment can never end up stored as PKR.
+export function normalizePaymentFields(record = {}) {
+  const out = { ...record };
+  const feeParsed = parseMoneyAmount(out.fee);
+  const paidParsed = parseMoneyAmount(out.paymentAmount);
+  const fxRaw = out.fxRateToPKR ?? out.exchangeRate;
+  if (feeParsed.numeric != null && feeParsed.currency) out.fee = feeParsed.amount;
+  if (paidParsed.numeric != null && paidParsed.currency) out.paymentAmount = paidParsed.amount;
+  const currency =
+    normalizeCurrency(out.currency || out.paymentCurrency) ||
+    feeParsed.currency ||
+    paidParsed.currency ||
+    DEFAULT_CURRENCY;
+  out.currency = currency;
+  delete out.paymentCurrency;
+  delete out.exchangeRate;
+  const fxRate = Number(String(fxRaw ?? '').replace(/[^0-9.]/g, ''));
+  if (currency === 'PKR' || !(Number.isFinite(fxRate) && fxRate > 0)) {
+    delete out.fxRateToPKR;
+  } else {
+    out.fxRateToPKR = String(fxRate);
+  }
+  return out;
+}
+
 export function getStudentMissingEnrollmentFields(stu, data = {}) {
   if (!stu) {
     return { paymentPending: false, partialPayment: null, missingFields: [], isComplete: true };
@@ -784,7 +822,7 @@ export function getStudentMissingEnrollmentFields(stu, data = {}) {
   const paidNum = parseFeeNumber(stu.paymentAmount);
   const partialPayment =
     stu.payment === 'Paid' && feeNum != null && paidNum != null && paidNum < feeNum
-      ? { feeNum, paidNum, balance: feeNum - paidNum }
+      ? { feeNum, paidNum, balance: feeNum - paidNum, currency: getRecordCurrency(stu) }
       : null;
 
   const stuSlots = (data?.slots || []).filter(
@@ -921,7 +959,7 @@ export function syncEnrollmentAndDemoTasks(next, refDate = todayISO()) {
         ? `Collect remaining fee balance for ${stu.name}`
         : `Pending payment — collect fee from ${stu.name}`;
       const notes = check.partialPayment
-        ? `Paid PKR ${check.partialPayment.paidNum} of PKR ${check.partialPayment.feeNum}. Remaining balance: PKR ${check.partialPayment.balance}.`
+        ? `Paid ${fmtMoney(check.partialPayment.paidNum, stu)} of ${fmtMoney(check.partialPayment.feeNum, stu)}. Remaining balance: ${fmtMoney(check.partialPayment.balance, stu)}.`
         : `Fee: ${stu.fee || 'Not set'} · Plan: ${stu.plan || 'Not set'} · Payment status: ${
             stu.payment || 'Pending'
           }. Confirm payment once received.`;
@@ -1987,7 +2025,7 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
           ? `Collect remaining fee balance for ${stu.name}`
           : `Pending payment for ${stu.name}`,
         detail: check.partialPayment
-          ? `Paid PKR ${check.partialPayment.paidNum} of PKR ${check.partialPayment.feeNum} (balance PKR ${check.partialPayment.balance}).`
+          ? `Paid ${fmtMoney(check.partialPayment.paidNum, stu)} of ${fmtMoney(check.partialPayment.feeNum, stu)} (balance ${fmtMoney(check.partialPayment.balance, stu)}).`
           : stu.paymentProofLabel
             ? `Proof uploaded (${stu.paymentProofLabel}) — confirm Month-1 payment (${stu.fee || 'fee TBD'}).`
             : `Fee ${stu.fee || 'TBD'} · Payment status is ${stu.payment || 'Pending'}.`,
@@ -3211,6 +3249,13 @@ export function upsertRecord(data, table, record) {
     next[table] = [saved, ...next[table]];
   }
 
+  // Payment fields are normalized once here (plain amounts + one currency
+  // per record) so every cascade below copies clean values to linked rows.
+  if (['students', 'demos', 'intake'].includes(table)) {
+    saved = normalizePaymentFields(saved);
+    next[table] = next[table].map((x) => (x.id === saved.id ? saved : x));
+  }
+
   // --- Relational Cascades ---
   if (table === 'students') {
     const oldNameNorm = normalize(oldRecord?.name);
@@ -3395,6 +3440,8 @@ export function upsertRecord(data, table, record) {
           payment: saved.payment || dm.payment,
           fee: saved.fee || dm.fee,
           paymentAmount: saved.paymentAmount || dm.paymentAmount,
+          currency: saved.currency || dm.currency || '',
+          fxRateToPKR: saved.fxRateToPKR || dm.fxRateToPKR || '',
           teacher: saved.teacher || dm.teacher,
         };
       });
@@ -3427,6 +3474,8 @@ export function upsertRecord(data, table, record) {
       joined: saved.joined || '',
       payment: saved.payment || 'Pending',
       paymentAmount: saved.paymentAmount || '',
+      currency: saved.currency || '',
+      fxRateToPKR: saved.fxRateToPKR || '',
       paymentDate: saved.paymentDate || '',
       paymentProof: saved.paymentProof || '',
       paymentProofLabel: saved.paymentProofLabel || '',
@@ -3491,6 +3540,8 @@ export function upsertRecord(data, table, record) {
                 ? 'Pending'
                 : 'Due',
         paymentAmount: saved.paymentAmount || '',
+        currency: saved.currency || '',
+        fxRateToPKR: saved.fxRateToPKR || '',
         paymentDate: saved.paymentDate || '',
         paymentProof: saved.paymentProof || '',
         paymentProofLabel: saved.paymentProofLabel || '',
@@ -3583,6 +3634,8 @@ export function upsertRecord(data, table, record) {
         fee: saved.fee || '',
         payment: saved.payment || 'Pending',
         paymentAmount: saved.paymentAmount || '',
+        currency: saved.currency || '',
+        fxRateToPKR: saved.fxRateToPKR || '',
         paymentDate: saved.paymentDate || '',
         paymentProof: saved.paymentProof || '',
         followup: saved.followup || '',
@@ -3728,6 +3781,8 @@ export function upsertRecord(data, table, record) {
         whatsapp: saved.whatsapp || row.whatsapp || '',
         fee: saved.fee || row.fee || '',
         paymentAmount: saved.paymentAmount || row.paymentAmount || '',
+        currency: saved.currency || row.currency || '',
+        fxRateToPKR: saved.fxRateToPKR || row.fxRateToPKR || '',
         plan: saved.plan || row.plan || '',
         days: saved.days || row.days || '',
         followup: saved.followup || row.followup || '',
@@ -4147,6 +4202,13 @@ function enrollDemoStudentToRoster(data, demo, overrides = {}) {
         ? existingStu.payment
         : 'Pending');
 
+  const enrollCurrency =
+    normalizeCurrency(overrides.currency || overrides.paymentCurrency || demo.currency || existingStu?.currency) ||
+    parseMoneyAmount(overrides.fee || demo.fee || existingStu?.fee).currency ||
+    parseMoneyAmount(overrides.paymentAmount || demo.paymentAmount || existingStu?.paymentAmount).currency ||
+    DEFAULT_CURRENCY;
+  const enrollFxRate = overrides.fxRateToPKR ?? demo.fxRateToPKR ?? existingStu?.fxRateToPKR ?? '';
+
   const studentPayload = {
     ...(existingStu ? { ...existingStu, _existing: existingStu.id } : {}),
     name: overrides.name || demo.name,
@@ -4162,7 +4224,14 @@ function enrollDemoStudentToRoster(data, demo, overrides = {}) {
     time: overrides.time || demo.time || '',
     payment: effectivePayment,
     paymentAmount: overrides.paymentAmount || demo.paymentAmount || existingStu?.paymentAmount || '',
-    fee: overrides.fee || demo.fee || existingStu?.fee || feeForPlan(overrides.plan || demo.plan) || '',
+    currency: enrollCurrency,
+    fxRateToPKR: enrollFxRate,
+    fee:
+      overrides.fee ||
+      demo.fee ||
+      existingStu?.fee ||
+      (enrollCurrency === 'PKR' ? feeForPlan(overrides.plan || demo.plan) : '') ||
+      '',
     relatedTo: overrides.relatedTo ?? demo.relatedTo ?? existingStu?.relatedTo ?? '',
     relationType: overrides.relationType ?? demo.relationType ?? existingStu?.relationType ?? '',
     studyTogether: overrides.studyTogether ?? demo.studyTogether ?? existingStu?.studyTogether ?? false,
@@ -4185,6 +4254,8 @@ function enrollDemoStudentToRoster(data, demo, overrides = {}) {
           payment: effectivePayment,
           fee: studentPayload.fee || d.fee || '',
           paymentAmount: studentPayload.paymentAmount || d.paymentAmount || '',
+          currency: stuResult.record?.currency || studentPayload.currency || d.currency || '',
+          fxRateToPKR: stuResult.record?.fxRateToPKR || studentPayload.fxRateToPKR || d.fxRateToPKR || '',
           teacher: studentPayload.teacher || d.teacher,
           plan: studentPayload.plan || d.plan || '',
           days: studentPayload.days || d.days || '',
@@ -4987,8 +5058,14 @@ export function getFollowUpPipeline(data, refDate = todayISO()) {
 
     const plan = student?.plan || demo?.plan || intakeRow?.plan || '';
     const explicitFee = student?.fee || demo?.fee || intakeRow?.fee || '';
-    const suggestedFee = feeForPlan(plan);
+    const itemCurrency = getRecordCurrency({
+      currency: student?.currency || demo?.currency || intakeRow?.currency || '',
+      fee: explicitFee,
+      paymentAmount: student?.paymentAmount || demo?.paymentAmount || intakeRow?.paymentAmount || '',
+    });
+    const suggestedFee = itemCurrency === 'PKR' ? feeForPlan(plan) : '';
     const fee = explicitFee || suggestedFee || '';
+    const itemFxRate = student?.fxRateToPKR || demo?.fxRateToPKR || intakeRow?.fxRateToPKR || '';
     const followupDate = student?.followup || demo?.followup || intakeRow?.followup || '';
     const isOverdue = Boolean(followupDate && followupDate < refDate);
 
@@ -5020,6 +5097,8 @@ export function getFollowUpPipeline(data, refDate = todayISO()) {
       suggestedFee,
       payment: student?.payment || demo?.payment || intakeRow?.payment || 'Pending',
       paymentAmount: student?.paymentAmount || demo?.paymentAmount || intakeRow?.paymentAmount || '',
+      currency: itemCurrency,
+      fxRateToPKR: itemFxRate,
       contact: student?.contact || demo?.contact || intakeRow?.contact || lead?.contact || '',
       whatsapp: student?.whatsapp || demo?.whatsapp || intakeRow?.whatsapp || lead?.whatsapp || '',
       email: student?.email || intakeRow?.email || lead?.email || '',
@@ -5079,8 +5158,15 @@ export function moveToFollowUp(data, target = {}) {
   if (!name) return { ok: false, error: 'Student name is required for follow-up.' };
 
   const plan = target.plan ?? student?.plan ?? demo?.plan ?? intakeRow?.plan ?? '';
-  const fee =
-    target.fee ?? student?.fee ?? demo?.fee ?? intakeRow?.fee ?? feeForPlan(plan) ?? '';
+  const followUpCurrency =
+    normalizeCurrency(target.currency || target.paymentCurrency || student?.currency || demo?.currency || intakeRow?.currency) ||
+    parseMoneyAmount(target.fee ?? student?.fee ?? demo?.fee ?? intakeRow?.fee).currency ||
+    DEFAULT_CURRENCY;
+  const followUpFxRate =
+    target.fxRateToPKR ?? target.exchangeRate ?? student?.fxRateToPKR ?? demo?.fxRateToPKR ?? intakeRow?.fxRateToPKR ?? '';
+  const rawFee = target.fee ?? student?.fee ?? demo?.fee ?? intakeRow?.fee ?? (followUpCurrency === 'PKR' ? feeForPlan(plan) : '') ?? '';
+  const feeParsed = parseMoneyAmount(rawFee);
+  const fee = feeParsed.numeric != null && feeParsed.currency ? feeParsed.amount : rawFee;
   const followupDate =
     target.followupDate ?? target.followup ?? student?.followup ?? demo?.followup ?? intakeRow?.followup ?? today;
   const teacher = target.teacher ?? student?.teacher ?? demo?.teacher ?? intakeRow?.teacher ?? lead?.teacher ?? '';
@@ -5109,6 +5195,8 @@ export function moveToFollowUp(data, target = {}) {
         payment,
         plan,
         fee,
+        currency: followUpCurrency,
+        fxRateToPKR: followUpFxRate,
         teacher,
         course,
         contact,
@@ -5134,6 +5222,8 @@ export function moveToFollowUp(data, target = {}) {
       email,
       plan,
       fee,
+      currency: followUpCurrency,
+      fxRateToPKR: followUpFxRate,
       paymentAmount: '',
       days,
       time,
@@ -5165,6 +5255,8 @@ export function moveToFollowUp(data, target = {}) {
             followup: followupDate,
             plan: plan || d.plan || '',
             fee: fee || d.fee || '',
+            currency: followUpCurrency || d.currency || '',
+            fxRateToPKR: followUpFxRate || d.fxRateToPKR || '',
             teacher: teacher || d.teacher || '',
             notes: notes || d.notes || '',
           }
@@ -5181,6 +5273,8 @@ export function moveToFollowUp(data, target = {}) {
     plan,
     days,
     fee,
+    currency: followUpCurrency,
+    fxRateToPKR: followUpFxRate,
     payment,
     followup: followupDate,
     rosterStatus: 'Follow-up',
@@ -5224,13 +5318,13 @@ export function confirmPaymentAndEnroll(data, target = {}, paymentData = {}) {
   if (!name) return { ok: false, error: 'Student name is required.' };
 
   const plan = paymentData.plan ?? target.plan ?? student?.plan ?? demo?.plan ?? intakeRow?.plan ?? '';
-  const fee =
+  const rawFee =
     paymentStatus === 'Free'
       ? String(paymentData.fee ?? '0')
       : String(
-          paymentData.fee ?? target.fee ?? student?.fee ?? demo?.fee ?? intakeRow?.fee ?? feeForPlan(plan) ?? ''
+          paymentData.fee ?? target.fee ?? student?.fee ?? demo?.fee ?? intakeRow?.fee ?? ''
         ).trim();
-  const paymentAmount =
+  const rawPaymentAmount =
     paymentStatus === 'Free'
       ? String(paymentData.paymentAmount ?? '0')
       : String(
@@ -5241,12 +5335,31 @@ export function confirmPaymentAndEnroll(data, target = {}, paymentData = {}) {
             intakeRow?.paymentAmount ??
             ''
         ).trim();
+  const currency =
+    normalizeCurrency(
+      paymentData.currency || paymentData.paymentCurrency || target.currency || target.paymentCurrency ||
+        student?.currency || demo?.currency || intakeRow?.currency || ''
+    ) ||
+    parseMoneyAmount(rawFee).currency ||
+    parseMoneyAmount(rawPaymentAmount).currency ||
+    DEFAULT_CURRENCY;
+  const fxRateToPKR =
+    paymentData.fxRateToPKR ?? paymentData.exchangeRate ?? target.fxRateToPKR ??
+    student?.fxRateToPKR ?? demo?.fxRateToPKR ?? intakeRow?.fxRateToPKR ?? '';
+  // Standard PKR plan fees only auto-fill PKR records; a foreign-currency
+  // student must bring their own agreed fee (never "5000" read as pounds).
+  const feeText = rawFee || (currency === 'PKR' ? feeForPlan(plan) : '');
+  const feeParsed = parseMoneyAmount(feeText);
+  const fee = feeParsed.numeric != null && feeParsed.currency ? feeParsed.amount : feeText;
+  const paidParsed = parseMoneyAmount(rawPaymentAmount);
+  const paymentAmount =
+    paidParsed.numeric != null && paidParsed.currency ? paidParsed.amount : rawPaymentAmount;
 
   if (paymentStatus === 'Paid' && !fee) {
-    return { ok: false, error: 'Enter monthly fee (PKR) before enrolling this student.' };
+    return { ok: false, error: `Enter monthly fee (${currency}) before enrolling this student.` };
   }
   if (paymentStatus === 'Paid' && !paymentAmount) {
-    return { ok: false, error: 'Enter amount paid (PKR) before confirming Paid status.' };
+    return { ok: false, error: `Enter amount paid (${currency}) before confirming Paid status.` };
   }
 
   const today = todayISO();
@@ -5269,6 +5382,8 @@ export function confirmPaymentAndEnroll(data, target = {}, paymentData = {}) {
     days,
     time,
     fee,
+    currency,
+    fxRateToPKR,
     payment: paymentStatus,
     paymentAmount,
     paymentDate: paymentData.paymentDate || today,
@@ -5294,6 +5409,8 @@ export function confirmPaymentAndEnroll(data, target = {}, paymentData = {}) {
             payment: paymentStatus,
             fee,
             paymentAmount,
+            currency: stuRes.record?.currency || currency,
+            fxRateToPKR: stuRes.record?.fxRateToPKR || fxRateToPKR || '',
             plan: plan || d.plan || '',
             days: days || d.days || '',
             teacher: teacher || d.teacher || '',
@@ -5319,6 +5436,8 @@ export function confirmPaymentAndEnroll(data, target = {}, paymentData = {}) {
         fee,
         payment: paymentStatus,
         paymentAmount,
+        currency: stuRes.record?.currency || currency,
+        fxRateToPKR: stuRes.record?.fxRateToPKR || fxRateToPKR || '',
         paymentDate: paymentData.paymentDate || today,
         rosterStatus: 'Enrolled',
         enrollmentRequest: 'Enrolled',
@@ -5343,12 +5462,18 @@ export function updateFollowUpDetails(data, target = {}, patch = {}) {
   const { student, demo, intakeRow } = resolveLinkedEntities(data, target);
   const next = cloneData(data);
   const nextPlan = patch.plan !== undefined ? patch.plan : student?.plan ?? demo?.plan ?? intakeRow?.plan ?? '';
-  const nextFee =
+  const patchCurrency =
+    normalizeCurrency(patch.currency || patch.paymentCurrency || student?.currency || demo?.currency || intakeRow?.currency) ||
+    parseMoneyAmount(patch.fee ?? student?.fee ?? demo?.fee ?? intakeRow?.fee).currency ||
+    DEFAULT_CURRENCY;
+  const nextFeeRaw =
     patch.fee !== undefined
       ? patch.fee
-      : patch.plan !== undefined && feeForPlan(patch.plan)
+      : patch.plan !== undefined && patchCurrency === 'PKR' && feeForPlan(patch.plan)
         ? feeForPlan(patch.plan)
         : student?.fee ?? demo?.fee ?? intakeRow?.fee ?? '';
+  const nextFeeParsed = parseMoneyAmount(nextFeeRaw);
+  const nextFee = nextFeeParsed.numeric != null && nextFeeParsed.currency ? nextFeeParsed.amount : nextFeeRaw;
 
   const applyCommon = (rec, isStu = false) => ({
     ...rec,
@@ -5356,6 +5481,10 @@ export function updateFollowUpDetails(data, target = {}, patch = {}) {
     ...(patch.followup !== undefined ? { followup: patch.followup } : {}),
     ...(patch.plan !== undefined ? { plan: nextPlan } : {}),
     ...(patch.fee !== undefined || (patch.plan !== undefined && nextFee) ? { fee: nextFee } : {}),
+    ...(patch.currency !== undefined || patch.paymentCurrency !== undefined ? { currency: patchCurrency } : {}),
+    ...(patch.fxRateToPKR !== undefined || patch.exchangeRate !== undefined
+      ? { fxRateToPKR: patch.fxRateToPKR ?? patch.exchangeRate ?? '' }
+      : {}),
     ...(patch.teacher !== undefined ? { teacher: patch.teacher } : {}),
     ...(patch.course !== undefined ? { course: patch.course } : {}),
     ...(patch.contact !== undefined ? { contact: patch.contact } : {}),
@@ -5367,15 +5496,15 @@ export function updateFollowUpDetails(data, target = {}, patch = {}) {
   });
 
   if (student) {
-    next.students = next.students.map((s) => (s.id === student.id ? applyCommon(s, true) : s));
+    next.students = next.students.map((s) => (s.id === student.id ? normalizePaymentFields(applyCommon(s, true)) : s));
   }
   if (demo) {
-    next.demos = next.demos.map((d) => (d.id === demo.id ? applyCommon(d, false) : d));
+    next.demos = next.demos.map((d) => (d.id === demo.id ? normalizePaymentFields(applyCommon(d, false)) : d));
   }
   if (intakeRow) {
     next.intake = next.intake.map((row) => {
       if (row.id !== intakeRow.id) return row;
-      const updated = applyCommon(row, false);
+      const updated = normalizePaymentFields(applyCommon(row, false));
       return { ...updated, needsAttention: computeIntakeAttention(updated, next) };
     });
   }
@@ -6433,7 +6562,7 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
           title: `${studentsNeedingScheduleOrPay.length} enrolled student${studentsNeedingScheduleOrPay.length === 1 ? '' : 's'} missing details or fee`,
           detail: `${s0.stu.name}: ${[
             ...(s0.check.paymentPending ? ['Payment status'] : []),
-            ...(s0.check.partialPayment ? [`Balance PKR ${s0.check.partialPayment.balance}`] : []),
+            ...(s0.check.partialPayment ? [`Balance ${fmtMoney(s0.check.partialPayment.balance, s0.stu)}`] : []),
             ...s0.check.missingFields,
           ].join(', ')}.`,
           fixLabel: 'Fix Student',
@@ -6600,7 +6729,7 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
       for (const { stu, check } of incompleteStudents.slice(0, 6)) {
         const parts = [];
         if (check.paymentPending) parts.push(`Payment (${stu.payment || 'Pending'})`);
-        if (check.partialPayment) parts.push(`Balance PKR ${check.partialPayment.balance}`);
+        if (check.partialPayment) parts.push(`Balance ${fmtMoney(check.partialPayment.balance, stu)}`);
         parts.push(...check.missingFields);
         const onlyEmail = parts.length === 1 && parts[0] === 'Personal email';
         push({
@@ -6765,7 +6894,7 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
           severity: 'urgent',
           badge: 'Overdue',
           title: `${f.name} — follow-up date (${prettyDate(f.followupDate)}) has passed`,
-          detail: `${f.categoryLabel}${f.plan ? ` · ${f.plan}` : ''}${f.fee ? ` · PKR ${f.fee}` : ''}.`,
+          detail: `${f.categoryLabel}${f.plan ? ` · ${f.plan}` : ''}${f.fee ? ` · ${fmtMoney(f.fee, f)}` : ''}.`,
           fixLabel: targetRec ? 'Edit Record' : 'Review',
           action: targetRec
             ? { type: 'edit_record', table: targetTable, record: targetRec }
@@ -6963,8 +7092,8 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
           id: `paydet-due-${stu.id}`,
           severity: stu.payment === 'Due' ? 'urgent' : 'warning',
           badge: stu.payment || 'Pending',
-          title: `${stu.name} — ${chk.partialPayment ? `PKR ${chk.partialPayment.balance} remaining balance` : `fee ${stu.payment || 'Pending'}`}`,
-          detail: `${stu.plan || 'Plan TBD'}${stu.fee ? ` · Monthly PKR ${stu.fee}` : ''}.`,
+          title: `${stu.name} — ${chk.partialPayment ? `${fmtMoney(chk.partialPayment.balance, stu)} remaining balance` : `fee ${stu.payment || 'Pending'}`}`,
+          detail: `${stu.plan || 'Plan TBD'}${stu.fee ? ` · Monthly ${fmtMoney(stu.fee, stu)}` : ''}.`,
           fixLabel: 'Update Payment',
           action: { type: 'edit_record', table: 'students', record: stu },
         });

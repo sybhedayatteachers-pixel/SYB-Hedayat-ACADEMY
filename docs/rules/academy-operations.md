@@ -48,6 +48,7 @@
   - IBAN: `PK53HABB0053117000249203`
   - Branch: `IBB LAKE CITY BR, LHR`
 - **Quick Share (Plain Copy-Paste Text Only)**: Provide a copy-paste message builder (no links/URLs) on `Payment Details` and 1-click copy buttons on Student/Demo/Lead detail views so admins can send fee plans and/or bank details immediately when asked.
+- **Multi-Currency Fees & Payments**: Each student/demo/intake record carries ONE fee `currency` (`PKR` default, `GBP`/`USD`/`EUR`/`AED`/`SAR` supported) that applies to both `fee` and `paymentAmount`, stored as plain numbers plus the code; an optional manual `fxRateToPKR` (PKR per 1 foreign unit at payment time) yields the PKR equivalent (`£30 (≈ PKR 10,200)`) and is never invented when absent. Typed money words (`£30`, `30 pounds`, `$40`, `€25`, dirham, riyal — including Roman Urdu instructions to the SYB Agent) auto-pick the currency via `parseMoneyAmount`, and `normalizePaymentFields` in `syncEngine.js` is the single storage chokepoint so a foreign amount can never be saved or displayed as PKR. The standard PKR fee tiers auto-fill **only** PKR records (forms, Follow-ups, enrollment, demo-to-student promotion); partial-payment balances, tasks, Dashboard fee totals (per currency, PKR headline only from saved rates), exports, print receipts and copy messages all format amounts in the record's own currency. Fields ride in the `academy_state` JSON payload — no SQL migration (see `docs/DB-SYNC.md`).
 
 ## 5. Pure & Transparent Cross-System Synchronization
 

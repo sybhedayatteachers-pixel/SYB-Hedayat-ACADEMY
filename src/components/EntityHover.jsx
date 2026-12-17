@@ -119,7 +119,7 @@ export function entityPreviewRows(kind, rec, data, { hideCommercial = false } = 
   push('Email', rec.email);
   if (kind === 'student') push('Zoom', rec.zoom);
   if (!hideCommercial) {
-    push('Payment', rec.payment ? (rec.fee ? `${rec.payment} · ${fmtFee(rec.fee)}` : rec.payment) : '');
+    push('Payment', rec.payment ? (rec.fee ? `${rec.payment} · ${fmtFee(rec.fee, rec)}` : rec.payment) : '');
   }
   return rows;
 }

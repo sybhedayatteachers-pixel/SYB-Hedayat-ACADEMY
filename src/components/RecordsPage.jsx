@@ -751,7 +751,7 @@ export function RecordsPage({
           <Badge status={row.payment || 'Pending'}>
             {row.payment || '—'}
           </Badge>
-          {row.fee ? <span className="text-xs font-medium text-muted">{fmtFee(row.fee)}</span> : null}
+          {row.fee ? <span className="text-xs font-medium text-muted">{fmtFee(row.fee, row)}</span> : null}
         </div>,
         <Badge key="st" status={row.status}>
           {row.status || '—'}
@@ -1124,10 +1124,13 @@ export function RecordsPage({
         <Card className="min-w-0 overflow-hidden">
           {/* Filter + Search Bar */}
           <div className="flex flex-col gap-2 border-b border-line px-4 py-2.5">
-            {/* One-line toolbar: status quick filters + date quick filters on
-                the left, teacher / course / sort / search on the right. On
-                narrow screens each group wraps as a block (never sideways). */}
+            {/* Two-block toolbar: status + date pills as ONE left block,
+                teacher / course / sort / export / search as ONE right block
+                (ml-auto). The right block wraps whole to the next line when
+                space is tight — it is never flex-1-squeezed onto the pills'
+                line, which made its controls zigzag across three lines. */}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
               <div className="flex min-w-0 flex-wrap items-center gap-1" aria-label={`Filter ${cfg.title.toLowerCase()} by status`}>
                 {filters.map((f) => (
                   <button
@@ -1207,8 +1210,9 @@ export function RecordsPage({
                   </div>
                 </>
               )}
+              </div>
 
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 max-sm:flex-none max-sm:w-full">
+              <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-sm:ml-0 max-sm:w-full">
                 {table !== 'zoom' && secondaryOptions.length > 0 && (
                   <select
                     value={secondaryFilter}
@@ -1262,14 +1266,14 @@ export function RecordsPage({
                   </>
                 )}
 
-                <div className="ml-auto flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-line bg-pale px-2.5 focus-within:border-brand-2 max-sm:ml-0 max-sm:w-full sm:flex-none lg:w-32 lg:flex-none">
+                <div className="flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-line bg-pale px-2.5 focus-within:border-brand-2 max-sm:w-full sm:w-36">
                   <Search size={14} className="shrink-0 text-muted" />
                   <input
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder={`Search ${cfg.title.toLowerCase()}…`}
                     aria-label={`Search ${cfg.title.toLowerCase()}`}
-                    className={`w-full border-0 bg-transparent text-xs text-ink outline-0 placeholder:text-muted ${table === 'demos' ? 'sm:w-28' : 'sm:w-40'}`}
+                    className="w-full min-w-0 border-0 bg-transparent text-xs text-ink outline-0 placeholder:text-muted"
                   />
                   {query && (
                     <button
@@ -1600,7 +1604,7 @@ export function RecordsPage({
                           <div className="min-w-0 break-words">
                             <span className="font-semibold text-ink/70">Payment: </span>
                             {row.payment || '—'}
-                            {row.fee ? ` · ${fmtFee(row.fee)}` : ''}
+                            {row.fee ? ` · ${fmtFee(row.fee, row)}` : ''}
                           </div>
                         ) : null}
                         {row.joined ? <div className="min-w-0 break-words"><span className="font-semibold text-ink/70">Joined: </span>{prettyDate(row.joined)}</div> : null}

@@ -13,8 +13,11 @@ import {
 import {
   ACADEMY_FEE_PLANS,
   ACADEMY_PAYMENT_DETAILS,
+  PAYMENT_CURRENCIES,
   buildPaymentShareText,
+  getRecordCurrency,
   normalize,
+  parseMoneyAmount,
   whatsappHref,
 } from '../lib/constants.js';
 import { Badge, Button, Card, CardHeader, PageHeader } from './ui.jsx';
@@ -24,6 +27,8 @@ export function PaymentDetailsPage({ data, onNotify, askPrompt }) {
   const [shareMode, setShareMode] = useState('both'); // 'both' | 'plans' | 'account'
   const [selectedPlan, setSelectedPlan] = useState('all'); // 'all' | '2 days a week' ...
   const [customFee, setCustomFee] = useState('');
+  const [shareCurrency, setShareCurrency] = useState('PKR');
+  const [shareFxRate, setShareFxRate] = useState('');
   const [messageDraft, setMessageDraft] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
 
@@ -31,12 +36,12 @@ export function PaymentDetailsPage({ data, onNotify, askPrompt }) {
     const map = new Map();
     for (const s of data?.students || []) {
       if (s.name) {
-        map.set(normalize(s.name), { name: s.name, plan: s.plan || '', fee: s.fee || '', phone: s.whatsapp || s.contact || '', kind: 'Student' });
+        map.set(normalize(s.name), { name: s.name, plan: s.plan || '', fee: s.fee || '', currency: getRecordCurrency(s), fxRateToPKR: s.fxRateToPKR || '', phone: s.whatsapp || s.contact || '', kind: 'Student' });
       }
     }
     for (const d of data?.demos || []) {
       if (d.name && !map.has(normalize(d.name))) {
-        map.set(normalize(d.name), { name: d.name, plan: d.plan || '', fee: d.fee || '', phone: d.whatsapp || d.contact || '', kind: 'Demo' });
+        map.set(normalize(d.name), { name: d.name, plan: d.plan || '', fee: d.fee || '', currency: getRecordCurrency(d), fxRateToPKR: d.fxRateToPKR || '', phone: d.whatsapp || d.contact || '', kind: 'Demo' });
       }
     }
     for (const l of data?.leads || []) {
@@ -53,10 +58,12 @@ export function PaymentDetailsPage({ data, onNotify, askPrompt }) {
         studentName,
         plan: selectedPlan === 'all' ? '' : selectedPlan,
         fee: customFee,
+        currency: shareCurrency,
+        fxRateToPKR: shareFxRate,
         includePlans: shareMode !== 'account',
         includeAccount: shareMode !== 'plans',
       }),
-    [studentName, shareMode, selectedPlan, customFee]
+    [studentName, shareMode, selectedPlan, customFee, shareCurrency, shareFxRate]
   );
 
   useEffect(() => {
@@ -78,12 +85,15 @@ export function PaymentDetailsPage({ data, onNotify, askPrompt }) {
     setStudentName(val);
     const matched = personOptions.find((p) => normalize(p.name) === normalize(val));
     if (matched) {
+      const matchedCurrency = matched.currency || 'PKR';
+      setShareCurrency(matchedCurrency);
+      setShareFxRate(matched.fxRateToPKR || '');
       const planMatch = ACADEMY_FEE_PLANS.find(
         (fp) => normalize(fp.label) === normalize(matched.plan) || String(matched.plan || '').includes(String(fp.daysPerWeek))
       );
       if (planMatch) {
         setSelectedPlan(planMatch.label);
-        setCustomFee(matched.fee || planMatch.fee);
+        setCustomFee(matched.fee || (matchedCurrency === 'PKR' ? planMatch.fee : ''));
       } else if (matched.fee) {
         setCustomFee(matched.fee);
       }
@@ -319,37 +329,73 @@ export function PaymentDetailsPage({ data, onNotify, askPrompt }) {
             </div>
 
             {shareMode !== 'account' && (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="block text-xs font-semibold text-ink">
-                  Plan
-                  <select
-                    value={selectedPlan}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSelectedPlan(val);
-                      const matched = ACADEMY_FEE_PLANS.find((p) => p.label === val);
-                      setCustomFee(matched ? matched.fee : '');
-                    }}
-                    className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
-                  >
-                    <option value="all">All 4 Monthly Fee Plans</option>
-                    {ACADEMY_FEE_PLANS.map((p) => (
-                      <option key={p.label} value={p.label}>
-                        {p.label} ({p.formatted})
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className="block text-xs font-semibold text-ink">
+                    Plan
+                    <select
+                      value={selectedPlan}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSelectedPlan(val);
+                        const matched = ACADEMY_FEE_PLANS.find((p) => p.label === val);
+                        setCustomFee(matched && shareCurrency === 'PKR' ? matched.fee : '');
+                      }}
+                      className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+                    >
+                      <option value="all">All 4 Monthly Fee Plans</option>
+                      {ACADEMY_FEE_PLANS.map((p) => (
+                        <option key={p.label} value={p.label}>
+                          {p.label} ({p.formatted})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-                <label className="block text-xs font-semibold text-ink">
-                  Monthly Fee (PKR)
-                  <input
-                    value={customFee}
-                    onChange={(e) => setCustomFee(e.target.value)}
-                    placeholder={selectedPlan === 'all' ? 'All plans shown' : 'e.g. 4000'}
-                    className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
-                  />
-                </label>
+                  <label className="block text-xs font-semibold text-ink">
+                    Monthly Fee ({shareCurrency})
+                    <input
+                      value={customFee}
+                      onChange={(e) => setCustomFee(e.target.value)}
+                      onBlur={(e) => {
+                        const parsed = parseMoneyAmount(e.target.value);
+                        if (parsed.currency && parsed.numeric != null) {
+                          setCustomFee(parsed.amount);
+                          setShareCurrency(parsed.currency);
+                        }
+                      }}
+                      placeholder={selectedPlan === 'all' ? 'All plans shown' : shareCurrency === 'GBP' ? 'e.g. 30' : 'e.g. 4000'}
+                      className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+                    />
+                  </label>
+
+                  <label className="block text-xs font-semibold text-ink">
+                    Fee Currency
+                    <select
+                      value={shareCurrency}
+                      onChange={(e) => {
+                        const code = e.target.value;
+                        setShareCurrency(code);
+                        if (code !== 'PKR' && ACADEMY_FEE_PLANS.some((p) => p.fee === String(customFee || '').trim())) {
+                          setCustomFee('');
+                        }
+                      }}
+                      className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+                    >
+                      {PAYMENT_CURRENCIES.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.code} — {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                {shareCurrency !== 'PKR' && (
+                  <p className="text-[11px] leading-relaxed text-muted">
+                    The standard plans above are in PKR — the fee in this message is the agreed amount in {shareCurrency}.
+                    Type the fee like “£{customFee || '30'}” and the currency is picked automatically.
+                  </p>
+                )}
               </div>
             )}
 

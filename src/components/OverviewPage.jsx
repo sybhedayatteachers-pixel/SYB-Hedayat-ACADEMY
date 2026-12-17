@@ -21,7 +21,17 @@ import {
   Users,
   Video,
 } from 'lucide-react';
-import { getGreetingPKT, pktClock, prettyDate, shiftDate, todayISO } from '../lib/constants.js';
+import {
+  fmtMoney,
+  getGreetingPKT,
+  getRecordCurrency,
+  parseMoneyAmount,
+  pktClock,
+  prettyDate,
+  shiftDate,
+  todayISO,
+  toPkrEquivalent,
+} from '../lib/constants.js';
 import { sortItems } from '../lib/sorting.js';
 import {
   getAutoOperationalTasks,
@@ -342,9 +352,25 @@ export function OverviewPage({
 
       {/* Insights: fee collection, demo funnel, this-week load (finance only for money) */}
       {(() => {
-        const paidFees = enrolledStudents
-          .filter((s) => s.payment === 'Paid')
-          .reduce((sum, s) => sum + (Number(String(s.fee || s.paymentAmount || '').replace(/[^0-9.]/g, '')) || 0), 0);
+        // Fees are kept per currency: the PKR headline converts foreign
+        // payments only with their saved exchange rate, and the breakdown
+        // below shows each currency's own total so £30 is never added as PKR 30.
+        const paidByCurrency = {};
+        let paidPkrEquivalent = 0;
+        let foreignWithoutRate = 0;
+        for (const s of enrolledStudents.filter((x) => x.payment === 'Paid')) {
+          const amt = parseMoneyAmount(s.fee || s.paymentAmount || '').numeric || 0;
+          const curr = getRecordCurrency(s);
+          paidByCurrency[curr] = (paidByCurrency[curr] || 0) + amt;
+          const pkrEq = toPkrEquivalent(s.fee || s.paymentAmount || '', s);
+          if (pkrEq != null) paidPkrEquivalent += pkrEq;
+          else if (amt) foreignWithoutRate += 1;
+        }
+        const paidFees = paidPkrEquivalent;
+        const feeBreakdown = Object.entries(paidByCurrency)
+          .filter(([, v]) => v > 0)
+          .map(([code, v]) => fmtMoney(v, code))
+          .join(' · ');
         const feePendingCount = enrolledStudents.filter(
           (s) => s.payment && !['Paid', 'Free'].includes(s.payment)
         ).length;
@@ -380,6 +406,10 @@ export function OverviewPage({
                 <p className="mt-2 break-words text-xs leading-relaxed text-muted">
                   {paidStudentsCount} students are Paid · {feePendingCount} enrolled students have a pending fee.
                   This amount comes from the fee values saved in the records.
+                  {feeBreakdown && Object.keys(paidByCurrency).length > 1 ? ` Breakdown: ${feeBreakdown}.` : ''}
+                  {foreignWithoutRate > 0
+                    ? ` ${foreignWithoutRate} foreign payment${foreignWithoutRate === 1 ? '' : 's'} without a saved exchange rate are shown in their own currency, not converted.`
+                    : ''}
                 </p>
               </Card>
             )}

@@ -4,8 +4,12 @@ import {
   CONFIG,
   ENTITY_KEYS,
   TABLES,
+  fmtMoney,
+  fmtMoneyWithPkr,
   fmtTime,
+  getRecordCurrency,
   normalize,
+  parseMoneyAmount,
   shiftDate,
   todayISO,
 } from './constants.js';
@@ -197,6 +201,17 @@ export function normalizeUpdatePatch(table, patch = {}, existing = null) {
     }
   }
 
+  // Money aliases: paymentCurrency/exchangeRate and typed amounts like
+  // "30 pounds" land on the real currency/fxRateToPKR fields.
+  if (next.paymentCurrency !== undefined && next.currency === undefined) next.currency = next.paymentCurrency;
+  delete next.paymentCurrency;
+  if (next.exchangeRate !== undefined && next.fxRateToPKR === undefined) next.fxRateToPKR = next.exchangeRate;
+  delete next.exchangeRate;
+  if (next.currency === undefined) {
+    const detected = parseMoneyAmount(next.fee).currency || parseMoneyAmount(next.paymentAmount).currency;
+    if (detected) next.currency = detected;
+  }
+
   const oldContact = String(existing?.contact ?? '').trim();
   const oldWhatsapp = String(existing?.whatsapp ?? '').trim();
   const sameBefore = !oldContact || !oldWhatsapp || phoneDigits(oldContact) === phoneDigits(oldWhatsapp);
@@ -373,6 +388,7 @@ export function aiDataSnapshot(data, context = {}) {
       roles: ['Admin', 'Manager', 'Attendance', 'Teacher', 'Viewer'],
       viewer: 'view-only (read/copy; no writes, no course/payment/lead-message content)',
       storage: 'database-only (Supabase academy_state); localStorage never stores academy data; failed saves roll back',
+      payments: 'multi-currency: every student/demo/intake record has one fee currency (PKR default, also GBP/USD/EUR/AED/SAR) for fee + paymentAmount, plus optional manual fxRateToPKR for the PKR equivalent; standard PKR fee plans only auto-fill PKR records; currency fields ride in the academy_state JSON payload (no separate migration)',
       dbSync: 'migrations in supabase/migrations/ applied automatically on every deploy (npm run db:apply / GitHub Actions); status page docs/DB-SYNC.md',
       tables: ['academy_state (all academy data)', 'academy_members (staff roles)', 'zoom_settings (server-only)', 'zoom_events (webhook)'],
       rls: 'SELECT Active members only; WRITE active non-Viewer only; no anon access',
@@ -382,7 +398,7 @@ export function aiDataSnapshot(data, context = {}) {
       const columns = [...new Set((data?.[table] || []).flatMap((row) => row && typeof row === 'object' ? Object.keys(row) : []))].filter((key) =>
         !key.startsWith('_') &&
         !(hideCoursesInSnapshot && ['course', 'courseId', 'courseName'].includes(key)) &&
-        !(hidePaymentInSnapshot && ['plan', 'days', 'payment', 'paymentAmount', 'paymentDate', 'fee'].includes(key))
+        !(hidePaymentInSnapshot && ['plan', 'days', 'payment', 'paymentAmount', 'paymentDate', 'fee', 'currency', 'fxRateToPKR'].includes(key))
       );
       return { table, count: (data?.[table] || []).length, columns };
     }),
@@ -428,6 +444,7 @@ export function aiDataSnapshot(data, context = {}) {
       scheduleConflictsCount: conflicts.length,
       followUpsCount: followUpPipeline.counts.total,
       awaitingPaymentCount: followUpPipeline.counts.awaitingPayment,
+      studentsPayingForeignCurrency: (data.students || []).filter((s) => getRecordCurrency(s) !== 'PKR').length,
       pendingCoverupsCount: coverupOverview.counts.needsCoverup,
       scheduledCoverupsCount: coverupOverview.counts.scheduled,
       completedCoverupsCount: coverupOverview.counts.completed,
@@ -435,31 +452,38 @@ export function aiDataSnapshot(data, context = {}) {
       missedCoverupsCount: rescheduleBoard.counts.missedCoverups,
       cancelledCoverupsCount: rescheduleBoard.counts.cancelled,
     },
-    students: cap(data.students, 100).map(({ id, name, age, course, teacher, joined, status, plan, days, time, payment, paymentAmount, paymentDate, fee, email, contact, whatsapp, followup, zoom, roll, relatedTo, relationType, studyTogether }) => ({
-      id,
-      name,
-      age,
-      course,
-      teacher,
-      joined,
-      status,
-      plan,
-      days,
-      time,
-      payment,
-      paymentAmount,
-      paymentDate,
-      fee,
-      email,
-      contact,
-      whatsapp,
-      followup,
-      zoom,
-      roll,
-      relatedTo,
-      relationType,
-      studyTogether: Boolean(studyTogether),
-    })),
+    students: cap(data.students, 100).map((s) => {
+      const { id, name, age, course, teacher, joined, status, plan, days, time, payment, paymentAmount, paymentDate, fee, email, contact, whatsapp, followup, zoom, roll, relatedTo, relationType, studyTogether, fxRateToPKR } = s;
+      return {
+        id,
+        name,
+        age,
+        course,
+        teacher,
+        joined,
+        status,
+        plan,
+        days,
+        time,
+        payment,
+        paymentAmount,
+        currency: getRecordCurrency(s),
+        fxRateToPKR,
+        feeFormatted: fee ? fmtMoneyWithPkr(fee, s) : undefined,
+        paymentAmountFormatted: paymentAmount ? fmtMoneyWithPkr(paymentAmount, s) : undefined,
+        paymentDate,
+        fee,
+        email,
+        contact,
+        whatsapp,
+        followup,
+        zoom,
+        roll,
+        relatedTo,
+        relationType,
+        studyTogether: Boolean(studyTogether),
+      };
+    }),
     teachers: cap(data.teachers, 60).map(({ id, name, status, subjects, languages, preferences, zoom, contact, whatsapp }) => ({
       id,
       name,
@@ -513,33 +537,40 @@ export function aiDataSnapshot(data, context = {}) {
       bookingCheck,
       notes,
     })),
-    demos: cap(data.demos, 120).map(({ id, name, age, date, time, course, teacher, backup1, backup2, backup3, teacherPreference, status, enrollment, payment, paymentAmount, fee, plan, days, contact, whatsapp, followup, relatedTo, relationType, studyTogether, notes }) => ({
-      id,
-      name,
-      age,
-      date,
-      time,
-      course,
-      teacher,
-      backup1,
-      backup2,
-      backup3,
-      teacherPreference,
-      status,
-      enrollment,
-      payment,
-      paymentAmount,
-      fee,
-      plan,
-      days,
-      contact,
-      whatsapp,
-      followup,
-      relatedTo,
-      relationType,
-      studyTogether: Boolean(studyTogether),
-      notes,
-    })),
+    demos: cap(data.demos, 120).map((d) => {
+      const { id, name, age, date, time, course, teacher, backup1, backup2, backup3, teacherPreference, status, enrollment, payment, paymentAmount, fee, plan, days, contact, whatsapp, followup, relatedTo, relationType, studyTogether, notes, fxRateToPKR } = d;
+      return {
+        id,
+        name,
+        age,
+        date,
+        time,
+        course,
+        teacher,
+        backup1,
+        backup2,
+        backup3,
+        teacherPreference,
+        status,
+        enrollment,
+        payment,
+        paymentAmount,
+        currency: getRecordCurrency(d),
+        fxRateToPKR,
+        feeFormatted: fee ? fmtMoneyWithPkr(fee, d) : undefined,
+        paymentAmountFormatted: paymentAmount ? fmtMoneyWithPkr(paymentAmount, d) : undefined,
+        fee,
+        plan,
+        days,
+        contact,
+        whatsapp,
+        followup,
+        relatedTo,
+        relationType,
+        studyTogether: Boolean(studyTogether),
+        notes,
+      };
+    }),
     demoDateFilters: DEMO_DATE_FILTERS.map((f) => f.value),
     demoDateFilterCounts: countDemosByDateFilter(data.demos || [], 'All', today),
     demoViews: {
@@ -667,6 +698,9 @@ export function aiDataSnapshot(data, context = {}) {
       teacher: f.teacher,
       plan: f.plan,
       fee: f.fee,
+      currency: getRecordCurrency(f),
+      fxRateToPKR: f.fxRateToPKR || undefined,
+      feeFormatted: f.fee ? fmtMoneyWithPkr(f.fee, f) : undefined,
       payment: f.payment,
       demoDate: f.demoDate,
       followupDate: f.followupDate,
@@ -825,12 +859,13 @@ RESPONSE STYLE (CRITICAL):
 - COVERUP CLASSES, RESCHEDULE & JOINING-DATE ATTENDANCE: Enrolled attendance starts on the student's joining date — never generate or count classes before it. Whenever a regular class from the joining date onward was NOT conducted — for ANY reason (student Absent/Excused, teacher Absent/Excused, both Present but marked Not Conducted, mixed marks, or a past class still unmarked; never cancelled/future classes) — it can be rescheduled as a Coverup Class, and a coverup task auto-opens in Tasks until covered. The Reschedule page (sidebar, Daily Work) is the single place for this: it lists every leftover regular class under Needs Coverup, every arranged coverup under Scheduled, and the complete Track Record (completed, missed and cancelled coverups are never deleted). Use schedule_coverup_class (never duplicate active coverups for the same missed date) ONLY when the teacher has a completely free 1-hour window on that date/time (no demo, regular class, or coverup class). Use reschedule_coverup_class to move an existing scheduled coverup (coverupId from snapshot coverupsOverview.trackRecord) and cancel_coverup_class to cancel it with a reason — cancelling reopens the missed class in Needs Coverup and keeps the cancelled coverup in the record. Snapshot coverupsOverview.needsCoverup includes teacherMark, reason and conducted, and coverupsOverview.trackRecord holds the full history, so you can name exactly why each class needs a coverup and what already happened to it.
 - DEMO SPARE-SLOT EXCEPTION: Strictly for demos (never for regular enrollments or coverup classes), if a regular student is not taking class on that specific date, first propose marking that regular student Absent or Excused for that date, then assign the demo (you can bundle both in a batch_actions block).
 - RELATED / SHARED STUDENTS RULE: Siblings, brothers/sisters, or cousins can record their family relation (relatedTo, relationType). If they study separately, keep the relation recorded and assign different teachers or separate 1-hour windows. Only when they explicitly study together with the same teacher at the exact same start time may they share a teacher — and only after asking the admin to confirm and including relatedTo, relationType, studyTogether:true, relationNotes, and sharedConfirmed:true.
-- DEMO STATUS & ENROLLMENT COMPLETENESS RULE: Every demo's status must be maintained (update past Scheduled demos to Done, Successful, No show, Not joining, or Cancelled). Fee, paymentAmount, plan (classes per week), and days may be pre-captured on a demo optionally, and are REQUIRED upon enrollment along with confirmed payment (Paid/Free) and personal email (optional on demos/follow-ups; missing email on an Enrolled student opens a Medium-priority task until added). Any unconfirmed/partial payment or missing enrollment field automatically creates open tasks in Tasks. Setting a demo's Enrollment decision to Enrolled is a real enrollment and stays synced: with payment Paid/Free the student is created or promoted in Students (weekly class slots come from teacher, days and time), and without confirmed payment the demo routes to Follow-ups instead - never claim a student is enrolled unless the student record exists in the snapshot. Prefer enroll_from_demo or confirm_payment_and_enroll so you can pass teacher, days, time, fee and paymentAmount explicitly.
+- DEMO STATUS & ENROLLMENT COMPLETENESS RULE: Every demo's status must be maintained (update past Scheduled demos to Done, Successful, No show, Not joining, or Cancelled). Fee, paymentAmount, plan (classes per week), and days may be pre-captured on a demo optionally, and are REQUIRED upon enrollment along with confirmed payment (Paid/Free) and personal email (optional on demos/follow-ups; missing email on an Enrolled student opens a Medium-priority task until added). Any unconfirmed/partial payment or missing enrollment field automatically creates open tasks in Tasks. Setting a demo's Enrollment decision to Enrolled is a real enrollment and stays synced: with payment Paid/Free the student is created or promoted in Students (weekly class slots come from teacher, days and time), and without confirmed payment the demo routes to Follow-ups instead - never claim a student is enrolled unless the student record exists in the snapshot. Prefer enroll_from_demo or confirm_payment_and_enroll so you can pass teacher, days, time, fee and paymentAmount explicitly, plus currency and fxRateToPKR whenever the amount is not PKR.
 - DEMO DATE FILTERS & VIEW-ONLY LINKS: The Demos page has instant Today (demo date = today PKT), Tomorrow (demo date = tomorrow PKT), and Upcoming (demo date after today) filters - answer from snapshot demoViews/demoDateFilterCounts and always name the students. When the admin asks for a copyable/demo view link for today, tomorrow, or upcoming demos, use the share_demo_view action below: it copies a link that opens the Demos page with the same status/date/search filters and works signed-out in view-only mode (no login needed, nothing editable). Never invent a demo link in prose; if the action cannot run the browser will say so clearly.
 - ${hideLeadMessages ? 'LEAD MESSAGES HIDDEN: This signed-in role does not have Leads, Demos & Follow-ups access, so Lead Messages content (new-lead lists and message templates) is hidden from you. NEVER mention, quote or prepare lead messages, course info or fee info for leads; if asked, politely say their role does not include Lead Messages and an Admin with admissions access can help.' : 'LEAD MESSAGES (NEW LEADS ON WHATSAPP): The Lead Messages page (sidebar, under Admissions & Students, admissions access only) holds ready WhatsApp copy-paste parts for new leads — greeting, course info, free-demo booking details, and payment info (monthly fee plans). Snapshot leadMessages lists new leads awaiting a first message (newLeadsAwaitingMessage) and the exact template texts (templates) — always name the lead properly when mentioning them. When the admin asks you to message a new lead, prepare the intro message, or copy/send the course or fee info for a lead, use prepare_lead_message with that lead\'s leadId or exact name and the parts to include (all four parts by default; set a part to false to leave it out, e.g. fees only or no fees). Never invent different course or fee wording — the action builds the message from the snapshot templates. If the named lead cannot be found, say so clearly instead of claiming the message is ready.'}
 - STUDENT GAME LINKS: The Student Links page (sidebar) holds the game and practice links (for example Wordwall games) staff send to students — snapshot studentLinks lists every saved link with its title, URL, and group (Games, Practice, Quiz, Reading, Quran, Other), including the starter links shown until staff save their own list. When the admin asks for a game/practice link to send to a student, answer from studentLinks only (never invent or rewrite a URL), always name the student properly, and use share_student_link to copy the ready message. Adding a new link with add_student_link and removing one with delete_student_link need Attendance & Timetable access; if the asked-for link cannot be found, say so clearly instead of claiming it is ready.
 - FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
-- ${hidePayment ? 'PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so fee plans and bank/payment details are hidden from you. NEVER mention, quote or copy fee amounts, fee plans or bank details. If asked for payment details, politely say their role does not include Payment Details and an Admin can help. (The sync rule below still applies.)' : `PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}.`} Every update or deletion synchronously updates all linked tables and tasks. SINGLE SOURCE OF TRUTH: the shared database is the one master copy for the whole academy — every device works on it, and this browser's saved copy is only a short-term working view. If the admin mentions different data on another device/login, records disagreeing between devices, or asks which copy is right: the shared database always wins; tell them to sign in / refresh so this device loads the shared copy, and never tell them to keep or send a device-only copy online, and never ask them to choose between copies.
+- ${hidePayment ? 'MULTI-CURRENCY PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so currencies, foreign amounts and exchange rates are hidden from you. NEVER mention, quote or record any fee amount or currency for this role — politely say their role does not include Payment Details and an Admin can help.' : `MULTI-CURRENCY PAYMENTS RULE: Every student/demo/intake record has ONE fee currency — PKR (default), GBP, USD, EUR, AED or SAR — covering both fee and paymentAmount, plus an optional fxRateToPKR (how many PKR 1 foreign unit was worth when paid, e.g. 340 for GBP). Understand money words in English, Urdu and Roman Urdu alike: "30 pound/pounds/£" = GBP 30, "$40/dollar" = USD 40, "€25/euro" = EUR 25, "dirham" = AED, "riyal" = SAR, "PKR/rupee" = PKR — so "Raful ne 30 pound pay kiye" means a GBP 30 payment, never PKR 30. NEVER store a foreign amount as PKR: always pass fee and paymentAmount as the plain number together with currency (e.g. "GBP") and fxRateToPKR whenever the admin gives a rate or a PKR conversion. The standard PKR fee tiers (${ACADEMY_FEE_PLANS.map((p) => p.formatted).join(', ')}) apply ONLY to PKR records — for a pounds/dollars student use the agreed foreign fee the admin states and never copy 3000/5000 as £/$. Snapshot students/demos/followUps show currency plus feeFormatted/paymentAmountFormatted (e.g. "£30 (≈ PKR 10,200)") — quote amounts exactly in that form, and if no fxRateToPKR is saved say the PKR equivalent needs the exchange rate instead of inventing one.`}
+- ${hidePayment ? 'PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so fee plans and bank/payment details are hidden from you. NEVER mention, quote or copy fee amounts, fee plans or bank details. If asked for payment details, politely say their role does not include Payment Details and an Admin can help. (The sync rule below still applies.)' : `PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}. Those tiers are PKR only — foreign-currency fees use the multi-currency rule above and the student's own agreed amount.`} Every update or deletion synchronously updates all linked tables and tasks. SINGLE SOURCE OF TRUTH: the shared database is the one master copy for the whole academy — every device works on it, and this browser's saved copy is only a short-term working view. If the admin mentions different data on another device/login, records disagreeing between devices, or asks which copy is right: the shared database always wins; tell them to sign in / refresh so this device loads the shared copy, and never tell them to keep or send a device-only copy online, and never ask them to choose between copies.
 - ${hideCourses ? 'COURSE DETAILS HIDDEN: This signed-in role does not have Students & Courses access, so the course catalog and course details are hidden from you. NEVER list, describe or copy course names/details/highlights, and never prepare course messages. If asked about courses, politely say their role does not include course details and an Admin can help. You may still mention a record\'s own course label when summarizing that record.' : `COURSE CATALOG, MANAGEMENT & WHATSAPP SHARING: The academy's current programs and courses are in snapshot courseCatalog (also shown on the Courses page): ${catalog.categories.map((c) => `${c.name} (${c.courses.map((x) => x.title).join(', ')})`).join('; ')}. Use these exact course names when a student asks about courses or when filling a course field; never invent a course when recommending existing offerings. Admins can also add, edit, or remove courses using add_course, update_course, and delete_course. When the admin asks to send course details (for example on WhatsApp), write a short, warm, ready-to-paste plain-text message (no links) using the course title, tagline, highlights, and details from courseCatalog - never invent fees, teachers, timings, or promises. If a recipient is named, send it with the send_whatsapp_message action; otherwise reply with the copyable plain text (no links).`}
 - FREE TEACHER RECOMMENDATIONS: When asked which teachers are available at a given day/time or for a course, cross-check snapshot teacherWorkloads (including each teacher's weeklyHours/weeklyHoursLabel — only suggest teachers whose saved hours for that weekday cover the full 1-hour window, and never on their day off), slots, sessions, and demos while respecting the 1-hour teacher buffer window, and prioritize subject-matched active teachers with lighter weekly workloads.
 - CALENDAR & CLASS SCHEDULE DATE RANGE: Events supports a selected day and navigable Month, Week, and Agenda views across past and future dates. Do not limit answers to today. Use copy_schedule_info to copy all classes and demos for the exact requested date (or today only when requested); optional teacher and kind filters are supported. Use copy_event_info to copy one event's full saved details, including date, time, host, attendees, place, meeting link, status, and notes. These actions copy to the clipboard and do not send anything; only report success when the action confirms it.
@@ -883,11 +918,11 @@ Supported action schemas:
   {"action":"add_task_checklist_item","taskId":"T-...","text":"..."}
   {"action":"toggle_task_checklist_item","taskId":"T-...","itemId":"C-..."}
 - Enroll a student directly from a demo (auto-routes to Follow-ups if payment is not Paid/Free):
-  {"action":"enroll_from_demo","demoId":"D-...","overrides":{"days":"Monday, Wednesday","time":"18:00","teacher":"..."}}
+  {"action":"enroll_from_demo","demoId":"D-...","overrides":{"days":"Monday, Wednesday","time":"18:00","teacher":"...","fee":"30","paymentAmount":"30","currency":"GBP","fxRateToPKR":"340"}}
 - Move an unpaid student or post-demo lead to Follow-ups, update follow-up details, confirm payment & enroll, or mark Not Joining:
-  {"action":"move_to_followup","name":"...","studentId":"P-...","demoId":"D-...","plan":"4 days a week","fee":"5000","followupDate":"YYYY-MM-DD","notes":"..."}
-  {"action":"update_followup","name":"...","studentId":"P-...","demoId":"D-...","followupDate":"YYYY-MM-DD","plan":"...","fee":"...","teacher":"...","course":"...","notes":"..."}
-  {"action":"confirm_payment_and_enroll","name":"...","studentId":"P-...","demoId":"D-...","payment":"Paid","fee":"5000","paymentAmount":"5000","plan":"4 days a week","teacher":"...","days":"Monday, Tuesday, Thursday, Friday","time":"18:00"}
+  {"action":"move_to_followup","name":"...","studentId":"P-...","demoId":"D-...","plan":"4 days a week","fee":"5000","currency":"PKR|GBP|USD|EUR|AED|SAR","fxRateToPKR":"340","followupDate":"YYYY-MM-DD","notes":"..."}
+  {"action":"update_followup","name":"...","studentId":"P-...","demoId":"D-...","followupDate":"YYYY-MM-DD","plan":"...","fee":"...","currency":"GBP","fxRateToPKR":"340","teacher":"...","course":"...","notes":"..."}
+  {"action":"confirm_payment_and_enroll","name":"...","studentId":"P-...","demoId":"D-...","payment":"Paid","fee":"5000","paymentAmount":"5000","currency":"PKR|GBP|USD|EUR|AED|SAR","fxRateToPKR":"340","plan":"4 days a week","teacher":"...","days":"Monday, Tuesday, Thursday, Friday","time":"18:00"}
   {"action":"mark_followup_not_joining","name":"...","studentId":"P-...","demoId":"D-...","reason":"..."}
 - Schedule a synced Coverup Class (any Not Conducted regular class can be rescheduled — student/teacher absent or excused, present but marked not conducted, or past unmarked; strictly requires free 1-hour teacher window & prevents duplicate coverups for same missed date):
   {"action":"schedule_coverup_class","studentName":"...","teacher":"...","date":"YYYY-MM-DD","time":"HH:MM","makeupForDate":"YYYY-MM-DD","makeupForSessionId":"S-...","notes":"..."}
@@ -2052,7 +2087,10 @@ export function describeAiAction(action, data) {
     return [`Update follow-up details for "${resolvePersonLabel(data, action)}"`];
   }
   if (action.action === 'confirm_payment_and_enroll') {
-    return [`Confirm payment (${action.payment || 'Paid'}) and enroll "${resolvePersonLabel(data, action)}" into Students`];
+    const amountText = action.paymentAmount || action.fee
+      ? fmtMoneyWithPkr(action.paymentAmount || action.fee, action)
+      : '';
+    return [`Confirm payment (${action.payment || 'Paid'}${amountText ? ` · ${amountText}` : ''}) and enroll "${resolvePersonLabel(data, action)}" into Students`];
   }
   if (action.action === 'mark_followup_not_joining') {
     return [`Mark follow-up "${resolvePersonLabel(data, action)}" as Not joining`];
@@ -2754,10 +2792,11 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
   if (action.action === 'confirm_payment_and_enroll') {
     const res = confirmPaymentAndEnroll(data, action, action);
     if (!res.ok) return { ok: false, data, summary: res.error };
+    const paidText = res.student.paymentAmount ? fmtMoneyWithPkr(res.student.paymentAmount, res.student) : '';
     return {
       ok: true,
       data: res.data,
-      summary: `Confirmed payment and enrolled ${res.student.name} into Students.`,
+      summary: `Confirmed ${paidText ? `${paidText} payment` : 'payment'} and enrolled ${res.student.name} into Students.`,
     };
   }
 
@@ -2892,7 +2931,7 @@ export function localFallbackAssistant(text, data) {
     const pipe = getFollowUpPipeline(data, today);
     return `### Follow-ups Pipeline (${pipe.counts.total})\n\n${pipe.items
       .slice(0, 8)
-      .map((f) => `- **${f.name}** — ${f.categoryLabel} (${f.plan || 'Plan TBD'}${f.fee ? ` · PKR ${f.fee}` : ''})`)
+      .map((f) => `- **${f.name}** — ${f.categoryLabel} (${f.plan || 'Plan TBD'}${f.fee ? ` · ${fmtMoney(f.fee, f)}` : ''})`)
       .join('\n') || '- No pending follow-ups right now.'}`;
   }
 
@@ -2921,7 +2960,7 @@ export function localFallbackAssistant(text, data) {
     const due = (data.students || []).filter((s) => s.status === 'Enrolled' && s.payment !== 'Paid' && s.payment !== 'Free');
     return `### Pending & Due Student Fees (${due.length})\n\n${due
       .slice(0, 10)
-      .map((s) => `- **${s.name}** — ${s.payment || 'Pending'}${s.fee ? ` · PKR ${s.fee}` : ''}`)
+      .map((s) => `- **${s.name}** — ${s.payment || 'Pending'}${s.fee ? ` · ${fmtMoney(s.fee, s)}` : ''}`)
       .join('\n') || '- All enrolled students are Paid or Free.'}`;
   }
 

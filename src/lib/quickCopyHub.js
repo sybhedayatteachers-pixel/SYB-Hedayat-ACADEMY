@@ -1,4 +1,4 @@
-import { fmtTime, normalize, prettyDate, todayISO } from './constants.js';
+import { fmtMoneyWithPkr, fmtTime, normalize, prettyDate, todayISO } from './constants.js';
 import { getTeacherStudentsAndClasses, getDaySessions } from './syncEngine.js';
 import { buildTeacherInfoText } from './teacherMessages.js';
 
@@ -57,7 +57,7 @@ export function buildStudentInfoMessage(student) {
     student.plan ? `Plan: ${student.plan}` : '',
     student.days ? `Days: ${student.days}` : '',
     student.time ? `Time: ${fmtTime(student.time)} (${student.time} PKT)` : '',
-    student.payment ? `Payment: ${student.payment}${student.fee ? ` (Fee ${student.fee})` : ''}` : '',
+    student.payment ? `Payment: ${student.payment}${student.fee ? ` (Fee ${fmtMoneyWithPkr(student.fee, student)})` : ''}` : '',
     student.contact ? `Phone: ${student.contact}` : '',
     student.email ? `Email: ${student.email}` : '',
     student.zoom ? `Zoom: ${student.zoom}` : '',

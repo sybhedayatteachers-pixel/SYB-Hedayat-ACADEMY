@@ -20,11 +20,14 @@ import {
 import {
   ACADEMY_FEE_PLANS,
   ENTITY_KEYS,
+  PAYMENT_CURRENCIES,
   TABLES,
   WEEKDAYS,
   feeForPlan,
+  fmtMoneyWithPkr,
   genId,
   normalize,
+  parseMoneyAmount,
   parseWeekdays,
   todayISO,
 } from '../lib/constants.js';
@@ -193,13 +196,34 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
         ...(k === 'studyTogether' && !v ? { sharedConfirmed: false } : {}),
       };
       if (k === 'plan' && ['students', 'demos', 'intake'].includes(table)) {
-        const matchedFee = feeForPlan(v);
+        // Standard PKR plan fees only auto-fill PKR records — a £/$ fee is
+        // always the agreed local amount, never a PKR tier number.
+        const matchedFee = (prev.currency || 'PKR') === 'PKR' ? feeForPlan(v) : '';
         if (matchedFee && (!String(prev.fee || '').trim() || standardFees.has(String(prev.fee || '').trim()))) {
           next.fee = matchedFee;
         }
       }
       return next;
     });
+
+  const handleCurrencyChange = (code) =>
+    setValues((prev) => {
+      const next = { ...prev, currency: code };
+      if (code !== 'PKR' && standardFees.has(String(prev.fee || '').trim())) {
+        next.fee = '';
+        if (String(prev.paymentAmount || '').trim() === String(prev.fee || '').trim()) next.paymentAmount = '';
+      }
+      return next;
+    });
+
+  // Typing "£30" or "30 pounds" in a money field picks the currency and
+  // leaves just the plain number behind (on blur, so typing never jumps).
+  const handleMoneyBlur = (key, raw) => {
+    const parsed = parseMoneyAmount(raw);
+    if (parsed.currency && parsed.numeric != null) {
+      setValues((prev) => ({ ...prev, [key]: parsed.amount, currency: parsed.currency }));
+    }
+  };
 
   const selectedDays = useMemo(() => parseWeekdays(values.days), [values.days]);
   const [showFreeTeachers, setShowFreeTeachers] = useState(true);
@@ -281,7 +305,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
         const curPlan = String(prev.plan || '').trim();
         if (!curPlan || /^[2-5]\s*days?\s*(a\s*)?week$/i.test(curPlan)) {
           next.plan = `${nextDays.length} days a week`;
-          const matchedFee = feeForPlan(next.plan);
+          const matchedFee = (prev.currency || 'PKR') === 'PKR' ? feeForPlan(next.plan) : '';
           if (matchedFee && (!String(prev.fee || '').trim() || standardFees.has(String(prev.fee || '').trim()))) {
             next.fee = matchedFee;
           }
@@ -617,6 +641,19 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                       </option>
                     ))}
                 </select>
+              ) : type === 'currency-select' ? (
+                <select
+                  required={isRequired}
+                  value={values[key] || 'PKR'}
+                  onChange={(e) => handleCurrencyChange(e.target.value)}
+                  className={inputCls}
+                >
+                  {PAYMENT_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} — {c.label}
+                    </option>
+                  ))}
+                </select>
               ) : type === 'teacher-select' ? (
                 <>
                   <input
@@ -749,7 +786,22 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                   required={isRequired}
                   value={values[key] || ''}
                   onChange={(e) => change(key, e.target.value)}
-                  placeholder={type === 'time' ? 'HH:MM' : key === 'fee' ? 'e.g. 3000 / 4000 / 5000 / 6000' : key === 'plan' ? 'e.g. 3 days a week' : ''}
+                  onBlur={['fee', 'paymentAmount'].includes(key) ? (e) => handleMoneyBlur(key, e.target.value) : undefined}
+                  placeholder={
+                    type === 'time'
+                      ? 'HH:MM'
+                      : key === 'fee'
+                        ? (values.currency || 'PKR') === 'PKR'
+                          ? 'e.g. 3000 / 4000 / 5000 / 6000'
+                          : 'e.g. 30'
+                        : key === 'paymentAmount'
+                          ? (values.currency || 'PKR') === 'PKR'
+                            ? 'e.g. 5000'
+                            : 'e.g. 30'
+                          : key === 'plan'
+                            ? 'e.g. 3 days a week'
+                            : ''
+                  }
                   className={inputCls}
                 />
               )}
@@ -766,8 +818,19 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                       ? table === 'students'
                         ? 'Required for an enrolled student'
                         : 'Optional — can stay empty for a demo/follow-up'
-                      : key === 'fee' || key === 'paymentAmount'
-                        ? 'PKR per month — fills automatically when a plan is selected'
+                      : key === 'fxRateToPKR'
+                        ? 'Only for a foreign currency: how many PKR is 1 unit worth at payment time (e.g. 340 for GBP). Leave empty for PKR.'
+                        : key === 'fee' || key === 'paymentAmount'
+                          ? (() => {
+                              const curr = values.currency || 'PKR';
+                              if (curr === 'PKR') {
+                                return 'PKR per month — fills automatically when a plan is selected. Typing £30 switches the currency.';
+                              }
+                              const eq = fmtMoneyWithPkr(values[key], values);
+                              return eq && eq !== '—' && eq.includes('PKR')
+                                ? `In ${curr} — ${eq}`
+                                : `In ${curr} — add the exchange rate below to show the PKR equivalent. Type e.g. £30 and the currency is picked automatically.`;
+                            })()
                         : type === 'time'
                           ? 'Pakistan time (PKT) — e.g. 18:00'
                           : key === 'date'
@@ -791,7 +854,8 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                             ...prev,
                             plan: p.label,
                             fee:
-                              !String(prev.fee || '').trim() || standardFees.has(String(prev.fee || '').trim())
+                              (prev.currency || 'PKR') === 'PKR' &&
+                              (!String(prev.fee || '').trim() || standardFees.has(String(prev.fee || '').trim()))
                                 ? p.fee
                                 : prev.fee,
                           }))
@@ -989,8 +1053,9 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
               )}
               {enrollmentChecklist.partialPayment && (
                 <li>
-                  Remaining balance PKR {enrollmentChecklist.partialPayment.balance} (paid PKR{' '}
-                  {enrollmentChecklist.partialPayment.paidNum} of PKR {enrollmentChecklist.partialPayment.feeNum})
+                  Remaining balance {fmtMoneyWithPkr(enrollmentChecklist.partialPayment.balance, values)} (paid{' '}
+                  {fmtMoneyWithPkr(enrollmentChecklist.partialPayment.paidNum, values)} of{' '}
+                  {fmtMoneyWithPkr(enrollmentChecklist.partialPayment.feeNum, values)})
                 </li>
               )}
               {enrollmentChecklist.missingFields.map((f) => (

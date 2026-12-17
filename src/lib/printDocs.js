@@ -4,6 +4,8 @@
 // (no custom CSS file rules are added; the @media print block in style.css
 // only hides the app shell). All values come from existing records.
 
+import { fmtMoneyWithPkr, getRecordCurrency } from './constants.js';
+
 const esc = (v) =>
   String(v ?? '')
     .replace(/&/g, '&amp;')
@@ -43,11 +45,12 @@ function printHtml(title, html) {
 
 export function printFeeReceipt(student, { dateLabel = '' } = {}) {
   const fee = student?.fee || student?.paymentAmount || '';
+  const feeCurrency = getRecordCurrency(student || {});
   const rows = [
     row('Student', student?.name),
     row('Course', student?.course),
     row('Plan', student?.plan),
-    row('Fee (PKR / month)', fee),
+    row(`Fee (${feeCurrency} / month)`, fee ? fmtMoneyWithPkr(fee, student) : ''),
     row('Payment status', student?.payment),
     row('Payment date', student?.paymentDate),
     row('Teacher', student?.teacher),

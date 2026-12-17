@@ -1,4 +1,4 @@
-import { fmtTime, prettyDate } from './constants.js';
+import { fmtMoneyWithPkr, fmtTime, prettyDate } from './constants.js';
 
 const clean = (value) => String(value || '').trim();
 
@@ -115,7 +115,7 @@ const RECORD_LABELS = {
   age: 'Age', course: 'Course', teacher: 'Teacher', backup1: 'Backup teacher', backup2: 'Second teacher',
   backup3: 'Third teacher', subjects: 'Subjects', languages: 'Languages', joined: 'Joined', status: 'Status',
   plan: 'Plan', days: 'Class days', time: 'Time', payment: 'Payment', paymentAmount: 'Payment amount',
-  paymentDate: 'Payment date', fee: 'Fee', contact: 'Phone', whatsapp: 'WhatsApp', email: 'Email',
+  paymentDate: 'Payment date', fee: 'Fee', currency: 'Fee currency', fxRateToPKR: 'Exchange rate (PKR per unit)', contact: 'Phone', whatsapp: 'WhatsApp', email: 'Email',
   zoom: 'Zoom account', zoomLink: 'Meeting link', link: 'Link', date: 'Date', end: 'End time', weekday: 'Weekday',
   duration: 'Duration', studentMark: 'Student attendance', teacherMark: 'Teacher attendance', conducted: 'Class conducted',
   reviewed: 'Attendance confirmed', makeupForDate: 'Coverup for', notes: 'Notes', attendees: 'Attendees',
@@ -123,7 +123,7 @@ const RECORD_LABELS = {
   dueDate: 'Due date', created: 'Created', source: 'Source', preference: 'Teacher preference',
 };
 
-function displayRecordValue(key, value) {
+function displayRecordValue(key, value, record) {
   if (value == null || value === '') return '';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (Array.isArray(value)) return value.map((entry) => typeof entry === 'object' ? JSON.stringify(entry) : String(entry)).join(', ');
@@ -132,6 +132,7 @@ function displayRecordValue(key, value) {
     return prettyDate(value);
   }
   if (/^(time|end)$/.test(key)) return fmtTime(value) || String(value).trim();
+  if (key === 'fee' || key === 'paymentAmount') return fmtMoneyWithPkr(value, record);
   return String(value).trim();
 }
 
@@ -142,7 +143,7 @@ export function buildRecordDetailsMessage(record = {}, { title = '', includeFiel
     .filter(([key]) => !allowed || allowed.has(key))
     .map(([key, value]) => {
       const label = RECORD_LABELS[key] || key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (letter) => letter.toUpperCase());
-      return `${label}: ${displayRecordValue(key, value)}`;
+      return `${label}: ${displayRecordValue(key, value, record)}`;
     });
   const heading = title || record.name || record.title || record.studentName || record.person || 'Record details';
   return [`*${heading}*`, ...rows].join('\n');
