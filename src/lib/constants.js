@@ -402,6 +402,22 @@ export function whatsappHref(phone, text = '') {
 export const genId = (prefix) =>
   `${prefix}-${Date.now().toString(36).slice(-5).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
+// Size of the shared academy document (UTF-8 bytes), for the Settings sync card.
+export const jsonByteSize = (value) => {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value ?? null)).length;
+  } catch {
+    return 0;
+  }
+};
+
+export const formatBytes = (bytes) => {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+};
+
 export function parseWeekdays(text) {
   const raw = String(text || '').trim();
   if (!raw) return [];

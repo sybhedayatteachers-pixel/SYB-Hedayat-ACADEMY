@@ -1615,7 +1615,12 @@ function App() {
           setSync('All changes saved');
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        // Fires on the first connect and again after every automatic
+        // reconnect. Pulling the shared copy here closes the gap where the
+        // socket was down for a while and events were missed.
+        if (status === 'SUBSCRIBED') void refreshFromCloudRef.current?.();
+      });
 
     return () => {
       backend.removeChannel(channel);

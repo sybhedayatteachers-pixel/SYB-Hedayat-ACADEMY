@@ -14,7 +14,7 @@ import {
   Users,
   Video,
 } from 'lucide-react';
-import { CONFIG, todayISO } from '../lib/constants.js';
+import { CONFIG, formatBytes, jsonByteSize, todayISO } from '../lib/constants.js';
 import { Badge, Button, Card, PageHeader } from './ui.jsx';
 import { usePermissions } from '../lib/permissions.js';
 
@@ -42,6 +42,7 @@ export function SettingsPage({
   const [aiTestMsg, setAiTestMsg] = useState('');
   const [confirmSeedReset, setConfirmSeedReset] = useState(false);
   const backupInputRef = useRef(null);
+  const payloadBytes = jsonByteSize(data);
 
   const checkAiStatus = async () => {
     setAiHealth((prev) => ({ ...prev, loading: true, error: '' }));
@@ -415,6 +416,16 @@ export function SettingsPage({
                 {syncStatus || '—'}
               </Badge>
             </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-pale px-3.5 py-2.5">
+              <span className="font-semibold text-ink">Shared data size</span>
+              <span className="text-muted">{formatBytes(payloadBytes)}</span>
+            </div>
+            {payloadBytes > 5 * 1024 * 1024 && (
+              <p className="rounded-xl border border-gold/35 bg-[#fdf4e4] px-3.5 py-2.5 text-[11px] leading-relaxed text-ink">
+                The shared data is getting large, which can slow saving. Consider archiving old
+                classes or exporting a backup and removing records you no longer need.
+              </p>
+            )}
             <div className="rounded-xl border border-line bg-pale px-3.5 py-2.5 text-muted">
               {pendingSaves > 0
                 ? `${pendingSaves} change(s) saving…`

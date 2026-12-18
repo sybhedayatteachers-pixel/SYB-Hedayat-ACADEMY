@@ -2,6 +2,10 @@ import { genId } from './constants.js';
 
 export const MAX_HISTORY_PER_ACCOUNT = 40;
 export const MAX_STORED_REASONING = 6000;
+// Bounds on the shared JSON document: the newest messages of a conversation
+// are kept, older ones are dropped so chat history can never grow forever.
+export const MAX_MESSAGES_PER_CONVERSATION = 300;
+export const MAX_STORED_CONTENT = 20000;
 
 const cleanText = (v, max) => {
   const s = String(v || '');
@@ -18,7 +22,7 @@ export function storedMessage(message = {}) {
   return {
     id: message.id || `MSG-${genId('M')}`,
     role: message.role === 'user' ? 'user' : 'assistant',
-    content: String(message.content || ''),
+    content: cleanText(message.content, MAX_STORED_CONTENT),
     reasoning: cleanText(message.reasoning, MAX_STORED_REASONING),
     error: Boolean(message.error),
     elapsedMs: Number(message.elapsedMs) || null,
@@ -50,9 +54,14 @@ export function upsertConversation(conversations = [], conversation) {
     updatedAt: new Date().toISOString(),
   };
   const rest = (conversations || []).filter((c) => c.id !== next.id);
-  const merged = [next, ...rest].sort(
-    (a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0)
-  );
+  const merged = [next, ...rest]
+    .map((c) => ({
+      ...c,
+      messages: Array.isArray(c.messages)
+        ? c.messages.slice(-MAX_MESSAGES_PER_CONVERSATION)
+        : [],
+    }))
+    .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
 
   // Keep the newest conversations per account so shared state stays small.
   const kept = [];
@@ -77,7 +86,7 @@ export function appendMessages(conversation, messages = []) {
   }
   return {
     ...conversation,
-    messages: nextMessages,
+    messages: nextMessages.slice(-MAX_MESSAGES_PER_CONVERSATION),
     title: conversation.title || conversationTitle(nextMessages),
     updatedAt: new Date().toISOString(),
   };

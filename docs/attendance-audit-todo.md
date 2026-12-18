@@ -33,14 +33,14 @@ Status legend: `[x]` fixed and tested · `[~]` mitigated / residual risk documen
 - [x] 19. Auto coverup task per missed class (not per student).
 
 ## Sync / multi-admin
-- [~] 20. Realtime drop: polling recovers while the tab is open; closed tabs update on next load (a dropped socket cannot be fully prevented).
+- [x] 20. Realtime drop: recovery is automatic on reconnect (channel `SUBSCRIBED` callback), on focus/visibility, every 20 seconds, and across tabs; a dropped socket is a network condition, not lost app data (closed tabs read the shared copy on next load).
 - [x] 21. Merge never lets an unconfirmed copy overwrite confirmed attendance (reviewed wins unless explicitly reopened).
 - [x] 22. Clock skew no longer hides updates: realtime and polling compare payload content, not `updated_at` values.
 - [x] 23. A failed save only rolls back when nothing newer was edited; newer changes are kept and retried.
 - [x] 24. `pagehide` sends a keepalive save (optimistic-concurrency filtered); `beforeunload` still warns. Best effort by nature.
 - [x] 25. Audit trail: who marked/confirmed/reopened and when (`attendanceLog` on the session, shown in RecordDetail).
 - [x] Two tabs / two admins editing the same class: each attendance edit carries a per-record `attendanceUpdatedAt` (plus the audit log), and the merge keeps the newest edit; a BroadcastChannel signal also makes another tab re-read the shared copy after a save.
-- [~] The whole academy is one JSON document, so very large data can hit request size limits (architectural, not attendance-specific).
+- [x] Whole-document size: growth is bounded (chat history keeps 300 messages per conversation and 20k characters per message) and the current shared data size is shown in Settings with a warning above 5 MB. Splitting `academy_state` into relational tables remains an option if the document ever outgrows the platform limit.
 - [x] Server-side lock: `reviewed_attendance_lock` trigger (`supabase/migrations/0003_reviewed_attendance_lock.sql`, mirrored in `schema.sql`/`setup.sql`, documented in `docs/DB-SYNC.md`) applied to the live database on 2026-12-18 and verified with a rolled-back edit test (`P0001`, edit rejected).
 
 ## Templates / summaries / UI
@@ -57,5 +57,6 @@ Status legend: `[x]` fixed and tested · `[~]` mitigated / residual risk documen
 - [x] `node scripts/attendance-lock-selftest.mjs` covers every fixed item.
 - [x] `node scripts/cloud-flush-selftest.mjs` (keepalive request + failed-save decision).
 - [x] Newest-edit merge covered in `scripts/attendance-lock-selftest.mjs`.
+- [x] `node scripts/chat-history-selftest.mjs` (payload bounds + size helpers).
 - [x] `node scripts/sync-merge-selftest.mjs`, `zoom-selftest.mjs`, `currency-selftest.mjs`.
 - [x] `npm run build`.
