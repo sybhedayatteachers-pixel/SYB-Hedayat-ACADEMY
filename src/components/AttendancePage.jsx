@@ -29,6 +29,7 @@ import {
   getTeacherSummary,
   isSessionConducted,
   isCoverupEligible,
+  isSessionDue,
   sessionStudentName,
 } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, TimeTag } from './ui.jsx';
@@ -37,20 +38,47 @@ import { KindTag } from './KindTag.jsx';
 import { usePermissions } from '../lib/permissions.js';
 import { buildAttendanceDetailsMessage, copyTextToClipboard } from '../lib/shareMessages.js';
 
-const stateOf = (r) => r.studentMark || r.teacherMark || 'Pending';
+// Show a half-marked class as half-marked instead of hiding the missing mark.
+// Confirming is only meaningful once the class started and both marks exist.
+// Demos are unpaid and only need the student mark.
+const canConfirmSession = (r) =>
+  Boolean(r?.reviewed) ||
+  Boolean(
+    r &&
+      isSessionDue(r) &&
+      r.studentMark &&
+      (r.type === 'Demo' || r.teacherMark)
+  );
+
+const stateOf = (r) => {
+  const student = r.studentMark || '';
+  const teacher = r.teacherMark || '';
+  if (student && teacher && student === teacher) return student;
+  if (student && teacher) return `${student} / ${teacher}`;
+  if (student) return `${student} · teacher pending`;
+  if (teacher) return `${teacher} · student pending`;
+  return 'Pending';
+};
 
 // Module-level on purpose: an inline component re-created inside
 // AttendancePage re-mounts on every render, which drops input focus and
 // destroys button state whenever the page re-renders (e.g. while typing
 // in the search box). Stable identity = no remounts.
 function MarkButtons({ row, field, canAttendance, onMark, locked = false }) {
-  if (!canAttendance || locked) {
+  const notDue = !row.template && !isSessionDue(row);
+  if (!canAttendance || locked || notDue) {
     return (
       <span
-        title={locked ? 'Attendance is confirmed and locked. Reopen the confirmation to edit it.' : undefined}
+        title={
+          locked
+            ? 'Attendance is confirmed and locked. Reopen the confirmation to edit it.'
+            : notDue
+              ? 'This class has not started yet.'
+              : undefined
+        }
         className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-pale px-2.5 text-xs font-semibold text-muted"
       >
-        {locked && <Lock size={11} />}
+        {(locked || notDue) && <Lock size={11} />}
         {row[field] || 'Pending'}
       </span>
     );
@@ -725,7 +753,9 @@ export function AttendancePage({
                             <button
                               type="button"
                               onClick={() => onToggleReviewed(r)}
-                              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                              disabled={!canConfirmSession(r)}
+                              title={canConfirmSession(r) ? undefined : 'Mark attendance for this class first (it must have started).'}
+                              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                 r.reviewed
                                   ? 'border-gold/40 bg-[#fdf4e4] text-gold'
                                   : 'border-line bg-white text-muted hover:text-ink'
@@ -739,7 +769,7 @@ export function AttendancePage({
                         <Button size="sm" variant="secondary" onClick={() => copyAttendanceDetails(r)}>
                           <Copy size={12} /> {copiedSessionId === r.id ? 'Copied' : 'Copy details'}
                         </Button>
-                        {isCoverupEligible(r) &&
+                        {canAttendance && isCoverupEligible(r) &&
                           (() => {
                             const existingCover = coverupForMissedRow(r);
                             return existingCover ? (
@@ -883,7 +913,9 @@ export function AttendancePage({
                               <button
                                 type="button"
                                 onClick={() => onToggleReviewed(r)}
-                                className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                                disabled={!canConfirmSession(r)}
+                                title={canConfirmSession(r) ? undefined : 'Mark attendance for this class first (it must have started).'}
+                                className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                   r.reviewed
                                     ? 'border-gold/40 bg-[#fdf4e4] text-gold'
                                     : 'border-line bg-white text-muted hover:text-ink'
@@ -902,7 +934,7 @@ export function AttendancePage({
                               {r.bookingCheck && r.bookingCheck !== 'Booked' && (
                                 <Badge status={r.bookingCheck}>{r.bookingCheck}</Badge>
                               )}
-                              {isCoverupEligible(r) &&
+                              {canAttendance && isCoverupEligible(r) &&
                                 (() => {
                                   const existingCover = coverupForMissedRow(r);
                                   return existingCover ? (
@@ -1175,18 +1207,20 @@ export function AttendancePage({
                             >
                               <CalendarDays size={13} /> Calendar
                             </Button>
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              onClick={() =>
-                                onOpenStudentCalendar?.(student, {
-                                  initialDate: missedSession.date,
-                                  initialCoverupForDate: missedSession.date,
-                                })
-                              }
-                            >
-                              <CalendarPlus size={13} /> Schedule Coverup
-                            </Button>
+                            {canAttendance && (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() =>
+                                  onOpenStudentCalendar?.(student, {
+                                    initialDate: missedSession.date,
+                                    initialCoverupForDate: missedSession.date,
+                                  })
+                                }
+                              >
+                                <CalendarPlus size={13} /> Schedule Coverup
+                              </Button>
+                            )}
                           </div>
                         </div>
                       ))}

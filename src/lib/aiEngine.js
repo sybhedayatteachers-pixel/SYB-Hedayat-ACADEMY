@@ -47,6 +47,8 @@ import {
   ROLE_HELP,
   aiActionPermissionKey,
   blockedAiActions,
+  canMemberAccessSession,
+  linkedTeacherNames,
   permissionLabel,
   summarizePermissions,
 } from './permissions.js';
@@ -79,6 +81,9 @@ import { buildMeetingTopic, findZoomMeeting, resolveMeetingTarget } from './zoom
   getScheduleConflicts,
   getTeacherPayoutReport,
   getTeacherStudentsAndClasses,
+  activeCoverupForSession,
+  isSessionConducted,
+  isSessionDue,
   markAllPresentForDate,
   markFollowUpNotJoining,
   markSessionFields,
@@ -393,6 +398,8 @@ export function aiDataSnapshot(data, context = {}) {
       storage: 'database-only (Supabase academy_state); localStorage never stores academy data; failed saves roll back',
       payments: 'multi-currency: every student/demo/intake record has one fee currency (PKR default, also GBP/USD/EUR/AED/SAR) for fee + paymentAmount, plus optional manual fxRateToPKR for the PKR equivalent; standard PKR fee plans only auto-fill PKR records; currency fields ride in the academy_state JSON payload (no separate migration)',
       dbSync: 'migrations in supabase/migrations/ applied automatically on every deploy (npm run db:apply / GitHub Actions); status page docs/DB-SYNC.md',
+      attendanceLock:
+        'confirmed attendance (reviewed) is locked in the app, the SYB Agent and (migration 0003) by a database trigger on academy_state; reopen first, then edit',
       tables: ['academy_state (all academy data)', 'academy_members (staff roles)', 'zoom_settings (server-only)', 'zoom_events (webhook)'],
       rls: 'SELECT Active members only; WRITE active non-Viewer only; no anon access',
       roleChanges: 'Admin can change any staff role/permissions anytime in Staff Access',
@@ -456,7 +463,7 @@ export function aiDataSnapshot(data, context = {}) {
       cancelledCoverupsCount: rescheduleBoard.counts.cancelled,
     },
     students: cap(data.students, 100).map((s) => {
-      const { id, name, age, course, teacher, joined, status, plan, days, time, payment, paymentAmount, paymentDate, fee, email, contact, whatsapp, followup, zoom, roll, relatedTo, relationType, studyTogether, fxRateToPKR } = s;
+      const { id, name, age, course, teacher, joined, status, plan, days, time, payment, paymentAmount, paymentDate, paymentProof, fee, email, contact, whatsapp, followup, zoom, roll, relatedTo, relationType, studyTogether, fxRateToPKR } = s;
       return {
         id,
         name,
@@ -475,6 +482,7 @@ export function aiDataSnapshot(data, context = {}) {
         feeFormatted: fee ? fmtMoneyWithPkr(fee, s) : undefined,
         paymentAmountFormatted: paymentAmount ? fmtMoneyWithPkr(paymentAmount, s) : undefined,
         paymentDate,
+        paymentProof,
         fee,
         email,
         contact,
@@ -541,7 +549,7 @@ export function aiDataSnapshot(data, context = {}) {
       notes,
     })),
     demos: cap(data.demos, 120).map((d) => {
-      const { id, name, age, date, time, course, teacher, backup1, backup2, backup3, teacherPreference, status, enrollment, payment, paymentAmount, fee, plan, days, contact, whatsapp, followup, relatedTo, relationType, studyTogether, notes, fxRateToPKR } = d;
+      const { id, name, age, date, time, course, teacher, backup1, backup2, backup3, teacherPreference, status, enrollment, payment, paymentAmount, paymentProof, fee, plan, days, contact, whatsapp, followup, relatedTo, relationType, studyTogether, notes, fxRateToPKR } = d;
       return {
         id,
         name,
@@ -562,6 +570,7 @@ export function aiDataSnapshot(data, context = {}) {
         fxRateToPKR,
         feeFormatted: fee ? fmtMoneyWithPkr(fee, d) : undefined,
         paymentAmountFormatted: paymentAmount ? fmtMoneyWithPkr(paymentAmount, d) : undefined,
+        paymentProof,
         fee,
         plan,
         days,
@@ -881,6 +890,7 @@ RESPONSE STYLE (CRITICAL):
 - DEMO DATE FILTERS & VIEW-ONLY LINKS: The Demos page has instant Today (demo date = today PKT), Tomorrow (demo date = tomorrow PKT), and Upcoming (demo date after today) filters - answer from snapshot demoViews/demoDateFilterCounts and always name the students. When the admin asks for a copyable/demo view link for today, tomorrow, or upcoming demos, use the share_demo_view action below: it copies a link that opens the Demos page with the same status/date/search filters and works signed-out in view-only mode (no login needed, nothing editable). Never invent a demo link in prose; if the action cannot run the browser will say so clearly.
 - ${hideLeadMessages ? 'LEAD MESSAGES HIDDEN: This signed-in role does not have Leads, Demos & Follow-ups access, so Lead Messages content (new-lead lists and message templates) is hidden from you. NEVER mention, quote or prepare lead messages, course info or fee info for leads; if asked, politely say their role does not include Lead Messages and an Admin with admissions access can help.' : 'LEAD MESSAGES (NEW LEADS ON WHATSAPP): The Lead Messages page (sidebar, under Admissions & Students, admissions access only) holds ready WhatsApp copy-paste parts for new leads — greeting, course info, free-demo booking details, and payment info (monthly fee plans). Snapshot leadMessages lists new leads awaiting a first message (newLeadsAwaitingMessage), the supported languages (languages: en English, ur Urdu script, roman Roman Urdu) and the exact template texts (templates in English, templateTranslations for ur/roman) — always name the lead properly when mentioning them. When the admin asks you to message a new lead, prepare the intro message, or copy/send the course or fee info for a lead, use prepare_lead_message with that lead\'s leadId or exact name and the parts to include (all four parts by default; set a part to false to leave it out, e.g. fees only or no fees) and the language (language: "en" English default, "ur" Urdu script, or "roman" Roman Urdu — e.g. "lead ko Urdu mein message bhejo" means language "ur"). Never invent different course or fee wording — the action builds the message from the snapshot templates. If the named lead cannot be found, say so clearly instead of claiming the message is ready.'}
 - STUDENT GAME LINKS: The Student Links page (sidebar) holds the game and practice links (for example Wordwall games) staff send to students — snapshot studentLinks lists every saved link with its title, URL, and group (Games, Practice, Quiz, Reading, Quran, Other), including the starter links shown until staff save their own list. When the admin asks for a game/practice link to send to a student, answer from studentLinks only (never invent or rewrite a URL), always name the student properly, and use share_student_link to copy the ready message. Adding a new link with add_student_link and removing one with delete_student_link need Attendance & Timetable access; if the asked-for link cannot be found, say so clearly instead of claiming it is ready.
+- PAYMENT SCREENSHOT LINK: A student, demo or intake record can carry a payment screenshot / receipt link in its paymentProof field (the form option "Payment link (screenshot / proof)", usually a Google Drive link). The Students and Intake lists show an eye button beside the payment only when that link exists, and the record detail opens it. Snapshot students/demos expose paymentProof. To save or replace one use update_record on the right table and record id with {"paymentProof":"https://..."}; to answer "open/copy the payment link" quote the exact saved link. Never invent, shorten or guess a link URL, and never say a screenshot exists when paymentProof is empty.
 - FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
 - ${hidePayment ? 'MULTI-CURRENCY PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so currencies, foreign amounts and exchange rates are hidden from you. NEVER mention, quote or record any fee amount or currency for this role — politely say their role does not include Payment Details and an Admin can help.' : `MULTI-CURRENCY PAYMENTS RULE: Every student/demo/intake record has ONE fee currency — PKR (default), GBP, USD, EUR, AED or SAR — covering both fee and paymentAmount, plus an optional fxRateToPKR (how many PKR 1 foreign unit was worth when paid, e.g. 340 for GBP). Understand money words in English, Urdu and Roman Urdu alike: "30 pound/pounds/£" = GBP 30, "$40/dollar" = USD 40, "€25/euro" = EUR 25, "dirham" = AED, "riyal" = SAR, "PKR/rupee" = PKR — so "Raful ne 30 pound pay kiye" means a GBP 30 payment, never PKR 30. NEVER store a foreign amount as PKR: always pass fee and paymentAmount as the plain number together with currency (e.g. "GBP") and fxRateToPKR whenever the admin gives a rate or a PKR conversion. The standard PKR fee tiers (${ACADEMY_FEE_PLANS.map((p) => p.formatted).join(', ')}) apply ONLY to PKR records — for a pounds/dollars student use the agreed foreign fee the admin states and never copy 3000/5000 as £/$. Snapshot students/demos/followUps show currency plus feeFormatted/paymentAmountFormatted (e.g. "£30 (≈ PKR 10,200)") — quote amounts exactly in that form, and if no fxRateToPKR is saved say the PKR equivalent needs the exchange rate instead of inventing one.`}
 - ${hidePayment ? 'PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so fee plans and bank/payment details are hidden from you. NEVER mention, quote or copy fee amounts, fee plans or bank details. If asked for payment details, politely say their role does not include Payment Details and an Admin can help. (The sync rule below still applies.)' : `PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}. Those tiers are PKR only — foreign-currency fees use the multi-currency rule above and the student's own agreed amount.`} Every update or deletion synchronously updates all linked tables and tasks. SINGLE SOURCE OF TRUTH: the shared database is the one master copy for the whole academy — every device works on it, and this browser's saved copy is only a short-term working view. If the admin mentions different data on another device/login, records disagreeing between devices, or asks which copy is right: the shared database always wins; tell them to sign in / refresh so this device loads the shared copy, and never tell them to keep or send a device-only copy online, and never ask them to choose between copies.
@@ -2614,7 +2624,16 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
     if (!target) {
       return { ok: false, data, summary: 'Could not find that class in Attendance or schedule.' };
     }
+    if (!canMemberAccessSession(member, target, data)) {
+      return { ok: false, data, summary: 'Your Teacher access only covers your own classes.' };
+    }
 
+    const validMarks = new Set(['Present', 'Absent', 'Excused']);
+    for (const field of ['studentMark', 'teacherMark']) {
+      if (action[field] && !validMarks.has(action[field])) {
+        return { ok: false, data, summary: `Invalid ${field}. Use Present, Absent or Excused.` };
+      }
+    }
     const patch = {};
     if (action.studentMark) patch.studentMark = action.studentMark;
     if (action.teacherMark) patch.teacherMark = action.teacherMark;
@@ -2631,7 +2650,25 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
         summary: 'Attendance for this class is confirmed and locked. Reopen the confirmation before changing it.',
       };
     }
-    const res = markSessionFields(data, target, patch);
+    const attendanceTouched =
+      Boolean(patch.studentMark || patch.teacherMark) ||
+      patch.conducted === true ||
+      patch.reviewed === true;
+    if (attendanceTouched && !isSessionDue(target)) {
+      return {
+        ok: false,
+        data,
+        summary: 'This class has not started yet. Attendance can be marked after its start time.',
+      };
+    }
+    const res = markSessionFields(data, target, patch, member);
+    if (isSessionConducted(res.session) && activeCoverupForSession(data, target)) {
+      return {
+        ok: false,
+        data,
+        summary: 'A coverup class is already scheduled for this missed class. Cancel the coverup first.',
+      };
+    }
     return {
       ok: true,
       data: res.data,
@@ -2644,7 +2681,10 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
     if (!target) {
       return { ok: false, data, summary: 'Could not find that class to update Conducted status.' };
     }
-    const res = toggleSessionConducted(data, target);
+    if (!canMemberAccessSession(member, target, data)) {
+      return { ok: false, data, summary: 'Your Teacher access only covers your own classes.' };
+    }
+    const res = toggleSessionConducted(data, target, member);
     if (!res.ok) return { ok: false, data, summary: res.error };
     return {
       ok: true,
@@ -2669,7 +2709,15 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
 
   if (action.action === 'bulk_mark_attendance') {
     const date = action.date || todayISO();
-    const res = markAllPresentForDate(data, date, action.teacher || '');
+    // A Teacher login may only bulk-mark their own classes.
+    let teacherFilter = action.teacher || '';
+    if (member?.role === 'Teacher') {
+      teacherFilter = linkedTeacherNames(member, data)[0] || '';
+      if (!teacherFilter) {
+        return { ok: false, data, summary: 'No teacher profile is linked to your account, so no classes can be marked.' };
+      }
+    }
+    const res = markAllPresentForDate(data, date, teacherFilter);
     if (!res.updatedCount) {
       return { ok: false, data, summary: `No sessions found on ${date} to mark.` };
     }

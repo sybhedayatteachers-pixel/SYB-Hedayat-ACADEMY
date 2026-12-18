@@ -175,14 +175,93 @@ function mergeObjects(base, local, remote) {
   return merged;
 }
 
+// Attendance fields that a confirmation protects.
+const REVIEWED_SESSION_FIELDS = [
+  'studentMark',
+  'teacherMark',
+  'conducted',
+  'reviewed',
+  'date',
+  'time',
+  'end',
+  'teacher',
+];
+
+// A confirmed class must never be overwritten by a copy that simply did not
+// know about the confirmation yet. An explicit reopen/edit (a change to these
+// fields compared with the common base) is still allowed through.
+function protectReviewedSessions(merged, base, local, remote) {
+  if (!isPlainObject(merged) || !Array.isArray(merged.sessions)) return merged;
+  const toMap = (list) =>
+    new Map((Array.isArray(list) ? list : []).map((item) => [recordKey(item), item]));
+  const baseMap = toMap(base?.sessions);
+  const localMap = toMap(local?.sessions);
+  const remoteMap = toMap(remote?.sessions);
+
+  const sessionStamp = (item) => {
+    const direct = Date.parse(item?.attendanceUpdatedAt || '');
+    if (Number.isFinite(direct)) return direct;
+    const log = Array.isArray(item?.attendanceLog) ? item.attendanceLog : [];
+    const parsed = Date.parse(log[log.length - 1]?.at || '');
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+  const applySide = (target, side) => {
+    for (const field of [...REVIEWED_SESSION_FIELDS, 'attendanceUpdatedAt']) {
+      if (side?.[field] !== undefined) target[field] = side[field];
+    }
+    const logs = [...(side?.attendanceLog || [])];
+    if (logs.length) target.attendanceLog = logs;
+    return target;
+  };
+
+  const sessions = merged.sessions.map((session) => {
+    const key = recordKey(session);
+    const l = localMap.get(key);
+    const r = remoteMap.get(key);
+    const common = baseMap.get(key);
+    const out = { ...session };
+
+    // Both sides changed the same class: the newest per-record stamp wins
+    // instead of "the side that merged last".
+    if (l && r && common) {
+      const changed = (side) =>
+        REVIEWED_SESSION_FIELDS.some((field) => !deepEqual(side?.[field], common[field]));
+      if (changed(l) && changed(r)) {
+        const lStamp = sessionStamp(l);
+        const rStamp = sessionStamp(r);
+        if (lStamp != null && rStamp != null && lStamp !== rStamp) {
+          return applySide(out, lStamp > rStamp ? l : r);
+        }
+      }
+    }
+
+    // A confirmed copy beats an unchanged unconfirmed one.
+    const lReviewed = l?.reviewed === true;
+    const rReviewed = r?.reviewed === true;
+    if (lReviewed === rReviewed) return out;
+    const reviewedSide = lReviewed ? l : r;
+    const otherSide = lReviewed ? r : l;
+    if (!reviewedSide) return out;
+    const otherChanged =
+      !common ||
+      REVIEWED_SESSION_FIELDS.some((field) => !deepEqual(otherSide?.[field], common[field]));
+    if (otherChanged) return out;
+    return applySide(out, reviewedSide);
+  });
+
+  return { ...merged, sessions };
+}
+
 /**
  * Merge three versions of the academy payload.
  * Pass `base = null` when this device has never seen the shared copy.
  */
 export function mergeAcademyData(base, local, remote) {
   if (deepEqual(local, remote)) return local;
-  if (!base) return mergeValue(undefined, local, remote, false);
-  return mergeValue(base, local, remote, true);
+  const merged = !base
+    ? mergeValue(undefined, local, remote, false)
+    : mergeValue(base, local, remote, true);
+  return protectReviewedSessions(merged, base, local, remote);
 }
 
 /** Short human summary used when asking the admin which copy to keep. */

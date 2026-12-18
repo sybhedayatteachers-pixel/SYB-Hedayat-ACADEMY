@@ -20,6 +20,7 @@ import {
   isCoverupEligible,
   coverupReasonFor,
   isSessionConducted,
+  isSessionDue,
 } from '../lib/syncEngine.js';
 import { Badge, Button, ModalShell, TimeTag } from './ui.jsx';
 import { KindTag } from './KindTag.jsx';
@@ -47,11 +48,15 @@ const CELL_STYLES = {
 // StudentAttendanceModal re-mounts on every render, which drops input
 // focus whenever the modal re-renders (e.g. while typing in the coverup
 // form). Stable identity = no remounts.
-function MarkButtons({ row, field, onMark, locked = false }) {
-  if (locked) {
+function MarkButtons({ row, field, onMark, locked = false, notDue = false }) {
+  if (locked || notDue) {
     return (
       <span
-        title="Attendance is confirmed and locked. Reopen the confirmation to edit it."
+        title={
+          locked
+            ? 'Attendance is confirmed and locked. Reopen the confirmation to edit it.'
+            : 'This class has not started yet.'
+        }
         className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-pale px-2 text-[11px] font-bold text-muted"
       >
         <Lock size={10} />
@@ -497,7 +502,7 @@ export function StudentAttendanceModal({
                     {activeDay ? `${activeDay.weekday}, ${prettyDate(activeDay.date)}` : 'Select an active class day'}
                   </b>
                 </div>
-                {onScheduleCoverup && (
+                {onScheduleCoverup && canAttendance && (
                   <Button
                     size="sm"
                     variant="soft"
@@ -607,7 +612,7 @@ export function StudentAttendanceModal({
                           </div>
                         )}
 
-                        {isMissed && !coveredBy && onScheduleCoverup && (
+                        {isMissed && !coveredBy && onScheduleCoverup && canAttendance && (
                           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gold/30 bg-[#fbf7ec] px-2.5 py-2 text-[11px] text-gold">
                             <span>
                               This class was not conducted ({coverupReasonFor(sess)}) and has no
@@ -628,11 +633,11 @@ export function StudentAttendanceModal({
                           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5">
                             <div className="flex items-center gap-1.5">
                               <span className="text-[11px] font-semibold text-muted">Student:</span>
-                              <MarkButtons row={sess} field="studentMark" onMark={onMark} locked={Boolean(sess.reviewed)} />
+                              <MarkButtons row={sess} field="studentMark" onMark={onMark} locked={Boolean(sess.reviewed)} notDue={!sess.template && !isSessionDue(sess)} />
                             </div>
                             <div className="flex items-center gap-1.5">
                               <span className="text-[11px] font-semibold text-muted">Teacher:</span>
-                              <MarkButtons row={sess} field="teacherMark" onMark={onMark} locked={Boolean(sess.reviewed)} />
+                              <MarkButtons row={sess} field="teacherMark" onMark={onMark} locked={Boolean(sess.reviewed)} notDue={!sess.template && !isSessionDue(sess)} />
                             </div>
                           </div>
                         )}
@@ -642,8 +647,14 @@ export function StudentAttendanceModal({
                             <button
                               type="button"
                               onClick={() => onToggleConducted(sess)}
-                              disabled={Boolean(sess.reviewed)}
-                              title={sess.reviewed ? 'Reopen the confirmation to change this.' : undefined}
+                              disabled={Boolean(sess.reviewed) || (!sess.template && !isSessionDue(sess))}
+                              title={
+                                sess.reviewed
+                                  ? 'Reopen the confirmation to change this.'
+                                  : !sess.template && !isSessionDue(sess)
+                                    ? 'This class has not started yet.'
+                                    : undefined
+                              }
                               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                 conducted
                                   ? 'border-brand/40 bg-mint text-brand'
@@ -658,7 +669,18 @@ export function StudentAttendanceModal({
                             <button
                               type="button"
                               onClick={() => onToggleReviewed(sess)}
-                              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition ${
+                              disabled={
+                                !sess.reviewed &&
+                                (!isSessionDue(sess) ||
+                                  !sess.studentMark ||
+                                  (sess.type !== 'Demo' && !sess.teacherMark))
+                              }
+                              title={
+                                sess.reviewed
+                                  ? undefined
+                                  : 'Mark both attendance marks first (the class must have started).'
+                              }
+                              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                 sess.reviewed
                                   ? 'border-gold/40 bg-[#fdf4e4] text-gold'
                                   : 'border-line bg-white text-muted hover:text-ink'
@@ -668,7 +690,7 @@ export function StudentAttendanceModal({
                               {sess.reviewed ? 'Reopen confirmation' : 'Confirm attendance'}
                             </button>
                           )}
-                          {!sess.template && onEditSession && (
+                          {!sess.template && onEditSession && canAttendance && (
                             <button
                               type="button"
                               onClick={() => onEditSession(sess)}
@@ -686,7 +708,7 @@ export function StudentAttendanceModal({
             </div>
 
             {/* Inline Coverup Scheduler Form */}
-            {coverupOpen && (
+            {coverupOpen && canAttendance && (
               <form
                 onSubmit={submitCoverup}
                 className="space-y-3 rounded-xl border border-brand/25 bg-mint/35 p-3.5"

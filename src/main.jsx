@@ -94,6 +94,7 @@ import {
   markSessionAttendance,
   moveToFollowUp,
   restoreDefaultCourses,
+  sanitizeSessionRows,
   scheduleCoverupClass,
   toggleSessionConducted,
   toggleSessionReviewed,
@@ -106,6 +107,7 @@ import {
 } from './lib/syncEngine.js';
 import { getMergedCourseCatalog } from './lib/courses.js';
 import { deepEqual, mergeAcademyData } from './lib/syncMerge.js';
+import { buildKeepaliveSave, decideSaveFailure } from './lib/cloudFlush.js';
 import {
   executeAiAction,
   extractZoomAccountsFromText,
@@ -309,11 +311,13 @@ import {
   canEditData,
   canEditTable,
   canManageStaff,
+  canMemberAccessSession,
   canMemberViewPage,
   canRemoveMember,
   canViewAllHistories,
   hasMemberPermission,
   isReadOnlyMember,
+  linkedTeacherNames,
   permissionLabel,
   resolveMember,
 } from './lib/permissions.js';
@@ -1128,6 +1132,8 @@ function App() {
   const loadCloudRef = useRef(null);
   const backendRef = useRef(null);
   backendRef.current = backend;
+  const accessTokenRef = useRef(''); // used by the keepalive flush on tab close
+  const broadcastRef = useRef(null); // cross-tab "saved" signal
   const authUserRef = useRef(null);
   authUserRef.current = authState.user;
 
@@ -1243,19 +1249,33 @@ function App() {
             setCloudError('');
             setSync('All changes saved');
             setLastSyncAt(Date.now());
+            broadcastRef.current?.postMessage({
+              type: 'saved',
+              userId: authUserRef.current?.id || '',
+            });
           } else {
             setCloudError(result.error || 'Could not reach the shared database.');
             setSync('Could not save');
             scheduleCloudRetry();
-            // Database-only CRUD: a change that did not save must not linger
-            // as a local-only copy. Roll the in-memory view back to the last
-            // verified database payload so the DB stays the only truth.
+            // Never discard newer changes: roll back only when nothing was
+            // edited locally after this save attempt started.
             const base = cloudBaseRef.current;
-            if (base?.payload && !result.retry) {
+            const decision = decideSaveFailure({
+              current: dataRef.current,
+              attempted: payload,
+              base,
+              retry: Boolean(result.retry),
+            });
+            if (decision === 'rollback') {
               setData(hydrateAndRepairData(base.payload));
               setToast(
                 'This change could not be saved to the database, so it was undone. Please check your connection and try again.',
                 { kind: 'error' }
+              );
+            } else {
+              setToast(
+                'Could not save yet. Your latest changes are kept and will retry automatically.',
+                { kind: 'warning' }
               );
             }
           }
@@ -1420,8 +1440,13 @@ function App() {
       if (error || !record?.payload) return;
       // A save may have started while we were waiting for the read.
       if (pendingWritesRef.current > 0 || cloudBaseRef.current?.updatedAt !== base.updatedAt) return;
-      if (record.updated_at === base.updatedAt) return;
       const remote = hydrateAndRepairData(record.payload);
+      // Compare content instead of the timestamp: clock skew (or two saves in
+      // the same millisecond) must not hide a real update.
+      if (deepEqual(remote, base.payload)) {
+        rememberCloudBase(remote, record.updated_at || base.updatedAt);
+        return;
+      }
       const local = dataRef.current;
       const merged = hydrateAndRepairData(mergeAcademyData(base.payload, local, remote));
       rememberCloudBase(remote, record.updated_at);
@@ -1466,9 +1491,11 @@ function App() {
     setZoomAccessTokenProvider(() => cachedToken);
     client.auth.getSession().then(({ data }) => {
       cachedToken = data?.session?.access_token || '';
+      accessTokenRef.current = cachedToken;
     }).catch(() => {});
     const { data: zoomAuthSub } = client.auth.onAuthStateChange((_event, session) => {
       cachedToken = session?.access_token || '';
+      accessTokenRef.current = cachedToken;
     });
 
     const loadMemberRole = async (user) => {
@@ -1503,6 +1530,7 @@ function App() {
     });
 
     const { data: sub } = client.auth.onAuthStateChange((event, session) => {
+      accessTokenRef.current = session?.access_token || '';
       const user = session?.user || null;
       if (event === 'PASSWORD_RECOVERY') {
         // Staff returned from the reset email link — keep them on the
@@ -1573,11 +1601,13 @@ function App() {
           if (!remoteRaw || (remoteRaw.version || 1) < 3) return;
           const updatedAt = payload?.new?.updated_at || '';
           const base = cloudBaseRef.current;
-          // Ignore our own echo and any event older than what this tab already
-          // applied. A time-window check used to drop real updates from other
-          // admins that arrived right after a local save.
-          if (updatedAt && base?.updatedAt && updatedAt <= base.updatedAt) return;
           const remote = hydrateAndRepairData(remoteRaw);
+          // Ignore our own echo by comparing content, not clocks: a device
+          // with a skewed clock could otherwise make a real update look old.
+          if (base?.payload && deepEqual(remote, base.payload)) {
+            if (updatedAt) rememberCloudBase(remote, updatedAt);
+            return;
+          }
           const local = dataRef.current;
           const merged = base?.payload ? mergeAcademyData(base.payload, local, remote) : remote;
           rememberCloudBase(remote, updatedAt || base?.updatedAt);
@@ -1612,6 +1642,24 @@ function App() {
     };
   }, [backend, authState.user, cloudLoaded]);
 
+  // Two tabs of the same admin: when one tab saves, the other pulls the shared
+  // copy instead of later overwriting it with a stale in-memory version.
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined' || !authState.user) return undefined;
+    const channel = new BroadcastChannel('syb_academy_sync');
+    channel.onmessage = (event) => {
+      if (event.data?.type === 'saved' && event.data.userId === authState.user.id) {
+        void refreshFromCloudRef.current?.();
+      }
+    };
+    broadcastRef.current = channel;
+    return () => {
+      channel.close();
+      broadcastRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authState.user?.id]);
+
   // Persist AI mode preference
   useEffect(() => {
     try {
@@ -1630,22 +1678,49 @@ function App() {
       if (!cloudWritableRef.current && authUserRef.current) void loadCloudRef.current?.();
       else if (sync === 'Could not save') void queueCloudSave(dataRef.current);
     };
-    const flush = () => {
-      if (!cloudWritableRef.current || !authUserRef.current || !backendRef.current) return;
+    const hasUnsavedChanges = () => {
+      if (!cloudWritableRef.current || !authUserRef.current) return false;
       const base = cloudBaseRef.current;
-      if (base && deepEqual(dataRef.current, base.payload)) return;
+      return !(base && deepEqual(dataRef.current, base.payload));
+    };
+    const flush = () => {
+      if (!hasUnsavedChanges() || !backendRef.current) return;
       lastSavedAtRef.current = Date.now();
       void queueCloudSave(dataRef.current);
+    };
+    // A normal pagehide kills an in-flight request. `keepalive` lets the
+    // browser finish one last small request after the tab is gone, using the
+    // same optimistic-concurrency filter so it can never overwrite someone
+    // else's newer save.
+    const flushKeepalive = () => {
+      if (!hasUnsavedChanges()) return;
+      const request = buildKeepaliveSave({
+        supabaseUrl: CONFIG.supabaseUrl,
+        anonKey: CONFIG.supabaseAnonKey,
+        accessToken: accessTokenRef.current,
+        updatedAt: cloudBaseRef.current?.updatedAt || '',
+        payload: dataRef.current,
+      });
+      if (request) {
+        const { url, ...init } = request;
+        try {
+          void fetch(url, init);
+          return;
+        } catch {
+          // Fall through to the normal save.
+        }
+      }
+      flush();
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flush();
     };
     window.addEventListener('online', onOnline);
-    window.addEventListener('pagehide', flush);
+    window.addEventListener('pagehide', flushKeepalive);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('online', onOnline);
-      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('pagehide', flushKeepalive);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [sync]);
@@ -2323,6 +2398,16 @@ function App() {
 
   // --- Data Handlers ---
   function saveRecord(table, record) {
+    if (table === 'sessions' && member.role === 'Teacher') {
+      const existingTeacher = record?._existing
+        ? (data.sessions || []).find((s) => s.id === record._existing)?.teacher
+        : '';
+      const targetTeacher = record?.teacher || existingTeacher || '';
+      if (!canMemberAccessSession(member, { teacher: targetTeacher }, data)) {
+        setToast('Your Teacher access only covers your own classes.', { kind: 'warning' });
+        return false;
+      }
+    }
     if (table === 'users') {
       if (!isAdmin) {
         setToast('Only an administrator can manage staff access.');
@@ -2332,7 +2417,11 @@ function App() {
       return false;
     }
     const prevSnapshot = data;
-    const res = upsertRecord(data, table, record);
+    const res = upsertRecord(
+      data,
+      table,
+      table === 'sessions' ? { ...record, _actor: member } : record
+    );
     if (!res.ok) {
       setToast(res.error);
       return false;
@@ -2354,7 +2443,11 @@ function App() {
   function handleQuickSave(table, record) {
     if (!guardPerm(TABLE_PERMISSION_MAP[table], `update ${TABLES[table]?.title?.toLowerCase() || 'records'}`)) return false;
     const prevSnapshot = data;
-    const res = upsertRecord(data, table, record);
+    const res = upsertRecord(
+      data,
+      table,
+      table === 'sessions' ? { ...record, _actor: member } : record
+    );
     if (!res.ok) {
       setToast(res.error);
       return false;
@@ -2477,7 +2570,11 @@ function App() {
 
   function handleMarkAttendance(row, field, value) {
     if (!guardPerm('attendance', 'mark attendance')) return;
-    const res = markSessionAttendance(data, row, field, value);
+    if (!canMemberAccessSession(member, row, data)) {
+      setToast('Your Teacher access only covers your own classes.', { kind: 'warning' });
+      return;
+    }
+    const res = markSessionAttendance(data, row, field, value, member);
     if (res.ok === false) {
       setToast(res.error, { kind: 'warning' });
       return;
@@ -2488,14 +2585,26 @@ function App() {
 
   function handleToggleReviewed(row) {
     if (!guardPerm('attendance', 'confirm attendance')) return;
-    const res = toggleSessionReviewed(data, row);
+    if (!canMemberAccessSession(member, row, data)) {
+      setToast('Your Teacher access only covers your own classes.', { kind: 'warning' });
+      return;
+    }
+    const res = toggleSessionReviewed(data, row, member);
+    if (res.ok === false) {
+      setToast(res.error, { kind: 'warning' });
+      return;
+    }
     setData(res.data);
-    setToast(`${row.name || 'Student'} · ${res.session?.reviewed ? 'attendance confirmed ✓' : 'confirmation cleared'}`);
+    setToast(`${row.name || 'Student'} · ${res.session?.reviewed ? 'attendance confirmed ✓' : 'confirmation reopened for editing'}`);
   }
 
   function handleToggleConducted(row) {
     if (!guardPerm('attendance', 'update conducted status')) return;
-    const res = toggleSessionConducted(data, row);
+    if (!canMemberAccessSession(member, row, data)) {
+      setToast('Your Teacher access only covers your own classes.', { kind: 'warning' });
+      return;
+    }
+    const res = toggleSessionConducted(data, row, member);
     if (!res.ok) {
       setToast(res.error);
       return;
@@ -2551,8 +2660,20 @@ function App() {
 
   function handleMarkAllPresent(date, teacherName) {
     if (!guardPerm('attendance', 'mark attendance')) return;
+    let scope = teacherName || '';
+    if (member.role === 'Teacher') {
+      scope = linkedTeacherNames(member, data)[0] || '';
+      if (!scope) {
+        setToast('No teacher profile is linked to your account, so no classes can be marked.', { kind: 'warning' });
+        return;
+      }
+    }
     const prevSnapshot = data;
-    const res = markAllPresentForDate(data, date, teacherName);
+    const res = markAllPresentForDate(data, date, scope);
+    if (!res.updatedCount) {
+      setToast('Nothing to mark: classes are either in the future or already confirmed.', { kind: 'warning' });
+      return;
+    }
     setData(res.data);
     notify(`${res.updatedCount} session${res.updatedCount === 1 ? '' : 's'} marked present`, prevSnapshot);
   }
@@ -2570,7 +2691,11 @@ function App() {
 
   function handleCreateSingleSession(templateRow, date) {
     if (!guardPerm('attendance', 'add attendance sessions')) return;
-    const res = markSessionAttendance(data, { ...templateRow, date }, 'notes', '');
+    const res = markSessionAttendance(data, { ...templateRow, date }, 'notes', '', member);
+    if (res.ok === false) {
+      setToast(res.error, { kind: 'warning' });
+      return;
+    }
     setData(res.data);
     setToast(`Added ${templateRow.name} to attendance`);
   }
@@ -5933,7 +6058,13 @@ function App() {
           data={data}
           onImportDone={(table, nextRows, count, skipped = 0) => {
             if (!guardEdit()) return;
-            setData((prev) => hydrateAndRepairData({ ...prev, [table]: nextRows }));
+            setData((prev) => {
+              const rows =
+                table === 'sessions'
+                  ? sanitizeSessionRows(prev.sessions || [], nextRows).rows
+                  : nextRows;
+              return hydrateAndRepairData({ ...prev, [table]: rows });
+            });
             setModal(null);
             setToast(`${count} ${TABLES[table].title.toLowerCase()} imported${skipped ? ` · ${skipped} incomplete row${skipped === 1 ? '' : 's'} skipped` : ''}`);
           }}

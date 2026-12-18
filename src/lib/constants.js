@@ -247,6 +247,16 @@ export function moneySummaryParts(record = {}) {
   return parts;
 }
 
+// The payment screenshot / receipt link saved on a record. `paymentProof` is
+// the stored field (the form's "Payment link" option); `paymentLink` is read as
+// an alias so older or imported data keeps working. Only a real http(s) link is
+// returned, so a plain file label never renders an eye button.
+export function getPaymentLink(record) {
+  if (!record || typeof record !== 'object') return '';
+  const raw = String(record.paymentLink || record.paymentProof || '').trim();
+  return /^https?:\/\//i.test(raw) ? raw : '';
+}
+
 export function feeForPlan(planText) {
   const s = String(planText || '').trim().toLowerCase();
   if (!s) return '';
@@ -386,7 +396,11 @@ export function whatsappHref(phone, text = '') {
   return `https://wa.me/${digits}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
 }
 
-export const genId = (prefix) => `${prefix}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+// Timestamp + randomness: a 5-character random ID collides eventually across
+// thousands of records, and a duplicate session ID makes one attendance click
+// update several classes.
+export const genId = (prefix) =>
+  `${prefix}-${Date.now().toString(36).slice(-5).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
 export function parseWeekdays(text) {
   const raw = String(text || '').trim();
@@ -442,7 +456,7 @@ export const TABLES = {
       ['zoom', 'Zoom account', 'zoom-select'],
       ['webAccount', 'Portal email', 'text'],
       ['roll', 'Roll number', 'text'],
-      ['paymentProof', 'Payment proof link / file', 'text'],
+      ['paymentProof', 'Payment link (screenshot / proof)', 'text'],
       ['followup', 'Follow-up date', 'date'],
       ['sourceLeadId', 'Lead Reference', 'text'],
       ['sourceDemoId', 'Demo Reference', 'text'],
@@ -474,7 +488,7 @@ export const TABLES = {
       ['time', 'Class Time (PKT)', 'time'],
       ['payment', 'Payment status', 'select', 'Paid|Pending|Due|Free'],
       ['paymentDate', 'Payment date', 'date'],
-      ['paymentProof', 'Payment proof link / file', 'text'],
+      ['paymentProof', 'Payment link (screenshot / proof)', 'text'],
       ['followup', 'Follow-up date', 'date'],
       ['roll', 'Roll number', 'text'],
       ['zoom', 'Zoom account', 'zoom-select'],
@@ -519,6 +533,7 @@ export const TABLES = {
       ['fxRateToPKR', 'Exchange rate (1 unit = PKR)', 'text'],
       ['plan', 'Classes per week / Plan', 'text'],
       ['days', 'Preferred class days', 'weekdays'],
+      ['paymentProof', 'Payment link (screenshot / proof)', 'text'],
       ['followup', 'Follow-up date', 'date'],
       ['source', 'Source', 'text'],
       ['relatedTo', 'Related Student / Sibling', 'related-select'],
@@ -581,7 +596,7 @@ export const TABLES = {
       ['studentMark', 'Student Attendance', 'select', 'Present|Absent|Excused'],
       ['teacherMark', 'Teacher Attendance', 'select', 'Present|Absent|Excused'],
       ['conducted', 'Class Conducted (Payable)', 'checkbox'],
-      ['reviewed', 'Verified', 'checkbox'],
+      ['reviewed', 'Verified (uncheck to reopen for editing)', 'checkbox'],
       ['relatedTo', 'Related Student / Sibling', 'related-select'],
       ['relationType', 'Relation', 'select', 'Sibling|Brother|Sister|Cousin|Parent / Child|Family'],
       ['studyTogether', 'Study Together (Same Teacher & Time)', 'checkbox'],

@@ -352,15 +352,81 @@ const cloneData = (d) => ({
   studentLinks: Array.isArray(d?.studentLinks) ? d.studentLinks.map((x) => ({ ...x })) : undefined,
 });
 
+// Accepts 24-hour ("19:30") and 12-hour ("7:30 PM") text. A 12-hour value
+// without a suffix is read as 24-hour (the app's stored format).
 const toMinutes = (t) => {
-  const m = String(t || '').match(/^(\d{1,2}):(\d{2})/);
+  const m = String(t || '')
+    .trim()
+    .match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?/);
   if (!m) return null;
-  return Number(m[1]) * 60 + Number(m[2]);
+  let h = Number(m[1]);
+  const min = Number(m[2]);
+  const suffix = (m[3] || '').toUpperCase();
+  if (suffix === 'PM' && h < 12) h += 12;
+  if (suffix === 'AM' && h === 12) h = 0;
+  if (h > 23 || min > 59) return null;
+  return h * 60 + min;
+};
+
+export const normalizeTimeString = (t) => {
+  const mins = toMinutes(t);
+  if (mins == null) return '';
+  return `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`;
+};
+
+export const isValidISODate = (value) => {
+  const text = String(value || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  return !Number.isNaN(new Date(`${text}T12:00:00`).getTime());
+};
+
+// Best-effort date repair for old/imported data: keeps YYYY-MM-DD, converts
+// YYYY/MM/DD and DD/MM/YYYY (the academy's usual order), and Date objects.
+export const normalizeDateString = (value) => {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value.toLocaleDateString('en-CA');
+  }
+  const text = String(value || '').trim();
+  if (!text) return '';
+  if (isValidISODate(text)) return text;
+  let m = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (m) {
+    const date = `${m[1]}-${pad2(m[2])}-${pad2(m[3])}`;
+    return isValidISODate(date) ? date : '';
+  }
+  m = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
+  if (m) {
+    const date = `${m[3]}-${pad2(m[2])}-${pad2(m[1])}`;
+    return isValidISODate(date) ? date : '';
+  }
+  return '';
 };
 
 export const MIN_TEACHER_WINDOW_MINUTES = 60;
 
 const isAbsenceMark = (mark) => mark === 'Absent' || mark === 'Excused';
+
+// Current wall clock in the academy timezone (Asia/Karachi), as minutes.
+export const nowPktMinutes = () => {
+  const clock = new Date().toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Karachi',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const [h, m] = clock.split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+};
+
+// Has this class started yet? Attendance is only meaningful once it has.
+// A missing time is treated as due on its date (all-day entry).
+export const isSessionDue = (s, refDate = todayISO(), refMinutes = nowPktMinutes()) => {
+  if (!s?.date) return false;
+  if (s.date < refDate) return true;
+  if (s.date > refDate) return false;
+  const start = toMinutes(s.time);
+  return start == null ? true : start <= refMinutes;
+};
 
 function getTimeRange(startTime, endTime, duration = 30, minWindow = 0) {
   const start = toMinutes(startTime);
@@ -494,8 +560,18 @@ export const deriveSessionStatus = (s) => {
   return 'Pending';
 };
 
+// A class is only "pending" when a mark that matters is still missing: the
+// student mark for every class, and the teacher mark too for regular/coverup
+// classes (demos are unpaid and have no teacher attendance).
 export const isSessionPending = (s, refDate = todayISO()) =>
-  Boolean(s?.date) && !s?.cancelled && s.date <= refDate && !MARK_SET.has(s?.studentMark);
+  Boolean(
+    s?.date &&
+      !s?.cancelled &&
+      !s?.template &&
+      s.date <= refDate &&
+      (!MARK_SET.has(s?.studentMark) ||
+        (s?.type !== 'Demo' && !MARK_SET.has(s?.teacherMark)))
+  );
 
 export const isSessionConducted = (s) =>
   Boolean(
@@ -521,7 +597,7 @@ export const isCoverupEligible = (s, refDate = todayISO()) =>
       s.type !== 'Demo' &&
       s.type !== 'Coverup' &&
       s.date &&
-      s.date <= refDate &&
+      isSessionDue(s, refDate) &&
       !isSessionConducted(s)
   );
 
@@ -599,6 +675,7 @@ export function hydrateAndRepairData(raw) {
   });
 
   // Link sessions -> students & teachers, derive status & preserve reviewed flag
+  const seenSessionIds = new Set();
   next.sessions = next.sessions.map((sess) => {
     const stu =
       (sess.student ? next.students.find((s) => s.id === sess.student) : null) ||
@@ -606,16 +683,32 @@ export function hydrateAndRepairData(raw) {
     const tea = teacherByNorm.get(normalize(sess.teacher));
     const studentMark = MARK_SET.has(sess.studentMark) ? sess.studentMark : '';
     const teacherMark = MARK_SET.has(sess.teacherMark) ? sess.teacherMark : '';
+    // Duplicate IDs (old imports / tiny generated IDs) would otherwise make one
+    // attendance click change several classes at once.
+    const id = sess.id && !seenSessionIds.has(sess.id) ? sess.id : genId('S');
+    seenSessionIds.add(id);
+    const explicitConducted =
+      sess.conducted === true || sess.conducted === 'true'
+        ? true
+        : sess.conducted === false || sess.conducted === 'false'
+          ? false
+          : undefined;
+    const duration = Number(sess.duration);
     const updated = {
       ...sess,
+      id,
+      date: normalizeDateString(sess.date) || sess.date || '',
+      time: normalizeTimeString(sess.time) || '',
+      end: normalizeTimeString(sess.end) || '',
+      duration: Number.isFinite(duration) && duration > 0 ? duration : 30,
       student: stu?.id || sess.student || '',
       name: stu?.name || sess.name || sess.studentName || '',
       teacher: tea?.name || sess.teacher || '',
       studentMark,
       teacherMark,
-      reviewed: Boolean(sess.reviewed),
+      reviewed: sess.reviewed === true || sess.reviewed === 'true',
     };
-    updated.conducted = resolveSessionConducted(updated, sess.conducted);
+    updated.conducted = resolveSessionConducted(updated, explicitConducted);
     updated.status = deriveSessionStatus(updated);
     return updated;
   });
@@ -1149,10 +1242,16 @@ export function recurringFor(date, data) {
 
   return data.slots.filter((slot) => {
     if (slot.status !== 'Active' || slot.weekday !== weekday) return false;
-    if (slot.from && slot.from > date) return false;
+    // A weekly class never runs before the student joined.
+    if ((slot.from || '') > date) return false;
     if (slot.until && slot.until < date) return false;
     const stu = findStudentFor(data.students || [], slot.studentId || slot.studentName);
-    if (stu && ['Paused', 'Withdrawn', 'Follow-up'].includes(stu.status)) return false;
+    if (stu) {
+      if (['Paused', 'Withdrawn', 'Follow-up'].includes(stu.status)) return false;
+      if (!slot.from && stu.joined && stu.joined > date) return false;
+    }
+    const tea = findTeacherFor(data.teachers || [], slot.teacher);
+    if (tea && tea.status && tea.status !== 'Active') return false;
     return true;
   });
 }
@@ -1160,14 +1259,9 @@ export function recurringFor(date, data) {
 export function getDaySessions(date, data) {
   const persisted = (data?.sessions || []).filter((s) => s.date === date && !s.cancelled);
   const templates = recurringFor(date, data)
-    .filter(
-      (slot) =>
-        !persisted.some(
-          (s) =>
-            (slot.studentId && s.student && s.student === slot.studentId) ||
-            normalize(sessionStudentName(s)) === normalize(slot.studentName)
-        )
-    )
+    // Only hide the template when *this* weekly class already has a session
+    // that day. Matching by student alone hid a student's second class.
+    .filter((slot) => !findPersistedSessionForSlotOnDate(data, slot, date))
     .map((slot) => ({
       id: `template-${slot.id}`,
       slotId: slot.id,
@@ -1197,7 +1291,14 @@ export function getPendingAttendance(data, refDate = todayISO()) {
 
 export function getOverdueSessions(data, refDate = todayISO()) {
   return (data?.sessions || [])
-    .filter((s) => s.date && !s.cancelled && s.date < refDate && !MARK_SET.has(s.studentMark))
+    .filter(
+      (s) =>
+        s.date &&
+        !s.cancelled &&
+        s.date < refDate &&
+        (!MARK_SET.has(s.studentMark) ||
+          (s.type !== 'Demo' && !MARK_SET.has(s.teacherMark)))
+    )
     .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.time || '').localeCompare(b.time || ''));
 }
 
@@ -1208,7 +1309,12 @@ export function getStudentSummary(student, data) {
     (sl) => sl.studentId === student.id || (sNorm && normalize(sl.studentName) === sNorm)
   );
   const sessions = (data?.sessions || [])
-    .filter((s) => s.student === student.id || (sNorm && normalize(sessionStudentName(s)) === sNorm))
+    .filter(
+      (s) =>
+        !s.cancelled &&
+        s.type !== 'Demo' &&
+        (s.student === student.id || (sNorm && normalize(sessionStudentName(s)) === sNorm))
+    )
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
   const present = sessions.filter((s) => s.studentMark === 'Present').length;
@@ -1308,7 +1414,12 @@ export function getTeacherPayoutReport(data, { month = '' } = {}) {
   let totalTeacherExcused = 0;
 
   for (const entry of byNorm.values()) {
-    const conductedList = entry.sessions.filter((s) => isSessionConducted(s)).sort(byDateDesc);
+    // A future class can never be payable, even if bad data marked it
+    // conducted: pay only classes whose date has arrived.
+    const today = todayISO();
+    const conductedList = entry.sessions
+      .filter((s) => isSessionConducted(s) && (!s.date || s.date <= today))
+      .sort(byDateDesc);
     const conductedRegular = conductedList.filter((s) => s.type !== 'Coverup').length;
     const conductedCoverup = conductedList.filter((s) => s.type === 'Coverup').length;
     const payableClasses = conductedList.length;
@@ -2195,25 +2306,19 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
     });
   }
 
-  // 5. Missed regular classes that still need a coverup class
-  const coverupByStudent = new Map();
+  // 5. Missed regular classes that still need a coverup class. One alert per
+  // missed class (not per student) so each leftover class gets its own task.
   for (const { student, missedSession } of getAllCoverupOverview(data).needsCoverup) {
-    if (!coverupByStudent.has(student.id)) coverupByStudent.set(student.id, { student, sessions: [] });
-    coverupByStudent.get(student.id).sessions.push(missedSession);
-  }
-  for (const { student, sessions } of coverupByStudent.values()) {
-    sessions.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-    const latest = sessions[0];
     alerts.push({
-      id: `AUTO-COVERUP-${student.id}`,
+      id: `AUTO-COVERUP-${student.id}-${missedSession.id}`,
       title: `Schedule coverup for ${student.name}`,
-      detail: `${sessions.length} missed class${sessions.length === 1 ? '' : 'es'} needing coverup. Latest: ${latest.date || 'date TBD'}${
-        latest.time ? ` at ${latest.time} PKT` : ''
-      }${latest.teacher ? ` with ${latest.teacher}` : ''}.`,
+      detail: `Missed class on ${missedSession.date || 'date TBD'}${
+        missedSession.time ? ` at ${missedSession.time} PKT` : ''
+      }${missedSession.teacher ? ` with ${missedSession.teacher}` : ''} (${coverupReasonFor(missedSession)}).`,
       category: 'Attendance',
       priority: 'High',
       linkedTable: 'sessions',
-      linkedId: latest.id || '',
+      linkedId: missedSession.id || '',
       linkedName: student.name,
       targetPage: 'Attendance',
       actionLabel: 'Schedule coverup',
@@ -3110,6 +3215,8 @@ export function upsertRecord(data, table, record) {
   const existingId = record?._existing || null;
   const clean = { ...record };
   delete clean._existing;
+  const actor = clean._actor || null;
+  delete clean._actor;
 
   if (table === 'demos') {
     for (const n of [1, 2, 3]) {
@@ -3122,17 +3229,76 @@ export function upsertRecord(data, table, record) {
   const oldRecord = existingId ? next[table].find((x) => x.id === existingId) : null;
   let movedToFollowUp = false;
 
-  // Confirmed attendance is locked everywhere (forms, AI actions, bulk edits).
-  // Reopening sets reviewed: false in the same save, which is allowed.
-  if (table === 'sessions' && oldRecord?.reviewed && clean.reviewed !== false) {
-    const lockedChange = ['studentMark', 'teacherMark', 'conducted'].some(
-      (field) => clean[field] !== undefined && clean[field] !== oldRecord[field]
-    );
-    if (lockedChange) {
-      return {
-        ok: false,
-        error: 'Attendance for this class is confirmed and locked. Reopen the confirmation before editing it.',
-      };
+  if (table === 'sessions') {
+    // Validate and normalize before anything reads these values. Bad data from
+    // a form, the AI or an import used to slip through and either bypass every
+    // time check or silently vanish on the next load.
+    for (const field of ['studentMark', 'teacherMark']) {
+      if (clean[field] !== undefined && clean[field] !== '' && !MARK_SET.has(clean[field])) {
+        return {
+          ok: false,
+          error: `Invalid attendance "${clean[field]}". Choose Present, Absent or Excused.`,
+        };
+      }
+    }
+    if (clean.reviewed !== undefined) {
+      clean.reviewed = clean.reviewed === true || clean.reviewed === 'true';
+    }
+    if (clean.conducted !== undefined) {
+      clean.conducted = clean.conducted === true || clean.conducted === 'true';
+    }
+    if (clean.date) {
+      const normalizedDate = normalizeDateString(clean.date);
+      if (!normalizedDate) return { ok: false, error: 'Enter a valid class date.' };
+      clean.date = normalizedDate;
+    }
+    for (const field of ['time', 'end']) {
+      if (!clean[field]) continue;
+      const normalizedTime = normalizeTimeString(clean[field]);
+      if (!normalizedTime) {
+        return { ok: false, error: `"${clean[field]}" is not a valid time. Use HH:MM (PKT).` };
+      }
+      clean[field] = normalizedTime;
+    }
+    if (clean.duration !== undefined && clean.duration !== '') {
+      const duration = Number(clean.duration);
+      if (!Number.isFinite(duration) || duration <= 0) {
+        return { ok: false, error: 'Class duration must be a positive number of minutes.' };
+      }
+      clean.duration = Math.min(600, Math.round(duration));
+    }
+
+    // Attendance can only be recorded once the class has started. Notes,
+    // teacher or other details can still be edited on a future class.
+    const effective = { ...oldRecord, ...clean };
+    const attendanceTouched =
+      Boolean(clean.studentMark || clean.teacherMark) ||
+      clean.conducted === true ||
+      clean.reviewed === true;
+    if (attendanceTouched && !effective.cancelled && !isSessionDue(effective)) {
+      return { ok: false, error: notDueError };
+    }
+
+    // Confirmed attendance is locked everywhere (forms, AI actions, bulk
+    // edits). Reopen first, then edit in a separate save.
+    if (oldRecord?.reviewed) {
+      const lockedChange = [
+        'studentMark',
+        'teacherMark',
+        'conducted',
+        'date',
+        'time',
+        'end',
+        'teacher',
+        'cancelled',
+      ].some((field) => clean[field] !== undefined && clean[field] !== oldRecord[field]);
+      if (lockedChange) {
+        return {
+          ok: false,
+          error:
+            'Attendance for this class is confirmed and locked. Reopen the confirmation first, then edit it.',
+        };
+      }
     }
   }
 
@@ -3166,23 +3332,56 @@ export function upsertRecord(data, table, record) {
     return { ok: false, error: conflict };
   }
 
-  if (table === 'sessions' && clean.type === 'Coverup' && clean.makeupForDate && !clean.cancelled) {
+  if (table === 'sessions' && clean.type === 'Coverup' && !clean.cancelled) {
     const stu = findStudentFor(next.students, clean.student || clean.name);
     const sId = stu?.id || clean.student || '';
     const sName = stu?.name || clean.name || '';
+
+    // A linked coverup must point at a real missed class of the same student.
+    if (clean.makeupForSessionId || clean.makeupForDate) {
+      const missed = (next.sessions || []).find(
+        (ss) =>
+          ss.id !== existingId &&
+          ss.type !== 'Coverup' &&
+          (clean.makeupForSessionId
+            ? ss.id === clean.makeupForSessionId
+            : ss.date === clean.makeupForDate &&
+              isSameStudentEntity(sId, sName, ss.student, sessionStudentName(ss)))
+      );
+      if (!missed) {
+        return {
+          ok: false,
+          error: 'The missed class for this coverup could not be found. Open the student calendar and schedule it from the missed class.',
+        };
+      }
+      if (!isSameStudentEntity(sId, sName, missed.student, sessionStudentName(missed))) {
+        return { ok: false, error: 'A coverup must be for the same student as the missed class.' };
+      }
+      if (!isCoverupEligible(missed)) {
+        return {
+          ok: false,
+          error: 'That class was conducted (or has not happened yet), so it cannot be covered. Only a missed class can be rescheduled.',
+        };
+      }
+      if (clean.date && missed.date && clean.date < missed.date) {
+        return { ok: false, error: 'A coverup cannot be scheduled before the class it covers.' };
+      }
+    }
+
     const duplicateCoverup = (next.sessions || []).find(
       (ss) =>
         ss.id !== existingId &&
         !ss.cancelled &&
         ss.type === 'Coverup' &&
         !isAbsenceMark(ss.studentMark) &&
-        ss.makeupForDate === clean.makeupForDate &&
+        ((clean.makeupForSessionId && ss.makeupForSessionId === clean.makeupForSessionId) ||
+          (clean.makeupForDate && ss.makeupForDate === clean.makeupForDate)) &&
         isSameStudentEntity(sId, sName, ss.student, sessionStudentName(ss))
     );
     if (duplicateCoverup) {
       return {
         ok: false,
-        error: `A coverup class for ${clean.makeupForDate} is already scheduled on ${duplicateCoverup.date} (${duplicateCoverup.time || 'time TBD'}).`,
+        error: `A coverup class is already scheduled on ${duplicateCoverup.date} (${duplicateCoverup.time || 'time TBD'}). Cancel or reschedule it first.`,
       };
     }
   }
@@ -3272,6 +3471,30 @@ export function upsertRecord(data, table, record) {
     const prefix = prefixMap[table] || 'ID';
     saved = { ...clean, id: clean.id || genId(prefix) };
     next[table] = [saved, ...next[table]];
+  }
+
+  if (table === 'sessions') {
+    const logPatch = {};
+    for (const field of ATTENDANCE_LOG_FIELDS) {
+      if (String(saved[field] ?? '') !== String(oldRecord?.[field] ?? '')) logPatch[field] = saved[field];
+    }
+    saved.attendanceLog = attendanceLogFor(oldRecord || {}, logPatch, actor);
+    if (Object.keys(logPatch).length) saved.attendanceUpdatedAt = new Date().toISOString();
+
+    // Moving a missed class must keep its coverups linked to the new date.
+    if (oldRecord?.date && saved.date !== oldRecord.date) {
+      next.sessions = next.sessions.map((coverup) => {
+        if (coverup.type !== 'Coverup') return coverup;
+        if (!isSameStudentEntity(saved.student, saved.name, coverup.student, coverup.name)) return coverup;
+        if (coverup.makeupForSessionId === saved.id) {
+          return { ...coverup, makeupForDate: saved.date };
+        }
+        if (!coverup.makeupForSessionId && coverup.makeupForDate === oldRecord.date) {
+          return { ...coverup, makeupForDate: saved.date };
+        }
+        return coverup;
+      });
+    }
   }
 
   // Payment fields are normalized once here (plain amounts + one currency
@@ -3973,7 +4196,32 @@ export function deleteRecordSynced(data, table, row) {
   return next;
 }
 
-export function markSessionFields(data, row, patch) {
+const ATTENDANCE_LOG_FIELDS = ['studentMark', 'teacherMark', 'conducted', 'reviewed'];
+const actorLabel = (actor) => {
+  if (!actor) return 'System';
+  if (typeof actor === 'string') return actor;
+  return actor.name || actor.email || actor.role || 'System';
+};
+
+// Small, bounded audit trail kept on the session itself: who changed what and
+// when. It is part of the shared payload, so every admin sees the same history.
+function attendanceLogFor(target, patch, actor) {
+  const changes = ATTENDANCE_LOG_FIELDS.filter(
+    (field) => patch[field] !== undefined && String(patch[field]) !== String(target?.[field] ?? '')
+  );
+  const previous = Array.isArray(target?.attendanceLog) ? target.attendanceLog : [];
+  if (!changes.length) return previous;
+  const entry = {
+    at: new Date().toISOString(),
+    by: actorLabel(actor),
+    changes: changes
+      .map((field) => `${field}: ${target?.[field] || '—'} → ${patch[field] || '—'}`)
+      .join(' · '),
+  };
+  return [...previous.slice(-19), entry];
+}
+
+export function markSessionFields(data, row, patch, actor = null) {
   const next = cloneData(data);
   const stu = findStudentFor(next.students, row.student || row.name);
   if (row.template) {
@@ -3984,8 +4232,11 @@ export function markSessionFields(data, row, patch) {
       type: row.type || 'Class',
       date: row.date,
       time: row.time || '',
+      end: row.end || '',
       duration: Number(row.duration) || 30,
       teacher: row.teacher || '',
+      // Keep the link to the weekly class so later slot edits stay in sync.
+      slotId: row.slotId || '',
       studentMark: '',
       teacherMark: '',
       conducted: false,
@@ -3995,13 +4246,23 @@ export function markSessionFields(data, row, patch) {
     };
     created.conducted = resolveSessionConducted(created, patch.conducted);
     created.status = deriveSessionStatus(created);
+    created.attendanceLog = attendanceLogFor(
+      {},
+      Object.fromEntries(ATTENDANCE_LOG_FIELDS.filter((f) => created[f]).map((f) => [f, created[f]])),
+      actor
+    );
+    if (created.studentMark || created.teacherMark || created.reviewed || created.conducted) {
+      created.attendanceUpdatedAt = new Date().toISOString();
+    }
     next.sessions = [created, ...next.sessions];
     return { data: next, session: created };
   }
 
   let updatedSession = null;
   next.sessions = next.sessions.map((s) => {
-    if (s.id !== row.id) return s;
+    // Duplicate IDs (old imports) must never make one click change several
+    // classes: only the first matching session is updated.
+    if (s.id !== row.id || updatedSession) return s;
     const merged = {
       ...s,
       student: stu?.id || s.student || '',
@@ -4015,6 +4276,21 @@ export function markSessionFields(data, row, patch) {
         : undefined;
     merged.conducted = resolveSessionConducted(merged, explicitCond);
     merged.status = deriveSessionStatus(merged);
+    merged.attendanceLog = attendanceLogFor(
+      s,
+      Object.fromEntries(
+        ATTENDANCE_LOG_FIELDS.filter((f) => String(merged[f] ?? '') !== String(s[f] ?? '')).map((f) => [
+          f,
+          merged[f],
+        ])
+      ),
+      actor
+    );
+    if (merged.attendanceLog !== s.attendanceLog) {
+      // Per-record version used when two admins/tabs edit the same class:
+      // the newest edit wins instead of "whoever merged last".
+      merged.attendanceUpdatedAt = new Date().toISOString();
+    }
     updatedSession = merged;
     return merged;
   });
@@ -4022,7 +4298,27 @@ export function markSessionFields(data, row, patch) {
   return { data: next, session: updatedSession };
 }
 
-export function markSessionAttendance(data, row, field, value) {
+// An active coverup is one that is neither cancelled nor already marked
+// absent/excused. While one exists the missed class must not become payable.
+export function activeCoverupForSession(data, session) {
+  if (!session || session.type === 'Coverup') return null;
+  return (
+    (data?.sessions || []).find(
+      (c) =>
+        c.type === 'Coverup' &&
+        !c.cancelled &&
+        !isAbsenceMark(c.studentMark) &&
+        ((c.makeupForSessionId && c.makeupForSessionId === session.id) ||
+          (c.makeupForDate &&
+            c.makeupForDate === session.date &&
+            isSameStudentEntity(c.student, c.name, session.student, sessionStudentName(session))))
+    ) || null
+  );
+}
+
+const notDueError = 'This class has not started yet. Attendance can be marked after its start time.';
+
+export function markSessionAttendance(data, row, field, value, actor = null) {
   // Confirmed attendance is locked: a confirmed mark must not be silently
   // overwritten. Staff reopen the confirmation first, which is explicit.
   if (row?.reviewed && field !== 'reviewed') {
@@ -4032,17 +4328,36 @@ export function markSessionAttendance(data, row, field, value) {
       error: 'Attendance for this class is confirmed and locked. Reopen the confirmation to change it.',
     };
   }
-  const res = markSessionFields(data, row, { [field]: value });
+  if (!row?.template && !isSessionDue(row)) {
+    return { ok: false, data, error: notDueError };
+  }
+  if (!MARK_SET.has(value)) {
+    return { ok: false, data, error: 'Choose Present, Absent or Excused.' };
+  }
+  const res = markSessionFields(data, row, { [field]: value }, actor);
+  if (!res.session) {
+    return { ok: false, data, error: 'This class could not be found. Refresh the page and try again.' };
+  }
+  if (isSessionConducted(res.session) && activeCoverupForSession(data, res.session)) {
+    return {
+      ok: false,
+      data,
+      error: 'A coverup class is already scheduled for this missed class. Cancel the coverup before marking the original class conducted.',
+    };
+  }
   return { ok: true, ...res };
 }
 
-export function toggleSessionConducted(data, row) {
+export function toggleSessionConducted(data, row, actor = null) {
   if (row?.reviewed) {
     return {
       ok: false,
       data,
       error: 'Attendance for this class is confirmed and locked. Reopen the confirmation to change it.',
     };
+  }
+  if (!row?.template && !isSessionDue(row)) {
+    return { ok: false, data, error: notDueError };
   }
   if (row?.type === 'Demo') {
     return {
@@ -4052,7 +4367,7 @@ export function toggleSessionConducted(data, row) {
     };
   }
   if (isSessionConducted(row)) {
-    const res = markSessionFields(data, row, { conducted: false });
+    const res = markSessionFields(data, row, { conducted: false }, actor);
     return { ok: true, data: res.data, session: res.session, conducted: false };
   }
   if (isAbsenceMark(row?.studentMark) || isAbsenceMark(row?.teacherMark)) {
@@ -4062,23 +4377,48 @@ export function toggleSessionConducted(data, row) {
       error: 'Cannot mark class conducted while student or teacher is Absent or Excused.',
     };
   }
-  const res = markSessionFields(data, row, {
-    studentMark: 'Present',
-    teacherMark: 'Present',
-    conducted: true,
-  });
+  if (activeCoverupForSession(data, row)) {
+    return {
+      ok: false,
+      data,
+      error: 'A coverup class is already scheduled for this missed class. Cancel the coverup before marking the original class conducted.',
+    };
+  }
+  const res = markSessionFields(
+    data,
+    row,
+    {
+      studentMark: 'Present',
+      teacherMark: 'Present',
+      conducted: true,
+    },
+    actor
+  );
   return { ok: true, data: res.data, session: res.session, conducted: true };
 }
 
-export function toggleSessionReviewed(data, row) {
-  if (row.template) {
-    return markSessionFields(data, row, {
-      studentMark: row.studentMark || 'Present',
-      teacherMark: row.teacherMark || 'Present',
-      reviewed: true,
-    });
+export function toggleSessionReviewed(data, row, actor = null) {
+  if (!row) return { ok: false, data, error: 'Class not found.' };
+  if (!row.reviewed) {
+    if (!row.template && !isSessionDue(row)) {
+      return { ok: false, data, error: notDueError };
+    }
+    const needsTeacher = row.type !== 'Demo';
+    if (!MARK_SET.has(row.studentMark) || (needsTeacher && !MARK_SET.has(row.teacherMark))) {
+      return {
+        ok: false,
+        data,
+        error: needsTeacher
+          ? 'Mark both student and teacher attendance before confirming this class.'
+          : 'Mark student attendance before confirming this demo.',
+      };
+    }
   }
-  return markSessionFields(data, row, { reviewed: !row.reviewed });
+  const res = markSessionFields(data, row, { reviewed: !row.reviewed }, actor);
+  if (!res.session) {
+    return { ok: false, data, error: 'This class could not be found. Refresh the page and try again.' };
+  }
+  return { ok: true, ...res };
 }
 
 export function approveReviewSlot(data, slotRow) {
@@ -4176,8 +4516,10 @@ export function createSessionsForDate(data, date) {
 export function markAllPresentForDate(data, date, filterTeacher = '') {
   const next = cloneData(data);
   const teacherNorm = normalize(filterTeacher);
+  // Only classes that have already started: bulk marking must never mark a
+  // future class present (it would become payable before it happened).
   const rows = getDaySessions(date, next).filter(
-    (r) => !teacherNorm || normalize(r.teacher) === teacherNorm
+    (r) => (!teacherNorm || normalize(r.teacher) === teacherNorm) && isSessionDue(r)
   );
   if (!rows.length) return { data: next, updatedCount: 0 };
 
@@ -4207,12 +4549,14 @@ export function markAllPresentForDate(data, date, filterTeacher = '') {
         type: 'Class',
         date,
         time: r.time || '',
+        end: r.end || '',
         duration: Number(r.duration) || 30,
         teacher: r.teacher || '',
+        slotId: r.slotId || '',
         status: 'Recorded',
         studentMark: 'Present',
         teacherMark: 'Present',
-        conducted: true,
+        conducted: r.type !== 'Demo',
         reviewed: false,
         notes: '',
       };
@@ -4223,6 +4567,73 @@ export function markAllPresentForDate(data, date, filterTeacher = '') {
     data: next,
     updatedCount: rows.filter((r) => r.template || !r.reviewed).length,
   };
+}
+
+// Spreadsheet imports build whole rows directly, so they need the same
+// validation as the UI: valid marks, real dates/times, no duplicate IDs or
+// exact duplicate classes, no attendance on a future class, and confirmed
+// attendance stays locked.
+export function sanitizeSessionRows(existingSessions = [], incomingRows = []) {
+  const existingById = new Map((existingSessions || []).map((s) => [s.id, s]));
+  const seenIds = new Set();
+  const seenKeys = new Set();
+  const skipped = [];
+  const rows = [];
+  for (const raw of incomingRows || []) {
+    const row = raw && typeof raw === 'object' ? { ...raw } : null;
+    if (!row) continue;
+    let id = String(row.id || '').trim() || genId('S');
+    if (seenIds.has(id)) id = genId('S');
+    seenIds.add(id);
+    const date = normalizeDateString(row.date) || '';
+    const time = normalizeTimeString(row.time) || '';
+    let studentMark = MARK_SET.has(row.studentMark) ? row.studentMark : '';
+    let teacherMark = MARK_SET.has(row.teacherMark) ? row.teacherMark : '';
+    let reviewed = row.reviewed === true || row.reviewed === 'true';
+    let conducted =
+      row.conducted === true || row.conducted === 'true'
+        ? true
+        : row.conducted === false || row.conducted === 'false'
+          ? false
+          : undefined;
+    const old = existingById.get(id);
+    if (old?.reviewed) {
+      studentMark = old.studentMark;
+      teacherMark = old.teacherMark;
+      conducted = old.conducted;
+      reviewed = true;
+      row.date = old.date;
+      row.time = old.time;
+      row.end = old.end;
+      row.teacher = old.teacher;
+    }
+    const clean = {
+      ...row,
+      id,
+      date,
+      time,
+      end: normalizeTimeString(row.end) || '',
+      duration: Number(row.duration) > 0 ? Number(row.duration) : 30,
+      studentMark,
+      teacherMark,
+      reviewed,
+    };
+    if (conducted !== undefined) clean.conducted = conducted;
+    if (!old?.reviewed && (clean.studentMark || clean.teacherMark || clean.reviewed) && !isSessionDue(clean)) {
+      clean.studentMark = '';
+      clean.teacherMark = '';
+      clean.reviewed = false;
+      clean.conducted = false;
+    }
+    const key = `${normalize(clean.student || clean.name)}|${clean.date}|${clean.time}|${normalize(clean.teacher)}`;
+    if (clean.date && seenKeys.has(key)) {
+      skipped.push(clean);
+      continue;
+    }
+    seenKeys.add(key);
+    rows.push(clean);
+  }
+  return { rows, skipped };
 }
 
 function findStudentForDemo(students, demo) {
@@ -5660,21 +6071,22 @@ export function getStudentCoverupLedger(student, data) {
   const missedByCoverupId = {};
   const missedItems = [];
 
+  // One coverup may only cover one missed class. Without this a student with
+  // two missed classes on the same date would look fully covered by one.
+  const usedCoverupIds = new Set();
   for (const m of missedSessions) {
+    const matches = (c) =>
+      (c.makeupForSessionId && c.makeupForSessionId === m.id) ||
+      (!c.makeupForSessionId && c.makeupForDate && c.makeupForDate === m.date);
     const activeCoverup = coverupSessions.find(
-      (c) =>
-        !isAbsenceMark(c.studentMark) &&
-        ((c.makeupForSessionId && c.makeupForSessionId === m.id) ||
-          (c.makeupForDate && c.makeupForDate === m.date))
+      (c) => !usedCoverupIds.has(c.id) && !isAbsenceMark(c.studentMark) && matches(c)
     );
+    if (activeCoverup) usedCoverupIds.add(activeCoverup.id);
     const anyCoverup =
       activeCoverup ||
-      coverupSessions.find(
-        (c) =>
-          (c.makeupForSessionId && c.makeupForSessionId === m.id) ||
-          (c.makeupForDate && c.makeupForDate === m.date)
-      ) ||
+      coverupSessions.find((c) => !usedCoverupIds.has(c.id) && matches(c)) ||
       null;
+    if (anyCoverup) usedCoverupIds.add(anyCoverup.id);
 
     const status = activeCoverup
       ? isSessionConducted(activeCoverup)
@@ -5724,6 +6136,7 @@ export function getAllCoverupOverview(data) {
   const needsCoverup = [];
   const scheduledCoverups = [];
   const completedCoverups = [];
+  const seenCoverupIds = new Set();
 
   for (const student of (data?.students || []).filter((s) => s.status !== 'Follow-up')) {
     const ledger = getStudentCoverupLedger(student, data);
@@ -5733,12 +6146,38 @@ export function getAllCoverupOverview(data) {
       }
     }
     for (const c of ledger.coverupSessions) {
+      seenCoverupIds.add(c.id);
       const missedSession = ledger.missedByCoverupId[c.id] || null;
       if (isSessionConducted(c)) {
         completedCoverups.push({ student, coverupSession: c, missedSession });
       } else if (!isAbsenceMark(c.studentMark)) {
         scheduledCoverups.push({ student, coverupSession: c, missedSession });
       }
+    }
+  }
+
+  // Coverups whose student was removed or is no longer in the roster must not
+  // disappear from the Attendance "Coverups" view.
+  for (const c of (data?.sessions || []).filter((s) => s.type === 'Coverup')) {
+    if (seenCoverupIds.has(c.id)) continue;
+    const student =
+      findStudentFor(data?.students || [], c.student || sessionStudentName(c)) || {
+        id: c.student || '',
+        name: sessionStudentName(c),
+        status: 'Enrolled',
+        teacher: c.teacher || '',
+      };
+    const missedSession =
+      (data?.sessions || []).find(
+        (m) =>
+          m.type !== 'Coverup' &&
+          ((c.makeupForSessionId && m.id === c.makeupForSessionId) ||
+            (c.makeupForDate && m.date === c.makeupForDate))
+      ) || null;
+    if (isSessionConducted(c)) {
+      completedCoverups.push({ student, coverupSession: c, missedSession });
+    } else if (!c.cancelled && !isAbsenceMark(c.studentMark)) {
+      scheduledCoverups.push({ student, coverupSession: c, missedSession });
     }
   }
 
@@ -5978,30 +6417,27 @@ export function getStudentAttendanceCalendar(student, data, yearInput, monthInde
             return true;
           });
 
-    const hasPersistedRegular = persisted.some((s) => s.type !== 'Coverup');
-    const templates =
-      !hasPersistedRegular && matchingSlots.length > 0
-        ? [
-            {
-              id: `template-${matchingSlots[0].id}-${dateStr}`,
-              slotId: matchingSlots[0].id,
-              student: student?.id || '',
-              name: student?.name || '',
-              type: 'Class',
-              date: dateStr,
-              time: matchingSlots[0].time || student?.time || '',
-              duration: Number(matchingSlots[0].duration) || 30,
-              teacher: matchingSlots[0].teacher || student?.teacher || '',
-              studentMark: '',
-              teacherMark: '',
-              conducted: false,
-              reviewed: false,
-              status: 'Scheduled',
-              notes: '',
-              template: true,
-            },
-          ]
-        : [];
+    const templates = matchingSlots
+        .filter((slot) => !findPersistedSessionForSlotOnDate(data, slot, dateStr))
+        .map((slot) => ({
+            id: `template-${slot.id}-${dateStr}`,
+            slotId: slot.id,
+            student: student?.id || '',
+            name: student?.name || '',
+            type: 'Class',
+            date: dateStr,
+            time: slot.time || student?.time || '',
+            end: slot.end || '',
+            duration: Number(slot.duration) || 30,
+            teacher: slot.teacher || student?.teacher || '',
+            studentMark: '',
+            teacherMark: '',
+            conducted: false,
+            reviewed: false,
+            status: 'Scheduled',
+            notes: '',
+            template: true,
+          }));
 
     const sessions = [...persisted, ...templates].sort((a, b) =>
       (a.time || '').localeCompare(b.time || '')
@@ -6060,7 +6496,8 @@ export function getStudentAttendanceCalendar(student, data, yearInput, monthInde
             state = 'coverup-missed';
           } else {
             state = 'coverup-scheduled';
-            summary.pending++;
+            // A coverup booked for a future day is not pending work yet.
+            if (dateStr <= today) summary.pending++;
           }
         }
       }
@@ -6647,7 +7084,7 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
     }
 
     case 'Attendance': {
-      for (const sess of overdue.slice(0, 6)) {
+      for (const sess of overdue) {
         const name = sessionStudentName(sess);
         const missingWho = [
           !sess.studentMark ? 'Student' : '',
@@ -6690,7 +7127,7 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
         });
       }
 
-      for (const cu of coverups.needsCoverup.slice(0, 4)) {
+      for (const cu of coverups.needsCoverup) {
         push({
           id: `att-coverup-${cu.missedSession.id}`,
           severity: 'warning',

@@ -405,13 +405,30 @@ export function applyZoomAttendance(data, meeting, participants = []) {
     };
   }
 
+  // A confirmed attendance is locked: Zoom may confirm the class happened,
+  // but it must never overwrite marks an admin already confirmed.
+  if (target.reviewed) {
+    const next = patchZoomMeeting(data, meeting.id, {
+      attendanceApplied: true,
+      attendanceNote: 'Attendance was already confirmed; Zoom did not overwrite it.',
+      status: 'Ended',
+      participants,
+    });
+    return {
+      ok: true,
+      data: next,
+      summary: `Attendance for ${studentName} was already confirmed, so Zoom did not change it.`,
+      session: target,
+    };
+  }
+
   const patch = {
     studentMark: 'Present',
     teacherMark: 'Present',
     ...(isDemo ? {} : { conducted: true }),
     notes: [target.notes, note].filter(Boolean).join(' '),
   };
-  const marked = markSessionFields(data, target, patch);
+  const marked = markSessionFields(data, target, patch, { name: 'Zoom auto-attendance' });
   const next = patchZoomMeeting(marked.data, meeting.id, {
     attendanceApplied: true,
     attendanceNote: note,

@@ -9,6 +9,9 @@
 
 Last verified: **2026-12-15** — live tables present (REST probe HTTP 200);
 new authorized-only RLS pending first auto-apply (see "Apply status").
+`0003_reviewed_attendance_lock.sql` added 2026-12-18 — **not applied/verified**
+(no `SUPABASE_ACCESS_TOKEN` in this environment); it applies automatically on
+the next authorized deploy.
 
 ---
 
@@ -27,9 +30,12 @@ as the GitHub repo secret `SUPABASE_ACCESS_TOKEN`. Project ref is derived
 from `VITE_SUPABASE_URL`. All migrations are idempotent — re-running is safe.
 
 **Apply status:** ⏳ PENDING first run — token not yet configured in
-`.env.local`/CI secrets, so `0002_role_rls.sql` has not been applied to the
-live project yet. App + API gates already enforce the same rules; run
-`npm run db:apply` once the token is set and flip this line to ✅ with the date.
+`.env.local`/CI secrets, so `0002_role_rls.sql` and
+`0003_reviewed_attendance_lock.sql` have not been applied to the live project
+yet. App + API gates already enforce the same rules; run `npm run db:apply`
+once the token is set and flip this line to ✅ with the date. The reviewed
+attendance trigger in `0003` is written and documented but **unverified
+against a live database** until then.
 
 ---
 
@@ -78,14 +84,31 @@ Realtime publication `supabase_realtime` includes `academy_state`
 |---|---|---|
 | `supabase/migrations/0001_schema.sql` | Tables, helpers, authorized-only RLS, realtime publication, zoom tables + indexes | Everything (base schema) |
 | `supabase/migrations/0002_role_rls.sql` | Role-aware RLS refresh (identical policies, idempotent re-apply) | Role-based access hardening |
+| `supabase/migrations/0003_reviewed_attendance_lock.sql` | `enforce_reviewed_attendance_lock()` trigger on `academy_state`: a `reviewed` session cannot change marks/Conducted/date/time/teacher unless reopened first | Confirmed-attendance lock (server-side defense in depth) |
 
-`supabase/schema.sql` and `supabase/role-rls.sql` mirror these two files
-(kept identical). `supabase/setup.sql` = both combined for one-shot manual
-runs. `supabase/demo-view-policy.sql` is **deprecated — never run**
-(would reopen public anon reads).
+`supabase/schema.sql` and `supabase/role-rls.sql` mirror the migrations
+(kept identical; `schema.sql` now includes `0003`). `supabase/setup.sql` =
+all migrations combined for one-shot manual runs.
+`supabase/demo-view-policy.sql` is **deprecated — never run** (would reopen
+public anon reads).
+
+## Triggers on `academy_state`
+
+| Trigger | Function | Effect |
+|---|---|---|
+| `reviewed_attendance_lock` (BEFORE UPDATE) | `enforce_reviewed_attendance_lock()` | Raises `P0001` when a session that was `reviewed: true` is saved with different `studentMark`, `teacherMark`, `conducted`, `date`, `time` or `teacher` while still reviewed. Reopening (`reviewed: false`) is allowed. |
 
 ## Change history (DB-relevant, newest first)
 
+- **2026-12-18** — Confirmed-attendance lock at the database level:
+  `0003_reviewed_attendance_lock.sql` adds the
+  `enforce_reviewed_attendance_lock()` trigger on `academy_state` (blocks edits
+  to a reviewed session's marks/Conducted/date/time/teacher unless it is
+  reopened first). App + AI already enforce the same rule; the trigger covers
+  old clients, imports and direct API writes. **Not applied or verified here**
+  (no `SUPABASE_ACCESS_TOKEN`); `schema.sql`/`setup.sql` include it and it
+  applies automatically on the next authorized deploy. No table or policy
+  change.
 - **2026-12-17** — Multi-currency fees/payments: `currency` (PKR/GBP/USD/EUR/AED/SAR,
   default PKR) + optional manual `fxRateToPKR` fields on student/demo/intake
   records. Both fields live **inside the `academy_state` JSON payload** next to

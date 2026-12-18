@@ -407,6 +407,29 @@ export function canMemberViewPage(member, page, hasCloudAuth = false) {
   return hasMemberPermission(member, key, hasCloudAuth);
 }
 
+// Teacher logins only see/mark their own classes. A teacher account is linked
+// to a teacher record by portal email, Zoom email, or name.
+export function linkedTeacherNames(member, data) {
+  if (!member || member.isGuest) return [];
+  const email = lower(member.email);
+  const name = lower(member.name);
+  return (data?.teachers || [])
+    .filter(
+      (t) =>
+        (email && [t.webAccount, t.zoom].some((v) => lower(v) === email)) ||
+        (name && lower(t.name) === name)
+    )
+    .map((t) => lower(t.name))
+    .filter(Boolean);
+}
+
+export function canMemberAccessSession(member, session, data) {
+  if (!member || member.role !== 'Teacher') return true;
+  const ownNames = linkedTeacherNames(member, data);
+  if (!ownNames.length) return false;
+  return ownNames.includes(lower(session?.teacher));
+}
+
 export function canRemoveMember(actor, target) {
   if (!actor || !target || actor.isGuest) return false;
   if (target.id === actor.id) return false;

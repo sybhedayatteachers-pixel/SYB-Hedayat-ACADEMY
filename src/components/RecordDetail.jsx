@@ -1026,9 +1026,14 @@ export function RecordDetail({
         )}
 
         {/* Session Quick Marks */}
-        {table === 'sessions' && onQuickSessionMark && (
+        {table === 'sessions' && onQuickSessionMark && canAttendancePerm && (
           <div className="mt-5 space-y-2.5 rounded-xl border border-line bg-pale/60 p-3.5">
             <b className="block text-xs font-bold text-ink">Quick Attendance</b>
+            {row.reviewed && (
+              <p className="text-[11px] font-medium text-gold">
+                Confirmed attendance is locked. Reopen it from Attendance before changing marks.
+              </p>
+            )}
             {[
               ['studentMark', 'Student'],
               ['teacherMark', 'Teacher'],
@@ -1037,8 +1042,9 @@ export function RecordDetail({
                 <span className="text-xs text-muted">{label}</span>
                 <select
                   value={row[key] || ''}
+                  disabled={Boolean(row.reviewed)}
                   onChange={(e) => onQuickSessionMark(row, key, e.target.value)}
-                  className="h-8 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0"
+                  className="h-8 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <option value="">Select mark</option>
                   {['Present', 'Absent', 'Excused'].map((v) => (
@@ -1049,6 +1055,23 @@ export function RecordDetail({
                 </select>
               </div>
             ))}
+          </div>
+        )}
+
+        {table === 'sessions' && Array.isArray(row.attendanceLog) && row.attendanceLog.length > 0 && (
+          <div className="mt-3 rounded-xl border border-line bg-white p-3.5">
+            <b className="block text-xs font-bold text-ink">Attendance history</b>
+            <div className="mt-1.5 space-y-1">
+              {row.attendanceLog
+                .slice(-6)
+                .reverse()
+                .map((entry, idx) => (
+                  <p key={`${entry.at}-${idx}`} className="break-words text-[11px] text-muted">
+                    <b className="text-ink">{entry.by}</b>
+                    {entry.at ? ` · ${new Date(entry.at).toLocaleString()}` : ''} · {entry.changes}
+                  </p>
+                ))}
+            </div>
           </div>
         )}
 
@@ -1131,7 +1154,7 @@ export function RecordDetail({
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 text-brand underline underline-offset-2"
                     >
-                      {row.paymentProofLabel || 'Open payment proof'} <ExternalLink size={12} />
+                      {row.paymentProofLabel || 'Open payment link'} <ExternalLink size={12} />
                     </a>
                   ) : typeof row[key] === 'boolean' ? (
                     row[key] ? 'Yes' : 'No'

@@ -1,16 +1,37 @@
-// Self-test for the confirmed-attendance lock and cross-view guards.
+// Self-test for attendance guards: due date, confirmation lock, validation,
+// coverup links, summaries and multi-admin merge protection.
 // Run: node scripts/attendance-lock-selftest.mjs
 import assert from 'node:assert/strict';
+import { shiftDate, todayISO } from '../src/lib/constants.js';
 import {
+  activeCoverupForSession,
+  getAllCoverupOverview,
+  getDaySessions,
+  getOverdueSessions,
+  getStudentAttendanceCalendar,
+  getStudentCoverupLedger,
+  getStudentSummary,
+  getTeacherPayoutReport,
+  isCoverupEligible,
+  isSessionDue,
+  isSessionPending,
   markAllPresentForDate,
   markSessionAttendance,
+  normalizeTimeString,
+  sanitizeSessionRows,
   toggleSessionConducted,
   toggleSessionReviewed,
   upsertRecord,
 } from '../src/lib/syncEngine.js';
 import { executeAiAction } from '../src/lib/aiEngine.js';
+import { mergeAcademyData } from '../src/lib/syncMerge.js';
+import { canMemberAccessSession } from '../src/lib/permissions.js';
 
-const DATE = '2026-12-17';
+const TODAY = todayISO();
+const PAST = shiftDate(TODAY, -1);
+const FUTURE = shiftDate(TODAY, 7);
+const weekdayOf = (date) =>
+  new Date(`${date}T12:00:00`).toLocaleDateString('en', { weekday: 'long' });
 
 const session = (overrides = {}) => ({
   id: 'S1',
@@ -18,7 +39,7 @@ const session = (overrides = {}) => ({
   name: 'Ayesha Khan',
   teacher: 'Sumaira',
   type: 'Class',
-  date: DATE,
+  date: PAST,
   time: '10:00',
   duration: 30,
   studentMark: 'Present',
@@ -31,8 +52,8 @@ const session = (overrides = {}) => ({
 });
 
 const baseData = () => ({
-  students: [{ id: 'ST1', name: 'Ayesha Khan', status: 'Enrolled', teacher: 'Sumaira' }],
-  teachers: [{ id: 'T1', name: 'Sumaira', status: 'Active' }],
+  students: [{ id: 'ST1', name: 'Ayesha Khan', status: 'Enrolled', teacher: 'Sumaira', joined: '2025-01-01' }],
+  teachers: [{ id: 'T1', name: 'Sumaira', status: 'Active', webAccount: 'sumaira@example.com' }],
   sessions: [session()],
   slots: [],
   demos: [],
@@ -45,42 +66,63 @@ const baseData = () => ({
   users: [],
 });
 
-// Direct attendance handlers refuse to overwrite a confirmed class.
-{
+function testDueDates() {
+  assert.equal(isSessionDue({ date: PAST, time: '10:00' }), true);
+  assert.equal(isSessionDue({ date: FUTURE, time: '10:00' }), false);
+  assert.equal(isSessionDue({ date: TODAY, time: '10:00' }, TODAY, 9 * 60), false);
+  assert.equal(isSessionDue({ date: TODAY, time: '10:00' }, TODAY, 10 * 60), true);
+  assert.equal(isSessionDue({ date: TODAY, time: '' }), true);
+
+  const future = session({ id: 'SF', date: FUTURE, reviewed: false, conducted: false });
+  const blocked = markSessionAttendance({ ...baseData(), sessions: [future] }, future, 'studentMark', 'Present');
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /not started/i);
+  console.log('ok - future classes cannot be marked');
+}
+
+function testConfirmationLock() {
   const data = baseData();
   const res = markSessionAttendance(data, data.sessions[0], 'studentMark', 'Absent');
   assert.equal(res.ok, false);
   assert.equal(res.data.sessions[0].studentMark, 'Present');
-  console.log('ok - confirmed marks cannot be overwritten');
 
   const cond = toggleSessionConducted(data, data.sessions[0]);
   assert.equal(cond.ok, false);
   assert.equal(cond.data.sessions[0].conducted, true);
-  console.log('ok - confirmed Conducted state cannot be toggled');
+  console.log('ok - confirmed marks and Conducted state are locked');
 }
 
-// Record forms / AI update_record go through upsertRecord and are locked too.
-{
+function testUpsertReopenTwoStep() {
   const data = baseData();
-  const res = upsertRecord(data, 'sessions', { ...data.sessions[0], _existing: 'S1', studentMark: 'Absent' });
-  assert.equal(res.ok, false);
-  assert.match(res.error, /confirmed and locked/i);
-  const reopen = upsertRecord(data, 'sessions', {
+  const blocked = upsertRecord(data, 'sessions', { ...data.sessions[0], _existing: 'S1', studentMark: 'Absent' });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /Reopen/i);
+
+  const oneStep = upsertRecord(data, 'sessions', {
     ...data.sessions[0],
     _existing: 'S1',
     reviewed: false,
     studentMark: 'Absent',
   });
+  assert.equal(oneStep.ok, false, 'reopen + edit in one save must be refused');
+
+  const reopen = upsertRecord(data, 'sessions', { ...data.sessions[0], _existing: 'S1', reviewed: false });
   assert.equal(reopen.ok, true);
   assert.equal(reopen.record.reviewed, false);
-  assert.equal(reopen.record.studentMark, 'Absent');
-  console.log('ok - upsertRecord blocks edits but allows an explicit reopen+edit');
+  const edit = upsertRecord(reopen.data, 'sessions', {
+    ...reopen.record,
+    _existing: 'S1',
+    studentMark: 'Absent',
+  });
+  assert.equal(edit.ok, true);
+  assert.equal(edit.record.studentMark, 'Absent');
+  console.log('ok - record form needs Reopen first, then edit');
 }
 
-// Reopening via the Confirm button unlocks the class again.
-{
+function testReopenUnlocks() {
   const data = baseData();
   const reopened = toggleSessionReviewed(data, data.sessions[0]);
+  assert.equal(reopened.ok, true);
   assert.equal(reopened.session.reviewed, false);
   const marked = markSessionAttendance(reopened.data, reopened.data.sessions[0], 'teacherMark', 'Excused');
   assert.equal(marked.ok, true);
@@ -88,33 +130,457 @@ const baseData = () => ({
   console.log('ok - Reopen unlocks the attendance controls');
 }
 
-// Bulk "mark all present" never rewrites confirmed classes.
-{
-  const data = baseData();
-  data.sessions.push(session({ id: 'S2', reviewed: false, studentMark: '', teacherMark: '' }));
-  const res = markAllPresentForDate(data, DATE);
-  assert.equal(res.updatedCount, 1);
-  assert.equal(res.data.sessions.find((s) => s.id === 'S1').studentMark, 'Present');
-  assert.equal(res.data.sessions.find((s) => s.id === 'S2').studentMark, 'Present');
-  console.log('ok - bulk mark-all-present skips confirmed classes');
+function testConfirmRequiresMarks() {
+  const half = session({ id: 'SH', reviewed: false, teacherMark: '', conducted: false });
+  const data = { ...baseData(), sessions: [half] };
+  const refused = toggleSessionReviewed(data, half);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /both student and teacher/i);
+
+  const full = session({ id: 'SFULL', reviewed: false });
+  const ok = toggleSessionReviewed({ ...baseData(), sessions: [full] }, full);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.session.reviewed, true);
+
+  const template = {
+    id: 'template-W1',
+    template: true,
+    date: PAST,
+    time: '10:00',
+    name: 'Ayesha Khan',
+    teacher: 'Sumaira',
+    studentMark: '',
+    teacherMark: '',
+    reviewed: false,
+  };
+  const refusedTemplate = toggleSessionReviewed({ ...baseData(), sessions: [] }, template);
+  assert.equal(refusedTemplate.ok, false);
+  console.log('ok - Confirm needs both marks and never auto-fills Present');
 }
 
-// SYB Agent mark_attendance follows the same lock.
-{
+function testValidation() {
+  const data = baseData();
+  const invalidMark = upsertRecord(data, 'sessions', {
+    ...data.sessions[0],
+    _existing: 'S1',
+    reviewed: false,
+    studentMark: 'present',
+  });
+  assert.equal(invalidMark.ok, false);
+
+  const created = upsertRecord(data, 'sessions', {
+    name: 'Ayesha Khan',
+    date: PAST,
+    time: '7:30 PM',
+    studentMark: 'Present',
+    teacherMark: 'Present',
+    reviewed: 'false',
+    conducted: 'false',
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.record.time, '19:30');
+  assert.equal(created.record.reviewed, false);
+  assert.equal(created.record.conducted, false);
+
+  assert.equal(normalizeTimeString('7:30 PM'), '19:30');
+  assert.equal(normalizeTimeString('12:15 AM'), '00:15');
+  assert.equal(normalizeTimeString('12:15 PM'), '12:15');
+  console.log('ok - invalid marks are rejected and booleans/times are normalized');
+}
+
+function testDuplicateIds() {
+  const data = {
+    ...baseData(),
+    sessions: [
+      session({ id: 'DUP', reviewed: false, studentMark: '' }),
+      session({ id: 'DUP', reviewed: false, studentMark: '' }),
+    ],
+  };
+  const res = markSessionAttendance(data, data.sessions[0], 'studentMark', 'Present');
+  assert.equal(res.ok, true);
+  assert.equal(res.data.sessions[0].studentMark, 'Present');
+  assert.equal(res.data.sessions[1].studentMark, '');
+  console.log('ok - a duplicate session ID updates only one class');
+}
+
+function testHalfMarkedStaysPending() {
+  const half = session({ id: 'HALF', date: PAST, reviewed: false, teacherMark: '', conducted: false });
+  const data = { ...baseData(), sessions: [half] };
+  assert.equal(isSessionPending(half), true);
+  assert.equal(getOverdueSessions(data).some((s) => s.id === 'HALF'), true);
+  console.log('ok - half-marked classes stay pending/overdue');
+}
+
+function testBulkGuards() {
+  const future = session({ id: 'SB', date: FUTURE, reviewed: false, conducted: false, studentMark: '', teacherMark: '' });
+  const open = session({ id: 'SO', reviewed: false, studentMark: '', teacherMark: '' });
+  const data = { ...baseData(), sessions: [session(), future, open] };
+  const res = markAllPresentForDate(data, PAST);
+  assert.equal(res.updatedCount, 1);
+  assert.equal(res.data.sessions.find((s) => s.id === 'S1').studentMark, 'Present');
+  assert.equal(res.data.sessions.find((s) => s.id === 'SO').studentMark, 'Present');
+  const futureRes = markAllPresentForDate(data, FUTURE);
+  assert.equal(futureRes.updatedCount, 0);
+  assert.equal(futureRes.data.sessions.find((s) => s.id === 'SB').studentMark, '');
+  console.log('ok - bulk mark skips confirmed and future classes');
+}
+
+function testAgentGuards() {
   const data = baseData();
   const blocked = executeAiAction(
-    { action: 'mark_attendance', sessionId: 'S1', date: DATE, studentMark: 'Absent' },
+    { action: 'mark_attendance', sessionId: 'S1', date: PAST, studentMark: 'Absent' },
     data
   );
   assert.equal(blocked.ok, false);
-  const applied = executeAiAction(
-    { action: 'mark_attendance', sessionId: 'S1', date: DATE, studentMark: 'Absent', reviewed: false },
+
+  const reopened = executeAiAction(
+    { action: 'mark_attendance', sessionId: 'S1', date: PAST, reviewed: false },
     data
+  );
+  assert.equal(reopened.ok, true);
+  const applied = executeAiAction(
+    { action: 'mark_attendance', sessionId: 'S1', date: PAST, studentMark: 'Absent' },
+    reopened.data
   );
   assert.equal(applied.ok, true);
   assert.equal(applied.data.sessions[0].studentMark, 'Absent');
-  assert.equal(applied.data.sessions[0].reviewed, false);
-  console.log('ok - SYB Agent cannot edit confirmed attendance without reopening it');
+  console.log('ok - SYB Agent follows the same lock and due-date rules');
 }
 
-console.log('\nAll attendance-lock checks passed');
+function testCoverupLinks() {
+  const missed = session({ id: 'M1', reviewed: false, studentMark: '', teacherMark: '', conducted: false });
+  const data = { ...baseData(), sessions: [missed] };
+  const coverup = {
+    student: 'ST1',
+    name: 'Ayesha Khan',
+    type: 'Coverup',
+    date: FUTURE,
+    time: '12:00',
+    makeupForSessionId: 'M1',
+    makeupForDate: PAST,
+  };
+  const ok = upsertRecord(data, 'sessions', coverup);
+  assert.equal(ok.ok, true);
+  const withCoverup = { ...data, sessions: [...ok.data.sessions] };
+
+  const duplicate = upsertRecord(withCoverup, 'sessions', { ...coverup });
+  assert.equal(duplicate.ok, false);
+  assert.match(duplicate.error, /already scheduled/i);
+
+  const tooEarly = upsertRecord(data, 'sessions', {
+    ...coverup,
+    date: shiftDate(PAST, -2),
+    makeupForSessionId: 'M1',
+  });
+  assert.equal(tooEarly.ok, false);
+  assert.match(tooEarly.error, /before/i);
+
+  const conducted = session({ id: 'M2' });
+  const forConducted = upsertRecord(
+    { ...baseData(), sessions: [conducted] },
+    'sessions',
+    { ...coverup, makeupForSessionId: 'M2', makeupForDate: PAST }
+  );
+  assert.equal(forConducted.ok, false);
+  assert.match(forConducted.error, /conducted/i);
+
+  assert.ok(activeCoverupForSession(withCoverup, missed));
+  const doublePay = toggleSessionConducted(withCoverup, missed);
+  assert.equal(doublePay.ok, false);
+  assert.match(doublePay.error, /coverup/i);
+  console.log('ok - coverup links are validated and cannot double-pay');
+}
+
+function testSecondSlotVisible() {
+  const date = '2026-01-05';
+  const weekday = weekdayOf(date);
+  const data = {
+    ...baseData(),
+    slots: [
+      { id: 'W1', studentId: 'ST1', studentName: 'Ayesha Khan', teacher: 'Sumaira', weekday, time: '10:00', status: 'Active' },
+      { id: 'W2', studentId: 'ST1', studentName: 'Ayesha Khan', teacher: 'Sumaira', weekday, time: '12:00', status: 'Active' },
+    ],
+    sessions: [
+      {
+        id: 'SX',
+        student: 'ST1',
+        name: 'Ayesha Khan',
+        teacher: 'Sumaira',
+        date,
+        time: '10:00',
+        type: 'Class',
+        studentMark: 'Present',
+        teacherMark: 'Present',
+        conducted: true,
+        reviewed: true,
+      },
+    ],
+  };
+  const day = getDaySessions(date, data);
+  assert.equal(day.some((s) => s.template && s.time === '12:00'), true);
+  assert.equal(day.some((s) => s.template && s.time === '10:00'), false);
+
+  const [year, month] = date.split('-').map(Number);
+  const calendar = getStudentAttendanceCalendar(data.students[0], data, year, month - 1);
+  const dayCell = calendar.days.find((d) => d.date === date);
+  assert.equal(dayCell.sessions.filter((s) => s.template).length, 1);
+  console.log('ok - a second weekly class on the same day is not hidden');
+}
+
+function testSummaries() {
+  const data = {
+    ...baseData(),
+    sessions: [
+      session({ id: 'P1', studentMark: 'Present' }),
+      session({ id: 'C1', cancelled: true, studentMark: 'Absent', reviewed: false }),
+      session({ id: 'D1', type: 'Demo', studentMark: 'Absent', reviewed: false }),
+    ],
+  };
+  const summary = getStudentSummary(data.students[0], data);
+  assert.equal(summary.present, 1);
+  assert.equal(summary.absent, 0);
+  assert.equal(summary.attendanceRate, 100);
+
+  const futurePaid = session({ id: 'FUT', date: FUTURE, teacher: 'Sumaira' });
+  const report = getTeacherPayoutReport({ ...baseData(), sessions: [futurePaid] });
+  assert.equal(report.totals.payableClasses, 0);
+  console.log('ok - summaries ignore cancelled/demo rows and payouts ignore future classes');
+}
+
+function testCoverupOverviewOrphan() {
+  const data = {
+    ...baseData(),
+    students: [],
+    sessions: [
+      {
+        id: 'CU-ORPHAN',
+        name: 'Removed Student',
+        student: 'GONE',
+        teacher: 'Sumaira',
+        type: 'Coverup',
+        date: PAST,
+        time: '10:00',
+        studentMark: '',
+        teacherMark: '',
+      },
+    ],
+  };
+  const overview = getAllCoverupOverview(data);
+  assert.equal(overview.scheduledCoverups.some((c) => c.coverupSession.id === 'CU-ORPHAN'), true);
+  console.log('ok - coverups of removed students stay visible');
+}
+
+function testMergeProtectsReviewed() {
+  const base = { sessions: [session({ reviewed: false, studentMark: '', teacherMark: '', conducted: false })] };
+  const local = { sessions: [session({ reviewed: true, studentMark: 'Present', teacherMark: 'Present', conducted: true })] };
+  const remote = { sessions: [session({ reviewed: false, studentMark: '', teacherMark: '', conducted: false })] };
+  const merged = mergeAcademyData(base, local, remote);
+  assert.equal(merged.sessions[0].reviewed, true);
+  assert.equal(merged.sessions[0].studentMark, 'Present');
+  console.log('ok - an unconfirmed copy never overwrites confirmed attendance');
+}
+
+function testImportSanitizing() {
+  const existing = [session({ id: 'IMP', reviewed: true, studentMark: 'Present' })];
+  const incoming = [
+    session({ id: 'IMP', reviewed: true, studentMark: 'Absent' }),
+    session({ id: 'IMP', reviewed: false, studentMark: 'Present', date: shiftDate(PAST, -3), time: '11:00' }),
+    session({ id: 'NEW', date: FUTURE, time: '7:30 PM', studentMark: 'Present', teacherMark: 'Present', reviewed: true }),
+  ];
+  const { rows } = sanitizeSessionRows(existing, incoming);
+  assert.equal(rows[0].studentMark, 'Present', 'confirmed import row is preserved');
+  assert.notEqual(rows[1].id, 'IMP', 'duplicate id in the import is reassigned');
+  assert.equal(rows[2].time, '19:30');
+  assert.equal(rows[2].studentMark, '', 'future imported attendance is cleared');
+  assert.equal(rows[2].reviewed, false);
+  console.log('ok - imports are sanitized (no future marks, no duplicate IDs, confirmed preserved)');
+}
+
+function testTeacherScoping() {
+  const data = baseData();
+  const teacherMember = {
+    role: 'Teacher',
+    email: 'sumaira@example.com',
+    name: 'Sumaira',
+    permissions: { attendance: true },
+  };
+  assert.equal(canMemberAccessSession(teacherMember, { teacher: 'Sumaira' }, data), true);
+  assert.equal(canMemberAccessSession(teacherMember, { teacher: 'Someone Else' }, data), false);
+  assert.equal(canMemberAccessSession({ role: 'Admin', email: 'a@x' }, { teacher: 'Anyone' }, data), true);
+  console.log('ok - Teacher accounts are limited to their own classes');
+}
+
+function testStaleRow() {
+  const data = baseData();
+  const res = markSessionAttendance(
+    data,
+    { id: 'GONE', date: PAST, time: '10:00', name: 'Nobody' },
+    'studentMark',
+    'Present'
+  );
+  assert.equal(res.ok, false);
+  assert.match(res.error, /could not be found/i);
+  console.log('ok - marking a missing row reports an error instead of a false success');
+}
+
+function testNewestSessionEditWins() {
+  const base = {
+    sessions: [
+      session({
+        reviewed: false,
+        studentMark: '',
+        teacherMark: '',
+        conducted: false,
+        attendanceUpdatedAt: '2026-01-01T10:00:00.000Z',
+      }),
+    ],
+  };
+  const local = {
+    sessions: [
+      session({
+        reviewed: false,
+        studentMark: 'Present',
+        teacherMark: 'Present',
+        conducted: true,
+        attendanceUpdatedAt: '2026-01-01T10:05:00.000Z',
+      }),
+    ],
+  };
+  const olderRemote = {
+    sessions: [
+      session({
+        reviewed: false,
+        studentMark: 'Absent',
+        teacherMark: 'Absent',
+        conducted: false,
+        attendanceUpdatedAt: '2026-01-01T10:03:00.000Z',
+      }),
+    ],
+  };
+  assert.equal(mergeAcademyData(base, local, olderRemote).sessions[0].studentMark, 'Present');
+
+  const olderLocal = {
+    sessions: [{ ...local.sessions[0], attendanceUpdatedAt: '2026-01-01T10:02:00.000Z' }],
+  };
+  const newerRemote = {
+    sessions: [{ ...olderRemote.sessions[0], attendanceUpdatedAt: '2026-01-01T10:06:00.000Z' }],
+  };
+  const merged = mergeAcademyData(base, olderLocal, newerRemote);
+  assert.equal(merged.sessions[0].studentMark, 'Absent');
+  assert.equal(merged.sessions[0].attendanceUpdatedAt, '2026-01-01T10:06:00.000Z');
+  console.log('ok - simultaneous edits to one class keep the newest per-record edit');
+}
+
+function testAuditTrail() {
+  const data = baseData();
+  const reopened = toggleSessionReviewed(data, data.sessions[0], { name: 'Admin One' });
+  const marked = markSessionAttendance(
+    reopened.data,
+    reopened.data.sessions[0],
+    'studentMark',
+    'Absent',
+    { name: 'Admin Two' }
+  );
+  const log = marked.data.sessions[0].attendanceLog || [];
+  assert.ok(marked.data.sessions[0].attendanceUpdatedAt, 'a per-record attendance version is saved');
+  assert.ok(log.length >= 2);
+  assert.equal(log[0].by, 'Admin One');
+  assert.equal(log.at(-1).by, 'Admin Two');
+  assert.match(log.at(-1).changes, /studentMark/);
+
+  const viaForm = upsertRecord(
+    { ...baseData(), sessions: [session({ reviewed: false })] },
+    'sessions',
+    { ...session({ reviewed: false }), _existing: 'S1', studentMark: 'Excused', _actor: { name: 'Admin Three' } }
+  );
+  assert.equal(viaForm.ok, true);
+  assert.equal(viaForm.record.attendanceLog.at(-1).by, 'Admin Three');
+  console.log('ok - attendance changes keep a who/what/when history');
+}
+
+function testCoverupFollowsMissedDate() {
+  const missed = session({ id: 'M1', reviewed: false, studentMark: '', teacherMark: '', conducted: false, teacher: '' });
+  const data = { ...baseData(), sessions: [missed] };
+  const coverup = upsertRecord(data, 'sessions', {
+    student: 'ST1',
+    name: 'Ayesha Khan',
+    type: 'Coverup',
+    date: FUTURE,
+    time: '12:00',
+    makeupForSessionId: 'M1',
+    makeupForDate: PAST,
+    teacher: '',
+  });
+  assert.equal(coverup.ok, true);
+  const moved = upsertRecord(coverup.data, 'sessions', {
+    ...coverup.data.sessions.find((s) => s.id === 'M1'),
+    _existing: 'M1',
+    date: shiftDate(PAST, -2),
+  });
+  assert.equal(moved.ok, true);
+  const movedCoverup = moved.data.sessions.find((s) => s.type === 'Coverup');
+  assert.equal(movedCoverup.makeupForDate, shiftDate(PAST, -2));
+  console.log('ok - moving a missed class keeps its coverup link in sync');
+}
+
+function testSameDateLedgerPairing() {
+  const data = {
+    ...baseData(),
+    sessions: [
+      session({ id: 'M1', reviewed: false, studentMark: '', teacherMark: '', conducted: false }),
+      session({ id: 'M2', reviewed: false, studentMark: '', teacherMark: '', conducted: false, time: '12:00' }),
+      {
+        id: 'CU1',
+        student: 'ST1',
+        name: 'Ayesha Khan',
+        type: 'Coverup',
+        date: FUTURE,
+        time: '14:00',
+        makeupForDate: PAST,
+        studentMark: '',
+        teacherMark: '',
+      },
+    ],
+  };
+  const ledger = getStudentCoverupLedger(data.students[0], data);
+  assert.equal(ledger.missedItems.length, 2);
+  assert.equal(ledger.missedItems.filter((x) => x.status === 'Needs Coverup').length, 1);
+  assert.equal(ledger.missedItems.filter((x) => x.coverup).length, 1);
+  console.log('ok - one coverup is not counted for two missed classes on the same date');
+}
+
+function testCoverupEligibilityToday() {
+  assert.equal(isSessionDue({ date: TODAY, time: '10:00' }, TODAY, 9 * 60), false);
+  assert.equal(isCoverupEligible({ ...session({ reviewed: false, conducted: false }), date: FUTURE }), false);
+  console.log('ok - a class that has not started is not "missed" yet');
+}
+
+const tests = [
+  testDueDates,
+  testConfirmationLock,
+  testUpsertReopenTwoStep,
+  testReopenUnlocks,
+  testConfirmRequiresMarks,
+  testValidation,
+  testDuplicateIds,
+  testHalfMarkedStaysPending,
+  testBulkGuards,
+  testAgentGuards,
+  testCoverupLinks,
+  testSecondSlotVisible,
+  testSummaries,
+  testCoverupOverviewOrphan,
+  testMergeProtectsReviewed,
+  testImportSanitizing,
+  testTeacherScoping,
+  testStaleRow,
+  testNewestSessionEditWins,
+  testAuditTrail,
+  testCoverupFollowsMissedDate,
+  testSameDateLedgerPairing,
+  testCoverupEligibilityToday,
+];
+
+for (const test of tests) test();
+
+console.log('\nAll attendance checks passed');

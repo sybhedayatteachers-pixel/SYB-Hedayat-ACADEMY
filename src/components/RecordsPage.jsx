@@ -12,6 +12,7 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  Eye,
   FileUp,
   FlaskConical,
   GraduationCap,
@@ -30,7 +31,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { TABLES, WEEKDAYS, fmtTime, moneySummaryParts, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
+import { TABLES, WEEKDAYS, fmtTime, getPaymentLink, moneySummaryParts, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
 import {
   DEMO_DATE_FILTERS,
   buildDemoShareLink,
@@ -62,6 +63,29 @@ import {
 } from './ui.jsx';
 
 const PAGE_SIZE = 25;
+
+/**
+ * Eye button that opens a record's saved payment screenshot / receipt link
+ * (the "Payment link" field). Renders nothing when the record has no real
+ * http(s) link, so rows without one stay clean.
+ */
+function PaymentLinkButton({ record }) {
+  const url = getPaymentLink(record);
+  if (!url) return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      title="Open payment screenshot"
+      aria-label="Open payment screenshot"
+      className="inline-grid size-6 shrink-0 place-items-center rounded-md border border-brand/25 bg-mint/60 text-brand transition hover:bg-brand hover:text-white"
+    >
+      <Eye size={12} />
+    </a>
+  );
+}
 
 /**
  * Teacher-count/subjects hover card. Rendered through a portal (fixed
@@ -715,9 +739,12 @@ export function RecordsPage({
         <span key="crs" className="block break-words">{row.course || '—'}</span>,
         <CopyChip key="ph" value={row.whatsapp || row.contact} />,
         <span key="t" className="block break-words">{row.teacher || 'Unassigned'}</span>,
-        <Badge key="pay" status={row.payment || 'Pending'}>
-          {row.payment || 'Pending'}
-        </Badge>,
+        <div key="pay" className="flex flex-wrap items-center gap-1.5">
+          <Badge status={row.payment || 'Pending'}>
+            {row.payment || 'Pending'}
+          </Badge>
+          <PaymentLinkButton record={row} />
+        </div>,
         <div key="ros" className="flex flex-wrap items-center gap-1.5">
           <Badge
             status={
@@ -754,6 +781,7 @@ export function RecordsPage({
           {moneySummaryParts(row).map((part) => (
             <span key={part} className="text-xs font-medium text-muted">{part}</span>
           ))}
+          <PaymentLinkButton record={row} />
         </div>,
         <Badge key="st" status={row.status}>
           {row.status || '—'}
@@ -1603,9 +1631,23 @@ export function RecordsPage({
                         ) : null}
                         {row.plan ? <div className="min-w-0 break-words"><span className="font-semibold text-ink/70">Plan: </span>{row.plan}</div> : null}
                         {table === 'students' && (row.payment || row.fee || row.paymentAmount) ? (
-                          <div className="min-w-0 break-words">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
                             <span className="font-semibold text-ink/70">Payment: </span>
                             {[row.payment || '', ...moneySummaryParts(row)].filter(Boolean).join(' · ')}
+                            <PaymentLinkButton record={row} />
+                          </div>
+                        ) : null}
+                        {table === 'intake' && (row.payment || getPaymentLink(row)) ? (
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
+                            <span className="font-semibold text-ink/70">Payment: </span>
+                            {row.payment || 'Pending'}
+                            <PaymentLinkButton record={row} />
+                          </div>
+                        ) : null}
+                        {table === 'demos' && getPaymentLink(row) ? (
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-ink/70">Payment link: </span>
+                            <PaymentLinkButton record={row} />
                           </div>
                         ) : null}
                         {row.joined ? <div className="min-w-0 break-words"><span className="font-semibold text-ink/70">Joined: </span>{prettyDate(row.joined)}</div> : null}
