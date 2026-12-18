@@ -884,7 +884,13 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
 
               {(() => {
                 const phoneKey = ['phone', 'whatsapp', 'parentPhone', 'contact'].includes(key);
-                const dup = phoneKey && values[key] ? findDuplicatePhoneOwner(data, values[key], values._existing || values.id || '') : null;
+                const dup = phoneKey && values[key] ? findDuplicatePhoneOwner(data, values[key], {
+                  id: values._existing || values.id || '',
+                  name: values.name || values.studentName || '',
+                  sourceDemoId: values.sourceDemoId,
+                  sourceLeadId: values.sourceLeadId,
+                  demoId: values.demoId,
+                }) : null;
                 const hint =
                   dup
                     ? `This number already belongs to ${dup.name} (${dup.status || 'record'}) — please check for a duplicate`

@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createMessageQueue } from "../src/message-queue.js";
-import { cleanReplyText, extractBookingBlock } from "../src/reply-format.js";
+import { cleanReplyText, extractBookingBlock, splitReplyMessages } from "../src/reply-format.js";
 import { buildAssistantInstructions } from "../src/academy-knowledge.js";
 import { businessHoursNote, isWithinBusinessHours } from "../src/business-hours.js";
+import { statusLabel } from "../src/message-status.js";
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -84,6 +85,25 @@ test("cleanReplyText removes emojis and markdown, keeps light WhatsApp formattin
   const clean = cleanReplyText(raw);
   assert.equal(clean, "Welcome\n\n*Assalamu Alaikum*\n\n- Course one\n- Fee 3000");
   assert.ok(!/[\u{1F000}-\u{1FAFF}]/u.test(clean));
+});
+
+test("statusLabel maps Baileys codes to inbox ticks", () => {
+  assert.equal(statusLabel(undefined), "");
+  assert.equal(statusLabel(0), "", "an errored message shows no tick upgrade");
+  assert.equal(statusLabel(1), "", "pending is still the single tick");
+  assert.equal(statusLabel(2), "sent");
+  assert.equal(statusLabel(3), "delivered", "double tick once the phone receives it");
+  assert.equal(statusLabel(4), "read", "blue double tick once it is read");
+  assert.equal(statusLabel(5), "read", "played audio counts as read");
+});
+
+test("splitReplyMessages sends the intro as separate messages", () => {
+  const raw = "Message one\n\n---\n\nMessage two\n---\nMessage three";
+  assert.deepEqual(splitReplyMessages(raw), ["Message one", "Message two", "Message three"]);
+  // A single reply is one message, and inline dashes never split it.
+  assert.deepEqual(splitReplyMessages("Class is 3-4 days a week"), ["Class is 3-4 days a week"]);
+  assert.deepEqual(splitReplyMessages("one --- two"), ["one --- two"]);
+  assert.deepEqual(splitReplyMessages("---\n---"), []);
 });
 
 test("extractBookingBlock splits the visible reply and parses the booking", () => {

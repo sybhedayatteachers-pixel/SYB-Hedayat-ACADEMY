@@ -23,6 +23,18 @@ export function cleanReplyText(raw) {
 }
 
 /**
+ * Splits one AI reply into separate WhatsApp messages. The assistant puts a
+ * line containing only "---" between distinct messages (used for the 4-part
+ * new-lead introduction), so each part is delivered as its own message.
+ */
+export function splitReplyMessages(raw) {
+  return String(raw || "")
+    .split(/^\s*---\s*$/m)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+/**
  * Splits an AI reply into the text the visitor sees and an optional
  * ```academy-booking``` JSON block the bot uses to create the demo.
  * A malformed block is ignored (the visible reply is still returned).

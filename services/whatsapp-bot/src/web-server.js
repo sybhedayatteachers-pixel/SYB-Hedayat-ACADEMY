@@ -120,7 +120,7 @@ function proxyWaWebSocket(req, socket, head) {
  * Starts the HTTP server that serves the bot dashboard, the inbox API, and media.
  * @param {{ port: number, botState: any, config: any, store?: any, onLogout?: () => Promise<void>, onSend?: Function, onSendMedia?: Function, onMarkRead?: Function }} options
  */
-export function startWebServer({ port, botState, config, store, academySync, runtimeSettings, onLogout, onSend, onSendMedia, onMarkRead, onRelink, onAutoReply }) {
+export function startWebServer({ port, botState, config, store, academySync, runtimeSettings, onLogout, onSend, onSendMedia, onMarkRead, onRelink, onAutoReply, onAvatar }) {
   const dashboardToken = String(config.dashboardToken || "").trim();
 
   function isAuthorized(req, url) {
@@ -238,6 +238,29 @@ export function startWebServer({ port, botState, config, store, academySync, run
       if (!phone) return sendJson(res, 400, { ok: false, error: "A phone number is required." });
       const person = academySync?.enabled ? await academySync.findPersonByPhone(phone) : null;
       return sendJson(res, 200, { ok: true, person });
+    }
+
+    // Profile picture proxy: the WhatsApp CDN URL is short-lived and needs the
+    // session, so the bot resolves it and streams the image itself.
+    if (req.method === "GET" && url.pathname === "/api/avatar") {
+      const jid = String(url.searchParams.get("jid") || "").trim();
+      if (!jid) return sendJson(res, 400, { ok: false, error: "jid is required" });
+      if (!onAvatar) return sendJson(res, 404, { ok: false, error: "Profile pictures are not supported" });
+      try {
+        const pictureUrl = await onAvatar(jid);
+        if (!pictureUrl) return sendJson(res, 404, { ok: false, error: "No profile picture" });
+        const upstream = await fetch(pictureUrl, { signal: AbortSignal.timeout(8000) });
+        if (!upstream.ok) return sendJson(res, 404, { ok: false, error: "Profile picture unavailable" });
+        const data = Buffer.from(await upstream.arrayBuffer());
+        res.writeHead(200, {
+          "Content-Type": upstream.headers.get("content-type") || "image/jpeg",
+          "Content-Length": data.length,
+          "Cache-Control": "public, max-age=300"
+        });
+        return res.end(data);
+      } catch (err) {
+        return sendJson(res, 404, { ok: false, error: err.message || "Profile picture unavailable" });
+      }
     }
 
     if (req.method === "GET" && url.pathname === "/api/chats") {

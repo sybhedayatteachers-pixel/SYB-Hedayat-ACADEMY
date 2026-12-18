@@ -30,8 +30,9 @@ import {
 import { Badge, Button, Card, CardHeader, EmptyState, ListSkeleton, PageHeader } from './ui.jsx';
 import { usePermissions } from '../lib/permissions.js';
 import { downloadCsv } from '../lib/csvExport.js';
+import { WhatsAppText } from './WhatsAppText.jsx';
 import { buildPaymentShareText } from '../lib/constants.js';
-import { leadCoursesText, leadDemoDetailsText, leadGreetingText } from '../lib/leadMessages.js';
+import { leadCoursesText, leadDemoDetailsText, leadGreetingText, leadPaymentText } from '../lib/leadMessages.js';
 
 const API_BASE = (import.meta.env.VITE_WHATSAPP_BOT_API || '/api/whatsapp').replace(/\/+$/, '');
 const API_TOKEN = String(import.meta.env.VITE_WHATSAPP_BOT_TOKEN || '').trim();
@@ -42,11 +43,22 @@ const api = (p) => {
 };
 
 // One-click replies for the inbox, built from the same texts as Lead Messages.
+// Each reply is a toggle: clicking it inserts the text, clicking it again removes
+// exactly that text, so nothing has to be deleted by hand.
+const EXTRA_QUICK_TEXTS = {
+  zoom: 'Please install *Zoom* on your phone or computer before the demo class - we will share the meeting link before class.',
+  closing: 'JazakAllah Khair! If you have any questions, just ask. We look forward to hearing from you.',
+};
+
 const QUICK_REPLIES = [
   { label: 'Greeting', build: () => leadGreetingText() },
   { label: 'Courses', build: () => leadCoursesText() },
   { label: 'Demo details', build: () => leadDemoDetailsText() },
+  { label: 'Fee plans', build: () => leadPaymentText() },
+  { label: 'Bank details', build: () => buildPaymentShareText({ includePlans: false }) },
   { label: 'Fee + bank', build: () => buildPaymentShareText() },
+  { label: 'Zoom note', build: () => EXTRA_QUICK_TEXTS.zoom },
+  { label: 'Closing', build: () => EXTRA_QUICK_TEXTS.closing },
 ];
 
 const PERSON_KIND_LABELS = {
@@ -57,7 +69,13 @@ const PERSON_KIND_LABELS = {
   teacher: 'Teacher',
   staff: 'Academy staff',
 };
-const EMOJIS = ['😊', '👍', '🙏', '❤️', '✅', '⏰', '📚', '🎉', '🤲', '😊'];
+const EMOJIS = [
+  '😊', '🙂', '😉', '😍', '🥰', '🤗', '😅', '😴',
+  '👍', '👎', '🙏', '🤲', '👋', '☝️', '💪', '🤝',
+  '❤️', '✅', '❌', '⏰', '📅', '📚', '📖', '📝',
+  '💰', '🎓', '🎉', '✨', '⭐', '🌙', '🕌', '🕋',
+  '🔔', '📞', '✉️', '💬', '➡️', '⬅️', '🎯', '🚀',
+];
 
 function fmtTime(ts) {
   if (!ts) return '';
@@ -112,12 +130,31 @@ function prettyText(m) {
   return t;
 }
 
-function Avatar({ group = false, size = 'md' }) {
-  return (
-    <div className={`grid shrink-0 place-items-center rounded-full bg-mint text-brand ${size === 'lg' ? 'size-11' : 'size-10'}`}>
-      {group ? <Users size={17} /> : <MessageCircle size={17} />}
-    </div>
-  );
+// A message that is only emojis (WhatsApp shows those bigger).
+const EMOJI_ONLY_RE = /^(?:[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}\u{1F1E6}-\u{1F1FF}\u{20E3}\s])+$/u;
+function isEmojiOnly(text) {
+  const t = String(text || '').trim();
+  return Boolean(t) && t.length <= 24 && EMOJI_ONLY_RE.test(t);
+}
+
+function Avatar({ jid = '', group = false, size = 'md' }) {
+  const [broken, setBroken] = useState(false);
+  useEffect(() => { setBroken(false); }, [jid]);
+  const box = `grid shrink-0 place-items-center overflow-hidden rounded-full bg-mint text-brand ${size === 'lg' ? 'size-11' : 'size-10'}`;
+  if (jid && !broken) {
+    return (
+      <div className={box}>
+        <img
+          src={api(`/api/avatar?jid=${encodeURIComponent(jid)}`)}
+          alt=""
+          loading="lazy"
+          onError={() => setBroken(true)}
+          className="size-full object-cover"
+        />
+      </div>
+    );
+  }
+  return <div className={box}>{group ? <Users size={17} /> : <MessageCircle size={17} />}</div>;
 }
 
 function Ticks({ status }) {
@@ -187,6 +224,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
   const bottomRef = useRef(null);
   const fileRef = useRef(null);
   const imageRef = useRef(null);
+  const composerRef = useRef(null);
 
   const connected = status?.status === 'connected';
   const connectionState = status?.status || 'connecting';
@@ -312,9 +350,46 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: 'end' }); }, [activeJid, messages.length]);
 
+  // The composer grows with the draft (up to a cap) so the whole message stays visible while typing.
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [draft]);
+
   const targetNumber = activeChat
     ? (activeChat.number || (String(activeChat.jid).endsWith('@lid') ? activeChat.jid : jidLabel(activeChat.jid)))
     : '';
+
+  // Toggle a quick reply in the draft: insert it, or remove exactly that text again.
+  const toggleQuickReply = (q) => {
+    const text = q.build();
+    setDraft((d) => {
+      if (d.includes(text)) {
+        return d
+          .replace(text, '')
+          .replace(/\n{3,}/g, '\n\n')
+          .replace(/^\n+|\n+$/g, '');
+      }
+      const base = d.replace(/\s+$/, '');
+      return base ? `${base}\n${text}` : text;
+    });
+  };
+
+  // Insert an emoji where the cursor is (not always at the end) and keep the
+  // picker open so several can be picked in a row.
+  const insertEmoji = (emoji) => {
+    const el = composerRef.current;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    setDraft((d) => `${d.slice(0, start)}${emoji}${d.slice(end)}`);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(start + emoji.length, start + emoji.length);
+    });
+  };
 
   const sendText = async () => {
     const text = draft.trim();
@@ -581,18 +656,32 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
       )}
 
       {tab === 'inbox' && connected && (
-        <div className="grid min-h-[560px] gap-0 overflow-hidden rounded-2xl border border-line bg-white shadow-[0_2px_16px_rgba(23,77,63,0.06)] lg:h-[calc(100vh-15rem)] lg:grid-cols-[360px_minmax(0,1fr)]">
+        <div className="grid min-h-[560px] gap-0 overflow-hidden rounded-2xl border border-line bg-white shadow-[0_2px_16px_rgba(23,77,63,0.06)] lg:h-[calc(100dvh-6rem)] lg:grid-cols-[360px_minmax(0,1fr)]">
           {/* Chat list */}
-          <div className="flex min-h-0 flex-col border-b border-line lg:border-b-0 lg:border-r">
+          <div className="flex max-h-[50dvh] min-h-0 flex-col border-b border-line lg:max-h-none lg:border-b-0 lg:border-r">
             <div className="flex shrink-0 items-center gap-3 border-b border-line bg-[#f0f2f5] px-4 py-3">
               <Avatar />
               <div className="min-w-0 flex-1">
                 <b className="block break-words text-sm font-bold text-ink">WhatsApp</b>
-                <span className="block text-[10px] text-muted">Web inbox - same session as bot</span>
+                <span className="block break-words text-[10px] text-muted">Web inbox - same session as bot</span>
               </div>
-              {canExport && <Button variant="secondary" size="sm" onClick={exportChats} disabled={!chats.length}><Download size={13} /> Chats</Button>}
-              {canControl && <Button variant="secondary" size="sm" title="Import older chats (requires a new QR scan)" onClick={() => relink()} disabled={busy === 'relink'}>{busy === 'relink' ? <LoaderCircle size={14} className="animate-spin" /> : <History size={14} />} Import older</Button>}
-              {canControl && <button type="button" title="Log out WhatsApp" onClick={logout} disabled={busy === 'logout'} className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-white hover:text-danger disabled:opacity-40">{busy === 'logout' ? <LoaderCircle size={15} className="animate-spin" /> : <LogOut size={15} />}</button>}
+              <div className="flex shrink-0 items-center gap-1">
+                {canExport && (
+                  <button type="button" title="Download chat list" aria-label="Download chat list" onClick={exportChats} disabled={!chats.length} className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-white hover:text-brand disabled:opacity-40">
+                    <Download size={15} />
+                  </button>
+                )}
+                {canControl && (
+                  <button type="button" title="Import older chats (requires a new QR scan)" aria-label="Import older chats" onClick={() => relink()} disabled={busy === 'relink'} className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-white hover:text-brand disabled:opacity-40">
+                    {busy === 'relink' ? <LoaderCircle size={15} className="animate-spin" /> : <History size={15} />}
+                  </button>
+                )}
+                {canControl && (
+                  <button type="button" title="Log out WhatsApp" aria-label="Log out WhatsApp" onClick={logout} disabled={busy === 'logout'} className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-white hover:text-danger disabled:opacity-40">
+                    {busy === 'logout' ? <LoaderCircle size={15} className="animate-spin" /> : <LogOut size={15} />}
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="shrink-0 border-b border-line p-3">
@@ -620,7 +709,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                 const label = chatLabel(c);
                 return (
                   <button key={c.jid} type="button" onClick={() => setActiveJid(c.jid)} className={`flex w-full items-center gap-3 border-b border-line/60 px-3 py-3 text-left transition hover:bg-[#f0f2f5] ${active ? 'bg-mint/60' : 'bg-white'}`}>
-                    <Avatar group={isGroup(c.jid)} />
+                    <Avatar group={isGroup(c.jid)} jid={c.jid} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <b className="min-w-0 flex-1 break-words text-[13px] font-semibold text-ink">{label}</b>
@@ -630,7 +719,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                         <div className="text-[10px] text-muted">{formatPhone(c.number)}</div>
                       ) : null}
                       <div className="mt-0.5 flex items-center gap-2">
-                        <p className="min-w-0 flex-1 break-words text-[11px] text-muted">{c.lastDirection === 'out' ? '✓ ' : ''}{prettyText({ text: c.lastText, type: c.lastType }) || '-'}</p>
+                        <p className="line-clamp-2 min-w-0 flex-1 break-words text-[11px] text-muted">{c.lastDirection === 'out' ? '✓ ' : ''}{prettyText({ text: c.lastText, type: c.lastType }) || '-'}</p>
                         {c.unread > 0 && <span className="ml-auto grid size-5 shrink-0 place-items-center rounded-full bg-brand text-[10px] font-bold text-white">{c.unread}</span>}
                       </div>
                     </div>
@@ -654,12 +743,12 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
             ) : (
               <>
                 <div className="flex shrink-0 items-center gap-3 border-b border-line bg-[#f0f2f5] px-4 py-2.5">
-                  <Avatar group={isGroup(activeChat.jid)} />
+                  <Avatar group={isGroup(activeChat.jid)} jid={activeChat.jid} />
                   <div className="min-w-0 flex-1">
                     <b className="block break-words text-[13px] font-bold text-ink">{chatLabel(activeChat)}</b>
                     <span className="block break-words text-[10px] text-muted">{connected ? 'online' : 'connecting...'}{isGroup(activeChat.jid) ? ' - group' : activeChat.number ? ` - ${formatPhone(activeChat.number)}` : ''}</span>
                   </div>
-                  {canExport && <Button variant="secondary" size="sm" onClick={exportMessages} disabled={!messages.length}><Download size={13} /> Export loaded</Button>}
+                  {canExport && <Button variant="secondary" size="sm" onClick={exportMessages} disabled={!messages.length} title="Export loaded messages" aria-label="Export loaded messages"><Download size={13} /> <span className="hidden xl:inline">Export loaded</span></Button>}
                   <button type="button" title="Voice call (opens WhatsApp Web)" onClick={() => startCall('voice')} className="grid size-8 place-items-center rounded-lg text-muted hover:bg-white hover:text-brand"><Phone size={15} /></button>
                   <button type="button" title="Video call (opens WhatsApp Web)" onClick={() => startCall('video')} className="grid size-8 place-items-center rounded-lg text-muted hover:bg-white hover:text-brand"><Video size={15} /></button>
                   <button type="button" title="Refresh messages" onClick={() => load(true)} className="grid size-8 place-items-center rounded-lg text-muted hover:bg-white hover:text-brand"><RefreshCw size={15} /></button>
@@ -704,7 +793,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                               <div className="mb-0.5 text-[11px] font-bold text-brand">{m.sender}</div>
                             )}
                             <MessageMedia m={m} />
-                            {prettyText(m) && <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[#1f2c24]">{prettyText(m)}</p>}
+                            {prettyText(m) && <p className={`whitespace-pre-wrap break-words text-[#1f2c24] ${isEmojiOnly(prettyText(m)) ? 'text-2xl leading-snug' : 'text-[13px] leading-relaxed'}`}><WhatsAppText text={prettyText(m)} /></p>}
                             <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-[#667781]">
                               {fmtTime(m.ts)} {out && <Ticks status={m.status} />}
                             </div>
@@ -719,17 +808,37 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                 <div className="shrink-0 border-t border-line bg-[#f0f2f5] px-3 py-2.5">
                   <div className="mb-2 flex flex-wrap items-center gap-1.5">
                     <span className="text-[10px] font-bold uppercase tracking-widest text-muted">Quick replies</span>
-                    {QUICK_REPLIES.map((q) => (
+                    {QUICK_REPLIES.map((q) => {
+                      const active = draft.includes(q.build());
+                      return (
+                        <button
+                          key={q.label}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleQuickReply(q)}
+                          disabled={!connected || !canControl}
+                          title={active ? `Remove "${q.label}" from the message` : `Add "${q.label}" to the message`}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition disabled:opacity-40 ${
+                            active
+                              ? 'border-brand/30 bg-mint text-brand'
+                              : 'border-line bg-white text-muted hover:border-brand/30 hover:bg-mint hover:text-brand'
+                          }`}
+                        >
+                          {active && <Check size={11} />}
+                          {q.label}
+                        </button>
+                      );
+                    })}
+                    {draft.trim() ? (
                       <button
-                        key={q.label}
                         type="button"
-                        onClick={() => setDraft((d) => (d.trim() ? `${d}\n${q.build()}` : q.build()))}
-                        disabled={!connected || !canControl}
-                        className="rounded-full border border-line bg-white px-2.5 py-1 text-[10px] font-semibold text-muted transition hover:border-brand/30 hover:bg-mint hover:text-brand disabled:opacity-40"
+                        onClick={() => setDraft('')}
+                        title="Clear the whole message"
+                        className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold text-muted transition hover:bg-white hover:text-danger"
                       >
-                        {q.label}
+                        <X size={11} /> Clear
                       </button>
-                    ))}
+                    ) : null}
                   </div>
                   {attachment && (
                     <div className="mb-2 flex items-center gap-2 rounded-xl border border-line bg-white p-2">
@@ -746,10 +855,12 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                     </div>
                   )}
                   {emojiOpen && (
-                    <div className="mb-2 flex flex-wrap gap-1 rounded-xl border border-line bg-white p-2">
-                      {EMOJIS.map((e, i) => (
-                        <button key={`${e}-${i}`} type="button" onClick={() => { setDraft((d) => `${d}${e}`); setEmojiOpen(false); }} className="rounded-lg px-2 py-1 text-lg hover:bg-pale">{e}</button>
-                      ))}
+                    <div className="mb-2 max-h-32 overflow-y-auto overscroll-contain rounded-xl border border-line bg-white p-2">
+                      <div className="grid grid-cols-8 gap-1 sm:grid-cols-10">
+                        {EMOJIS.map((e, i) => (
+                          <button key={`${e}-${i}`} type="button" title={e} aria-label={`Insert ${e}`} onClick={() => insertEmoji(e)} className="rounded-lg py-1 text-lg leading-none hover:bg-pale">{e}</button>
+                        ))}
+                      </div>
                     </div>
                   )}
                   <div className="flex items-end gap-2 rounded-xl bg-white px-2 py-1.5 shadow-sm">
@@ -759,13 +870,14 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                     <input ref={imageRef} type="file" accept="image/*" hidden onChange={(e) => pickFile(e.target.files?.[0])} />
                     <input ref={fileRef} type="file" hidden onChange={(e) => pickFile(e.target.files?.[0])} />
                     <textarea
+                      ref={composerRef}
                       value={draft}
                       onChange={(e) => setDraft(e.target.value)}
                       onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); attachment ? sendAttachment() : sendText(); } }}
                       rows={1}
                       placeholder={connected ? 'Type a message' : 'Connect WhatsApp first...'}
                       disabled={!connected || !canControl}
-                      className="max-h-24 min-h-[36px] flex-1 resize-none bg-transparent py-2 text-[13px] text-ink outline-none placeholder:text-muted disabled:opacity-50"
+                      className="max-h-32 min-h-[36px] flex-1 resize-none overflow-y-auto bg-transparent py-2 text-[13px] text-ink outline-none placeholder:text-muted disabled:opacity-50"
                     />
                     <button
                       type="button"

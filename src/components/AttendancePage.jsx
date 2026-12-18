@@ -560,59 +560,75 @@ export function AttendancePage({
 
         {/* 7-day selector strip */}
         {(view === 'Day' || view === 'Week') && (
-          <div className="grid grid-cols-7 gap-1 border-b border-line bg-pale/50 px-2.5 py-2.5 sm:gap-2 sm:px-4 sm:py-3">
-            {weekDates.map((d) => {
-              const r = getDaySessions(d, data);
-              const t = tally(r);
-              const active = d === date;
-              const isToday = d === today;
-              return (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => {
-                    setDate(d);
-                    setView('Day');
-                  }}
-                  className={`flex min-w-0 flex-col items-center justify-center rounded-xl border px-1 py-1.5 text-center transition sm:px-2 sm:py-2 ${
-                    active
-                      ? 'border-brand bg-mint/70 shadow-xs'
-                      : 'border-line bg-white hover:border-brand/30'
-                  }`}
-                >
-                  <span className="text-[9px] font-semibold uppercase tracking-wide text-muted sm:text-[10px] sm:tracking-wider">
-                    {new Date(`${d}T12:00:00`).toLocaleDateString('en', { weekday: 'short' })}
-                  </span>
-                  <b className={`mt-0.5 font-display text-xs font-bold sm:text-sm ${isToday ? 'text-gold' : 'text-ink'}`}>
-                    {new Date(`${d}T12:00:00`).getDate()}
-                  </b>
-                  <span className="mt-0.5 text-[9px] font-medium text-brand-2 sm:text-[10px]">
-                    {r.length ? `${t.present}/${r.length}` : '—'}
-                  </span>
-                </button>
-              );
-            })}
+          <div className="border-b border-line bg-pale/50 px-2.5 py-2.5 sm:px-4 sm:py-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+              <span className="text-[10px] font-bold uppercase tracking-widest text-muted">This week</span>
+              <span className="text-[10px] font-medium text-muted">Pick a date to see its attendance</span>
+            </div>
+            <div className="grid grid-cols-7 gap-1 sm:gap-2">
+              {weekDates.map((d) => {
+                const r = getDaySessions(d, data);
+                const t = tally(r);
+                const active = d === date;
+                const isToday = d === today;
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    aria-pressed={active}
+                    title={`View attendance for ${prettyDate(d)}`}
+                    onClick={() => {
+                      setDate(d);
+                      setView('Day');
+                    }}
+                    className={`flex min-w-0 flex-col items-center justify-center rounded-xl border px-1 py-1.5 text-center transition sm:px-2 sm:py-2 ${
+                      active
+                        ? 'border-brand bg-mint/70 shadow-xs ring-1 ring-brand/30'
+                        : 'border-line bg-white hover:border-brand/30'
+                    }`}
+                  >
+                    <span className="text-[9px] font-semibold uppercase tracking-wide text-muted sm:text-[10px] sm:tracking-wider">
+                      {new Date(`${d}T12:00:00`).toLocaleDateString('en', { weekday: 'short' })}
+                    </span>
+                    <b className={`mt-0.5 font-display text-xs font-bold sm:text-sm ${isToday ? 'text-gold' : 'text-ink'}`}>
+                      {new Date(`${d}T12:00:00`).getDate()}
+                    </b>
+                    <span className="mt-0.5 text-[9px] font-medium text-brand-2 sm:text-[10px]">
+                      {r.length ? `${t.present}/${r.length}` : '—'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
         {/* DAY VIEW */}
         {view === 'Day' && (
           <>
-            <div className="grid grid-cols-2 gap-2.5 border-b border-line p-4 sm:grid-cols-5">
-              {[
-                ['Total Classes', stats.total, 'text-ink'],
-                ['Present', stats.present, 'text-brand'],
-                ['Absent', stats.absent, 'text-danger'],
-                ['Excused', stats.excused, 'text-gold'],
-                ['Pending', stats.pending, 'text-gold'],
-              ].map(([label, val, cls]) => (
-                <div key={label} className="rounded-xl border border-line bg-pale/60 px-3 py-2.5">
-                  <span className="block text-[10px] font-bold uppercase tracking-wider text-muted">
-                    {label}
-                  </span>
-                  <b className={`mt-1 block font-display text-xl font-bold ${cls}`}>{val}</b>
-                </div>
-              ))}
+            <div className="border-b border-line bg-white px-4 py-3.5">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-muted">
+                  <ListChecks size={12} /> Summary · {prettyDate(date)}
+                </span>
+                <span className="text-[10px] font-medium text-muted">Selected date</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                {[
+                  { label: 'Total Classes', value: stats.total, tone: 'border-brand/20 bg-[#edf2f2] text-brand-2', dot: 'bg-brand-2' },
+                  { label: 'Present', value: stats.present, tone: 'border-brand/30 bg-mint/70 text-brand', dot: 'bg-brand' },
+                  { label: 'Absent', value: stats.absent, tone: 'border-danger/25 bg-danger/10 text-danger', dot: 'bg-danger' },
+                  { label: 'Excused', value: stats.excused, tone: 'border-gold/30 bg-[#fdf4e4] text-gold', dot: 'bg-gold' },
+                  { label: 'Pending', value: stats.pending, tone: 'border-line bg-pale text-muted', dot: 'bg-muted' },
+                ].map((item) => (
+                  <div key={item.label} className={`rounded-xl border px-3 py-2.5 ${item.tone}`}>
+                    <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider opacity-80">
+                      <i className={`size-1.5 rounded-full ${item.dot}`} /> {item.label}
+                    </span>
+                    <b className="mt-1 block font-display text-2xl font-bold leading-none">{item.value}</b>
+                  </div>
+                ))}
+              </div>
             </div>
             {stats.total > 0 && (
               <div className="border-b border-line px-4 py-3 align-middle">
@@ -998,6 +1014,7 @@ export function AttendancePage({
                 <button
                   key={d}
                   type="button"
+                  title={`View attendance for ${prettyDate(d)}`}
                   onClick={() => {
                     setDate(d);
                     setView('Day');
@@ -1020,8 +1037,11 @@ export function AttendancePage({
                     <span className="text-danger">{t.absent}A</span>
                     <span className="text-gold">{t.pending} Pending</span>
                   </div>
-                  <small className="text-[11px] text-muted">
-                    {r.length} class{r.length === 1 ? '' : 'es'}
+                  <small className="flex items-center justify-between gap-2 text-[11px] text-muted">
+                    <span>
+                      {r.length} class{r.length === 1 ? '' : 'es'}
+                    </span>
+                    <span className="font-semibold text-brand">Open →</span>
                   </small>
                 </button>
               );

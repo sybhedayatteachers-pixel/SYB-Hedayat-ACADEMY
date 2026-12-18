@@ -58,6 +58,10 @@ async function main() {
     onMarkRead: (jid) => {
       store.markRead(jid);
     },
+    onAvatar: async (jid) => {
+      if (!botHandle) return "";
+      return botHandle.getAvatar(jid);
+    },
     onRelink: async () => {
       if (!botHandle) throw new Error("Bot not started");
       return botHandle.relink();

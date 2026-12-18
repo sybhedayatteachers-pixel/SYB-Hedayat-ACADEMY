@@ -161,8 +161,8 @@ const Sidebar = memo(function Sidebar({
               {userDisplayName[0]?.toUpperCase()}
             </div>
             <div className={`min-w-0 flex-1 ${collapsed ? 'lg:hidden' : ''}`}>
-              <b className="block break-words text-xs font-semibold text-ink">{userDisplayName}</b>
-              <span className="block break-all text-[10px] text-muted">{email || 'Administrator'}</span>
+              <b className="block break-words text-xs font-semibold leading-tight text-ink">{userDisplayName}</b>
+              <span className="block break-words text-[10px] leading-tight text-muted">{email || 'Administrator'}</span>
             </div>
             {authUser ? (
               <button

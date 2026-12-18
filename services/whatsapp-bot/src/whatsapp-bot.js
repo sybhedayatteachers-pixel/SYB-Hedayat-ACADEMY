@@ -14,7 +14,8 @@ import { generateAiReply } from "./ai-client.js";
 import { extractMessageText, shouldReplyToMessage, unwrapMessageContent } from "./message-filter.js";
 import { buildAssistantInstructions } from "./academy-knowledge.js";
 import { createMessageQueue } from "./message-queue.js";
-import { cleanReplyText, extractBookingBlock } from "./reply-format.js";
+import { cleanReplyText, extractBookingBlock, splitReplyMessages } from "./reply-format.js";
+import { statusLabel } from "./message-status.js";
 import { businessHoursNote } from "./business-hours.js";
 
 function delay(ms) {
@@ -107,6 +108,10 @@ function describeMessage(msg) {
  */
 export async function startWhatsAppBot(config, botState, store, academySync = null, runtimeSettings = null) {
   const processedMessageIds = new Set();
+  // Profile picture URLs change rarely; cache them (including "no picture")
+  // so the inbox can poll avatars without hitting WhatsApp for every chat.
+  const avatarCache = new Map(); // jid -> { url, at }
+  const AVATAR_TTL_MS = 10 * 60 * 1000;
   botState?.setAutoReply?.(config.autoReply !== false);
   const logger = pino({ level: "silent" });
   let currentSock = null;
@@ -275,6 +280,7 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
       media,
       mediaMime: info.mime,
       fileName: info.fileName,
+      status: fromMe ? statusLabel(msg.status) : "",
       read
     });
   }
@@ -508,24 +514,40 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
         }
 
         const { visible, booking } = extractBookingBlock(reply);
-        const cleanReply = cleanReplyText(visible);
-        if (!cleanReply) return;
+        // A reply may contain several separate WhatsApp messages (the 4-part
+        // introduction) separated by a line with only "---".
+        const parts = splitReplyMessages(visible)
+          .map((part) => cleanReplyText(part))
+          .filter(Boolean);
+        if (!parts.length) return;
 
-        const sent = await sock.sendMessage(remoteJid, { text: cleanReply }, { quoted: msg });
-        await setPresence("paused");
-        log("info", `[OUT] ${remoteJid}: ${cleanReply}`);
-        if (store) {
-          store.addMessage({
-            jid: queueJid,
-            id: sent?.key?.id,
-            fromMe: true,
-            ts: Date.now(),
-            type: "text",
-            text: cleanReply,
-            sender: "Bot",
-            read: true
-          });
+        for (let index = 0; index < parts.length; index += 1) {
+          if (index > 0) {
+            // Send each intro message separately, like a person typing.
+            await delay(900);
+            await setPresence("composing");
+          }
+          const partText = parts[index];
+          const sent = await sock.sendMessage(
+            remoteJid,
+            { text: partText },
+            index === 0 ? { quoted: msg } : undefined
+          );
+          log("info", `[OUT] ${remoteJid}: ${partText}`);
+          if (store) {
+            store.addMessage({
+              jid: queueJid,
+              id: sent?.key?.id,
+              fromMe: true,
+              ts: Date.now(),
+              type: "text",
+              text: partText,
+              sender: "Bot",
+              read: true
+            });
+          }
         }
+        await setPresence("paused");
         if (booking) {
           await handleBooking(sock, booking, queueJid);
         }
@@ -676,9 +698,25 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
       for (const u of updates || []) {
         const jid = u.key?.remoteJid;
         const id = u.key?.id;
-        const code = u.update?.status;
-        if (!jid || !id || code == null) continue;
-        const label = code >= 4 ? "read" : code >= 3 ? "delivered" : code >= 2 ? "sent" : "";
+        const label = statusLabel(u.update?.status);
+        if (!jid || !id || !label) continue;
+        store?.setMessageStatus(jid, id, label);
+      }
+    });
+
+    // Delivery and read receipts arrive here, not on messages.update: this is
+    // what turns the single tick into the double (delivered) and blue (read) ticks.
+    sock.ev.on("message-receipt.update", (updates) => {
+      for (const u of updates || []) {
+        const jid = u.key?.remoteJid;
+        const id = u.key?.id;
+        if (!jid || !id) continue;
+        const receipt = u.receipt || {};
+        const label = receipt.readTimestamp || receipt.playedTimestamp
+          ? "read"
+          : receipt.receiptTimestamp
+            ? "delivered"
+            : "";
         if (label) store?.setMessageStatus(jid, id, label);
       }
     });
@@ -717,6 +755,7 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
           type: "text",
           text: cleanText,
           sender: "You",
+          status: statusLabel(sent?.status) || "sent",
           read: true
         });
       }
@@ -766,6 +805,7 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
           media: savedName,
           mediaMime: mime,
           fileName: fileName || "",
+          status: statusLabel(sent?.status) || "sent",
           read: true
         });
       }
@@ -775,6 +815,20 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
     markRead(jid) {
       store?.markRead(jid);
       return { ok: true };
+    },
+    async getAvatar(jid) {
+      const key = String(jid || "").trim();
+      if (!key || !currentSock) return "";
+      const hit = avatarCache.get(key);
+      if (hit && Date.now() - hit.at < AVATAR_TTL_MS) return hit.url;
+      let url = "";
+      try {
+        url = await currentSock.profilePictureUrl(key, "image");
+      } catch {
+        url = "";
+      }
+      avatarCache.set(key, { url: url || "", at: Date.now() });
+      return url || "";
     },
     setAutoReply(enabled) {
       const value = Boolean(enabled);

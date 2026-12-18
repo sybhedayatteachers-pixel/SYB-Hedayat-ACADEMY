@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +30,7 @@ function baseConfig(extra = {}) {
   };
 }
 
-async function boot(config) {
+async function boot(config, extra = {}) {
   const store = createWhatsAppStore(silentLogger);
   const runtimeSettings = createRuntimeSettings(store.DATA_DIR, silentLogger);
   const botState = createBotState();
@@ -44,6 +45,7 @@ async function boot(config) {
     store,
     academySync,
     runtimeSettings,
+    ...extra,
   });
   const base = `http://127.0.0.1:${server.address().port}`;
   return { server, base, store, runtimeSettings };
@@ -120,5 +122,34 @@ test("an optional dashboard token protects the API", async () => {
     assert.equal(health.status, 200);
   } finally {
     server.close();
+  }
+});
+
+test("avatar proxy streams the profile picture and falls back for missing ones", async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const imageServer = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "image/png" });
+    res.end(png);
+  });
+  await new Promise((resolve) => imageServer.listen(0, "127.0.0.1", resolve));
+  const imageUrl = `http://127.0.0.1:${imageServer.address().port}/dp.png`;
+
+  const { server, base } = await boot(baseConfig(), {
+    onAvatar: async (jid) => (jid === "923001234567@s.whatsapp.net" ? imageUrl : ""),
+  });
+  try {
+    const missingJid = await getJson(base, "/api/avatar");
+    assert.equal(missingJid.status, 400);
+
+    const noPicture = await getJson(base, "/api/avatar?jid=923009999999@s.whatsapp.net");
+    assert.equal(noPicture.status, 404);
+
+    const ok = await fetch(`${base}/api/avatar?jid=${encodeURIComponent("923001234567@s.whatsapp.net")}`);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await ok.arrayBuffer()), png);
+  } finally {
+    server.close();
+    imageServer.close();
   }
 });

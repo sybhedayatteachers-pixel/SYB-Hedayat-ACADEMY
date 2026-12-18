@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  Activity,
   AlertTriangle,
+  CheckCheck,
   CheckCircle2,
+  Copy,
   Link2,
   LoaderCircle,
   LogOut,
@@ -20,6 +23,7 @@ import {
   Download,
 } from 'lucide-react';
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader } from './ui.jsx';
+import { WhatsAppText } from './WhatsAppText.jsx';
 import { usePermissions } from '../lib/permissions.js';
 import { downloadCsv } from '../lib/csvExport.js';
 
@@ -50,6 +54,23 @@ function fmtTs(ts) {
   }
 }
 
+function fmtLogTs(ts) {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleString('en-PK', {
+      timeZone: 'Asia/Karachi',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+  } catch {
+    return ts;
+  }
+}
+
 function jidLabel(jid) {
   if (!jid) return '';
   return String(jid).replace(/@s\.whatsapp\.net$/i, '').replace(/@lid$/i, '').replace(/@g\.us$/i, ' (group)');
@@ -70,6 +91,17 @@ function chatTitle(m) {
   return jidLabel(m.jid) || 'WhatsApp chat';
 }
 
+// Sub-tabs keep the page short: every section is one click away instead of a
+// long scroll.
+const BOT_TABS = [
+  { key: 'overview', label: 'Bot', icon: Wifi },
+  { key: 'messages', label: 'Messages', icon: MessageCircle },
+  { key: 'bookings', label: 'Demo bookings', icon: CalendarPlus },
+  { key: 'connection', label: 'Connection', icon: QrCode },
+  { key: 'activity', label: 'Activity', icon: Activity },
+  { key: 'help', label: 'Help', icon: Link2 },
+];
+
 export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
   const { canEdit, canManageStaff, member } = usePermissions();
   const [data, setData] = useState(null);
@@ -81,6 +113,10 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
   const [bookings, setBookings] = useState([]);
   const [testNumber, setTestNumber] = useState('');
   const [testMessage, setTestMessage] = useState('');
+  const [tab, setTab] = useState('overview');
+  const [logFilter, setLogFilter] = useState('All');
+  const [msgFilter, setMsgFilter] = useState('All');
+  const autoTabbedRef = useRef(false);
   const esRef = useRef(null);
 
   const canControl = canEdit || canManageStaff;
@@ -294,6 +330,49 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
   }, [recent, data?.recentMessages]);
   const autoReplyEnabled = data?.autoReplyEnabled !== false;
   const logs = useMemo(() => (data?.logs || []).slice().reverse().slice(0, 30), [data?.logs]);
+
+  const visibleMessages = useMemo(
+    () => recentMessages.filter((m) => msgFilter === 'All' || (m.direction === 'out' ? 'Sent' : 'Received') === msgFilter),
+    [recentMessages, msgFilter]
+  );
+  const visibleLogs = useMemo(
+    () => logs.filter((l) => logFilter === 'All' || String(l.level || 'info') === logFilter),
+    [logs, logFilter]
+  );
+
+  // When the bot is not connected, open Connection first - it is the only thing
+  // an admin needs to act on then. Runs once so it never steals a chosen tab.
+  useEffect(() => {
+    if (autoTabbedRef.current || !data) return;
+    autoTabbedRef.current = true;
+    if (data.status !== 'connected') setTab('connection');
+  }, [data]);
+
+  const copyLogs = async () => {
+    const text = visibleLogs.map((l) => `[${(l.level || 'info').toUpperCase()}] ${fmtTs(l.ts)} ${l.message}`).join('\n');
+    if (!text) { onNotify?.('There are no logs to copy.'); return; }
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify?.('Activity logs copied.');
+    } catch {
+      onNotify?.('Could not copy the logs.');
+    }
+  };
+
+  const downloadLogs = () => {
+    if (!visibleLogs.length) { onNotify?.('There are no logs to download.'); return; }
+    const text = visibleLogs.map((l) => `[${(l.level || 'info').toUpperCase()}] ${l.ts || ''} ${l.message}`).join('\n');
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `SYB-whatsapp-activity-${new Date().toISOString().slice(0, 10)}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onNotify?.('Activity logs downloaded.');
+  };
   const exportBookings = () => {
     const exported = downloadCsv(`SYB-whatsapp-demo-bookings-${new Date().toISOString().slice(0, 10)}.csv`, bookings.map((b) => ({
       Name: b.name, Phone: b.whatsapp || b.contact, Course: b.course, Age: b.age, Country: b.country,
@@ -322,6 +401,9 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
               <span className={`size-1.5 rounded-full ${connected ? 'bg-brand' : data?.status === 'qr' ? 'bg-gold' : 'bg-muted'}`} />
               {tone.label}
             </span>
+            <Button variant="secondary" size="sm" onClick={() => go?.('WhatsApp Inbox')}>
+              <MessageCircle size={14} /> Open Inbox
+            </Button>
             <Button variant="secondary" size="sm" onClick={() => load()} disabled={loading && !data}>
               <RefreshCw size={14} className={loading && !data ? 'animate-spin' : ''} />
               Refresh
@@ -343,8 +425,32 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
         </div>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-[420px_minmax(0,1fr)]">
-        <Card className="overflow-hidden">
+      <div className="flex flex-wrap gap-1 rounded-xl border border-line bg-white p-1" role="tablist" aria-label="WhatsApp bot sections">
+        {BOT_TABS.map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.key;
+          const badge = t.key === 'bookings' ? bookings.length : t.key === 'messages' ? (connected ? recentMessages.length : 0) : 0;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(t.key)}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-bold transition ${active ? 'bg-brand text-white shadow-xs' : 'text-muted hover:bg-pale hover:text-ink'}`}
+            >
+              <Icon size={14} />
+              {t.label}
+              {badge > 0 && (
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${active ? 'bg-white/20 text-white' : 'bg-mint text-brand'}`}>{badge}</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="grid gap-4">
+        <Card className={`overflow-hidden xl:max-w-[560px] ${tab === 'connection' ? '' : 'hidden'}`}>
           <CardHeader
             title="WhatsApp Login"
             sub={connected ? 'Your WhatsApp is connected and ready.' : 'Scan the QR code with WhatsApp Business.'}
@@ -436,7 +542,7 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
         </Card>
 
         <div className="space-y-4">
-          <Card>
+          <Card className={tab === 'overview' ? '' : 'hidden'}>
             <CardHeader title="Bot Details" sub="Live service information from the Oracle server." />
             <div className="grid gap-3 p-4 sm:grid-cols-2 sm:p-5">
               <div className="rounded-xl border border-line bg-pale/50 p-3">
@@ -469,7 +575,7 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
             </div>
           </Card>
 
-          <Card>
+          <Card className={tab === 'overview' ? '' : 'hidden'}>
             <CardHeader
               title="Auto Reply"
               sub={autoReplyEnabled ? 'The bot answers new WhatsApp messages itself.' : 'Paused - new messages will wait for you in the Inbox.'}
@@ -486,7 +592,7 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
             </div>
           </Card>
 
-          <Card>
+          <Card className={tab === 'overview' ? '' : 'hidden'}>
             <CardHeader
               title="Message Queue"
               sub="Every WhatsApp message waits here and is answered - nothing is skipped, even in a big burst."
@@ -508,7 +614,7 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
             </div>
           </Card>
 
-          <Card>
+          <Card className={tab === 'bookings' ? '' : 'hidden'}>
               <CardHeader
                 title="New demo bookings from WhatsApp"
                 sub="Review every booking detail, then add it to Demos when ready."
@@ -541,7 +647,7 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
               )}
           </Card>
 
-          <Card>
+          <Card className={tab === 'messages' ? '' : 'hidden'}>
             <CardHeader
               title="Send Test Message"
               sub="Send a quick WhatsApp message from the connected number."
@@ -579,28 +685,37 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
         </div>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-2">
-        <Card className="min-w-0">
+      <div className="grid gap-4">
+        <Card className={`min-w-0 ${tab === 'messages' ? '' : 'hidden'}`}>
           <CardHeader title="Recent Messages" sub="Latest incoming and outgoing WhatsApp messages." action={<div className="flex flex-wrap items-center gap-2"><Badge status="Active">{connected ? recentMessages.length : 0}</Badge><Button variant="secondary" size="sm" onClick={exportRecent} disabled={!connected || !recentMessages.length}><Download size={13} /> Export CSV</Button></div>} />
-          <div className="max-h-[420px] overflow-y-auto p-3 sm:p-4">
+          <div className="border-b border-line px-4 py-2">
+            <div className="flex flex-wrap gap-1.5">
+              {['All', 'Received', 'Sent'].map((f) => (
+                <button key={f} type="button" onClick={() => setMsgFilter(f)} className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${msgFilter === f ? 'bg-brand text-white' : 'bg-pale text-muted hover:bg-mint hover:text-brand'}`}>{f}</button>
+              ))}
+            </div>
+          </div>
+          <div className="max-h-[520px] overflow-y-auto bg-[#efeae2] p-3 sm:p-4">
             {!connected ? (
               <EmptyState icon={MessageCircle} title="Messages are hidden" sub="Connect WhatsApp to see recent messages. A logged-out session shows no history." />
-            ) : recentMessages.length === 0 ? (
-              <EmptyState icon={MessageCircle} title="No messages yet" sub="New WhatsApp messages will appear here." />
+            ) : visibleMessages.length === 0 ? (
+              <EmptyState icon={MessageCircle} title="No messages" sub={recentMessages.length ? 'No messages match this filter.' : 'New WhatsApp messages will appear here.'} />
             ) : (
-              <div className="space-y-2">
-                {recentMessages.map((m, idx) => {
+              <div className="space-y-1.5">
+                {visibleMessages.map((m, idx) => {
                   const out = m.direction === 'out';
                   return (
-                    <div key={`${m.ts}-${idx}`} className={`rounded-xl border px-3 py-2.5 ${out ? 'border-brand/15 bg-mint/40' : 'border-line bg-white'}`}>
-                      <div className="flex flex-wrap items-center gap-2 text-[10px]">
-                        <span className={`rounded-md px-1.5 py-0.5 font-bold ${out ? 'bg-brand/10 text-brand' : 'bg-pale text-muted'}`}>
-                          {out ? 'Sent' : 'Received'}
-                        </span>
-                        <button type="button" onClick={() => go?.('WhatsApp Inbox')} className="font-medium text-brand hover:underline"><span>{chatTitle(m)}</span>{m.chatNumber ? <span className="ml-1.5 text-muted">{formatPhone(m.chatNumber)}</span> : null}</button>
-                        <span className="ml-auto text-muted">{fmtTs(m.ts)}</span>
+                    <div key={`${m.ts}-${idx}`} className={`flex ${out ? 'justify-end' : 'justify-start'}`}>
+                      <div className={`max-w-[88%] rounded-lg px-3 py-2 shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${out ? 'rounded-tr-none bg-[#d9fdd3]' : 'rounded-tl-none bg-white'}`}>
+                        <div className="mb-0.5 flex flex-wrap items-baseline gap-2">
+                          <button type="button" onClick={() => go?.('WhatsApp Inbox')} className="break-words text-[11px] font-bold text-[#128c7e] hover:underline">{chatTitle(m) || 'WhatsApp chat'}</button>
+                          {m.chatNumber && <span className="text-[10px] text-[#667781]">{formatPhone(m.chatNumber)}</span>}
+                        </div>
+                        <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-[#1f2c24]"><WhatsAppText text={m.text || `[${m.type || 'message'}]`} /></p>
+                        <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-[#667781]">
+                          {fmtTs(m.ts)} {out && <CheckCheck size={12} className={m.status === 'read' ? 'text-sky-500' : ''} />}
+                        </div>
                       </div>
-                      <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-ink">{m.text}</p>
                     </div>
                   );
                 })}
@@ -609,31 +724,35 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
           </div>
         </Card>
 
-        <Card className="min-w-0">
-          <CardHeader title="Activity Log" sub="Connection and bot activity from the server." action={<Badge status="Active">{logs.length}</Badge>} />
-          <div className="max-h-[420px] overflow-y-auto p-3 sm:p-4">
-            {logs.length === 0 ? (
-              <EmptyState icon={ShieldCheck} title="No activity yet" sub="Bot activity will appear here." />
-            ) : (
-              <div className="space-y-2">
-                {logs.map((l, idx) => (
-                  <div key={`${l.ts}-${idx}`} className="rounded-xl border border-line bg-pale/40 px-3 py-2">
-                    <div className="flex flex-wrap items-center gap-2 text-[10px]">
-                      <span className={`rounded-md px-1.5 py-0.5 font-bold ${l.level === 'error' ? 'bg-danger/10 text-danger' : l.level === 'warn' ? 'bg-[#f7f1e5] text-gold' : 'bg-mint text-brand'}`}>
-                        {(l.level || 'info').toUpperCase()}
-                      </span>
-                      <span className="ml-auto text-muted">{fmtTs(l.ts)}</span>
-                    </div>
-                    <p className="mt-1 text-xs leading-relaxed text-ink">{l.message}</p>
-                  </div>
-                ))}
-              </div>
-            )}
+        <Card className={`min-w-0 ${tab === 'activity' ? '' : 'hidden'}`}>
+          <CardHeader
+            title="Activity Log"
+            sub="System events from the WhatsApp bot service."
+            action={<div className="flex flex-wrap items-center gap-2"><Badge status="Active">{visibleLogs.length}</Badge><Button variant="secondary" size="sm" onClick={copyLogs}><Copy size={13} /> Copy</Button><Button variant="secondary" size="sm" onClick={downloadLogs}><Download size={13} /> Download</Button></div>}
+          />
+          <div className="p-4 sm:p-5">
+            <div className="mb-3 flex flex-wrap gap-1.5">
+              {[['All', 'All'], ['error', 'Errors'], ['warn', 'Warnings'], ['info', 'Info']].map(([value, label]) => (
+                <button key={value} type="button" onClick={() => setLogFilter(value)} className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${logFilter === value ? 'bg-brand text-white' : 'bg-pale text-muted hover:bg-mint hover:text-brand'}`}>{label}</button>
+              ))}
+            </div>
+            <div className="max-h-[460px] overflow-y-auto rounded-xl border border-[#1d2b24] bg-[#0f1712] p-3 font-mono text-[11.5px] leading-relaxed text-[#c7d6cc]">
+              {visibleLogs.length === 0 ? (
+                <div className="px-1 py-6 text-center text-[#7f958a]">{logs.length ? 'No log lines match this filter.' : 'No activity yet. The bot will write here when it starts.'}</div>
+              ) : visibleLogs.map((l, idx) => (
+                <div key={`${l.ts}-${idx}`} className="flex flex-wrap items-start gap-x-3 gap-y-0.5 border-b border-white/5 px-1 py-1.5 last:border-0">
+                  <span className="shrink-0 text-[#6f857a]">{fmtLogTs(l.ts)}</span>
+                  <span className={`shrink-0 font-bold ${l.level === 'error' ? 'text-[#ff8f8f]' : l.level === 'warn' ? 'text-[#e8c46b]' : 'text-[#7fd7a9]'}`}>{(l.level || 'info').toUpperCase()}</span>
+                  <span className="min-w-0 break-words text-[#d5e2d9]">{l.message}</span>
+                </div>
+              ))}
+            </div>
+            <p className="mt-2 text-[11px] text-muted">Logs live in the bot service memory and reset when it restarts.</p>
           </div>
         </Card>
       </div>
 
-      <Card>
+      <Card className={tab === 'help' ? '' : 'hidden'}>
         <CardHeader
           title="How this is connected"
           sub="The WhatsApp service runs on the Oracle server. This website controls and shows it safely."

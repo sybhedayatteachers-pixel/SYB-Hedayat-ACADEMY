@@ -62,7 +62,50 @@ export function normalizePhoneDigits(phone) {
   return digits;
 }
 
-export function findDuplicatePhoneOwner(data, phone, excludeId = '') {
+// The same person is often stored more than once (demo -> student -> lead), so
+// linked records are grouped together before flagging a shared phone number.
+const PERSON_LINK_FIELDS = ['sourceDemoId', 'sourceLeadId', 'demoId'];
+
+const linkIdsOf = (record) => {
+  const ids = new Set();
+  for (const field of PERSON_LINK_FIELDS) {
+    const value = String(record?.[field] || '').trim();
+    if (value) ids.add(value);
+  }
+  return ids;
+};
+
+const nameTokens = (name) =>
+  String(name || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+
+// Two names describe the same person when they are equal after normalizing, or
+// when the first name matches exactly and a later part shares at least four
+// leading letters (a spelling variant like "Ayesha Hurrien" / "Ayesha Hurrain",
+// never two clearly different people).
+export function looksLikeSamePersonName(a, b) {
+  const ta = nameTokens(a);
+  const tb = nameTokens(b);
+  if (!ta.length || !tb.length) return false;
+  if (normalize(a) === normalize(b)) return true;
+  if (ta[0] !== tb[0]) return false;
+  const [ra, rb] = [ta.slice(1), tb.slice(1)];
+  if (!ra.length || !rb.length) return false;
+  return ra.every((x) =>
+    rb.some((y) => x === y || (x.length >= 4 && y.length >= 4 && x.slice(0, 4) === y.slice(0, 4)))
+  );
+}
+
+// `exclude` is either the edited record's id (legacy) or a descriptor
+// `{ id, name, sourceDemoId, sourceLeadId, demoId }`. The person's own records
+// (the edited record, records linked to it, or records with the same name) are
+// never reported as a duplicate of themselves.
+export function findDuplicatePhoneOwner(data, phone, exclude = '') {
+  const self = typeof exclude === 'string' ? { id: exclude } : exclude || {};
+  const selfId = String(self.id || '');
+  const selfLinks = linkIdsOf(self);
   const digits = normalizePhoneDigits(phone);
   if (digits.length < 7) return null;
   const same = (v) => normalizePhoneDigits(v) === digits;
@@ -73,9 +116,16 @@ export function findDuplicatePhoneOwner(data, phone, excludeId = '') {
     ['intake', (r) => r.whatsapp || r.phone || r.contact],
     ['teachers', (r) => r.whatsapp || r.phone || r.contact],
   ];
+  const isSamePerson = (r) => {
+    const id = String(r.id || '');
+    if (selfId && id === selfId) return true;
+    if (id && selfLinks.has(id)) return true;
+    if (selfId && linkIdsOf(r).has(selfId)) return true;
+    return looksLikeSamePersonName(self.name, r.name || r.person || r.title);
+  };
   for (const [key, pick] of collections) {
     for (const r of data?.[key] || []) {
-      if (excludeId && r.id === excludeId) continue;
+      if (isSamePerson(r)) continue;
       if (same(pick(r))) {
         return {
           collection: key,
@@ -86,6 +136,5 @@ export function findDuplicatePhoneOwner(data, phone, excludeId = '') {
       }
     }
   }
-  void normalize;
   return null;
 }

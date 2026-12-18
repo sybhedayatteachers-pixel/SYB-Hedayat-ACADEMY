@@ -5543,7 +5543,7 @@ function App() {
         )}
 
         {/* Active Page Body */}
-        <div className="mx-auto max-w-[1440px] px-4 pb-32 pt-5 sm:px-7 sm:pt-7 lg:pb-24">
+        <div className={`mx-auto max-w-[1440px] px-4 pt-5 sm:px-7 sm:pt-7 ${page === 'WhatsApp Inbox' ? 'pb-6 lg:pb-8' : 'pb-32 lg:pb-24'}`}>
           <SyncStatusBanner
             backendAvailable={Boolean(backend)}
             authReady={authState.ready}
