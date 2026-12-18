@@ -24,6 +24,7 @@ import {
   Card,
   CardHeader,
   EmptyState,
+  FormSection,
   ModalShell,
   PageHeader,
   StatCard,
@@ -698,95 +699,108 @@ export function ReschedulePage({
           }
         >
           <form id="reschedule-form" onSubmit={submitForm} className="space-y-3.5">
-            {modal.mode === 'schedule' && studentNeeds.length > 1 && (
-              <label className="block text-xs font-semibold text-ink">
-                Missed class to cover
-                <select
-                  value={form.missedId}
-                  onChange={(e) => {
-                    const next = studentNeeds.find((r) => r.missedSession?.id === e.target.value);
-                    setForm((f) => ({
-                      ...f,
-                      missedId: e.target.value,
-                      time: next?.missedSession?.time || f.time,
-                    }));
-                  }}
-                  className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
-                >
-                  {studentNeeds.map((r) => (
-                    <option key={r.id} value={r.missedSession?.id}>
-                      {prettyDate(r.missedSession?.date)} · {r.reason}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            {modal.mode === 'schedule' && (
+              <FormSection
+                title="Missed class"
+                desc="The regular class this coverup replaces."
+                tone="brand"
+                icon={ClipboardList}
+              >
+                {studentNeeds.length > 1 && (
+                  <label className="block text-xs font-semibold text-ink sm:col-span-2">
+                    Missed class to cover
+                    <select
+                      value={form.missedId}
+                      onChange={(e) => {
+                        const next = studentNeeds.find((r) => r.missedSession?.id === e.target.value);
+                        setForm((f) => ({
+                          ...f,
+                          missedId: e.target.value,
+                          time: next?.missedSession?.time || f.time,
+                        }));
+                      }}
+                      className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+                    >
+                      {studentNeeds.map((r) => (
+                        <option key={r.id} value={r.missedSession?.id}>
+                          {prettyDate(r.missedSession?.date)} · {r.reason}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {selectedMissed && (
+                  <div className="rounded-xl border border-line bg-white/70 p-3 text-xs sm:col-span-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <UserRound size={14} className="text-muted" />
+                      <b className="break-words text-ink">{selectedMissed.student?.name}</b>
+                      <Badge status="Coverup Needed">{selectedMissed.reason}</Badge>
+                    </div>
+                    <p className="mt-1 break-words text-muted">
+                      Missed {prettyDate(selectedMissed.missedSession?.date)}
+                      {selectedMissed.missedSession?.time ? ` · ${fmtTime(selectedMissed.missedSession.time)}` : ''}
+                      {selectedMissed.missedSession?.teacher ? ` · ${selectedMissed.missedSession.teacher}` : ''}
+                    </p>
+                  </div>
+                )}
+              </FormSection>
             )}
 
-            {modal.mode === 'schedule' && selectedMissed && (
-              <div className="rounded-xl border border-line bg-pale/50 p-3 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <UserRound size={14} className="text-muted" />
-                  <b className="break-words text-ink">{selectedMissed.student?.name}</b>
-                  <Badge status="Coverup Needed">{selectedMissed.reason}</Badge>
-                </div>
-                <p className="mt-1 break-words text-muted">
-                  Missed {prettyDate(selectedMissed.missedSession?.date)}
-                  {selectedMissed.missedSession?.time ? ` · ${fmtTime(selectedMissed.missedSession.time)}` : ''}
-                  {selectedMissed.missedSession?.teacher ? ` · ${selectedMissed.missedSession.teacher}` : ''}
-                </p>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block text-xs font-semibold text-ink">
-                Teacher
-                <select
-                  value={form.teacher}
-                  onChange={(e) => setForm((f) => ({ ...f, teacher: e.target.value }))}
-                  className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
-                >
-                  <option value="">Select a teacher</option>
-                  {teacherOptions.map((name) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
-                  ))}
-                  {form.teacher && !teacherOptions.includes(form.teacher) && (
-                    <option value={form.teacher}>{form.teacher}</option>
-                  )}
-                </select>
-              </label>
-              <label className="block text-xs font-semibold text-ink">
-                Date
-                <input
-                  type="date"
-                  value={form.date}
-                  onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))}
-                  className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
-                />
-              </label>
-              <label className="block text-xs font-semibold text-ink">
-                Start time (PKT)
-                <input
-                  type="time"
-                  value={form.time}
-                  onChange={(e) => setForm((f) => ({ ...f, time: e.target.value }))}
-                  className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
-                />
-              </label>
-              <label className="block text-xs font-semibold text-ink">
-                Notes (optional)
-                <input
-                  value={form.notes}
-                  onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
-                  placeholder="e.g. Student asked for a weekend coverup"
-                  className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
-                />
-              </label>
-            </div>
+            <FormSection
+              title="Coverup timing"
+              desc="Teacher, date and time for the makeup class. A free 1-hour window is required."
+              tone="violet"
+              icon={CalendarClock}
+            >
+            <label className="block text-xs font-semibold text-ink">
+              Teacher
+              <select
+                value={form.teacher}
+                onChange={(e) => setForm((f) => ({ ...f, teacher: e.target.value }))}
+                className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+              >
+                <option value="">Select a teacher</option>
+                {teacherOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+                {form.teacher && !teacherOptions.includes(form.teacher) && (
+                  <option value={form.teacher}>{form.teacher}</option>
+                )}
+              </select>
+            </label>
+            <label className="block text-xs font-semibold text-ink">
+              Date
+              <input
+                type="date"
+                value={form.date}
+                onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))}
+                className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-ink">
+              Start time (PKT)
+              <input
+                type="time"
+                value={form.time}
+                onChange={(e) => setForm((f) => ({ ...f, time: e.target.value }))}
+                className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-ink">
+              Notes (optional)
+              <input
+                value={form.notes}
+                onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
+                placeholder="e.g. Student asked for a weekend coverup"
+                className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+              />
+            </label>
 
             {availableTeachers.length > 0 && (
-              <div className="rounded-xl border border-line p-3">
+              <div className="rounded-xl border border-line bg-white/70 p-3 sm:col-span-2">
                 <p className="text-[11px] font-bold uppercase tracking-wide text-muted">
                   Available teachers for this time
                 </p>
@@ -811,6 +825,7 @@ export function ReschedulePage({
                 </div>
               </div>
             )}
+            </FormSection>
 
             {formError && (
               <p

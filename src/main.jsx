@@ -35,6 +35,8 @@ import {
   LogOut,
   Mail,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   PhoneCall,
   Plus,
   RotateCcw,
@@ -68,6 +70,7 @@ import {
   parseDemoHash,
   readDemoLinkFromLocation,
 } from './lib/demoFilters.js';
+import { pageFromHash, pageSlug } from './lib/pageRoutes.js';
 import { toDemoViewRow } from './lib/demoView.js';
 import {
   addTaskChecklistItem,
@@ -897,6 +900,22 @@ function App() {
   };
   const [paletteIndex, setPaletteIndex] = useState(0);
   const [mobileMenu, setMobileMenu] = useState(false);
+  // Collapsible desktop sidebar (icon rail). A UI preference only, remembered
+  // on this device like the other view settings.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem('syb_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('syb_sidebar_collapsed', sidebarCollapsed ? '1' : '0');
+    } catch {
+      // UI preference only — never academy data
+    }
+  }, [sidebarCollapsed]);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -1242,8 +1261,16 @@ function App() {
           if (!cloudWritableRef.current) {
             return { ok: false, error: 'Not connected to the shared database yet.' };
           }
+          // Always persist the newest in-memory state: a queued save may hold
+          // an older snapshot than the data a realtime update just produced,
+          // and writing it would silently undo the newer changes.
+          const latest = dataRef.current || payload;
+          if (cloudBaseRef.current?.payload && deepEqual(latest, cloudBaseRef.current.payload)) {
+            setSync('All changes saved');
+            return { ok: true };
+          }
           setSync('Saving…');
-          const result = await writeCloud(payload);
+          const result = await writeCloud(latest);
           if (result.ok) {
             retryCountRef.current = 0;
             setCloudError('');
@@ -1262,7 +1289,7 @@ function App() {
             const base = cloudBaseRef.current;
             const decision = decideSaveFailure({
               current: dataRef.current,
-              attempted: payload,
+              attempted: latest,
               base,
               retry: Boolean(result.retry),
             });
@@ -2188,7 +2215,7 @@ function App() {
       setMobileMenu(false);
       setNotifOpen(false);
     });
-    const slug = p.toLowerCase().replaceAll(' ', '-');
+    const slug = pageSlug(p);
     if (p === 'Demos') {
       const nextHash = buildDemoShareLink({
         origin: location.origin,
@@ -2316,31 +2343,6 @@ function App() {
   // once the real member is available instead of being silently dropped.
   const appliedHashRef = useRef({ hash: '', accessKey: '' });
   useEffect(() => {
-    const known = [
-      'Dashboard',
-      'Tasks',
-      'Events',
-      'Schedule',
-      'Attendance',
-      'Issues',
-      'Enrollment Intake',
-      'Leads',
-      'Demos',
-      'Follow-ups',
-      'Students',
-      'Courses',
-      'Payment Details',
-      'Lead Messages',
-      'Student Links',
-      'Teachers',
-      'Teacher Payouts',
-      'Zoom Accounts',
-      'Zoom Meetings',
-      'Staff Access',
-      'WhatsApp Inbox',
-      'WhatsApp Bot',
-      'Settings',
-    ];
     const applyHash = () => {
       const hash = location.hash;
       if (!hash) return;
@@ -2359,32 +2361,14 @@ function App() {
           demoQuery: parsed.query,
         };
       } else {
-        const raw = hash.slice(1).toLowerCase();
-        if (!raw) return;
-        if (raw === 'daily-schedule') {
-          target = 'Schedule';
-          options = { scheduleTab: 'Daily' };
-        } else if (raw === 'weekly-schedule') {
-          target = 'Schedule';
-          options = { scheduleTab: 'Weekly' };
-        } else if (raw === 'class-schedule') {
-          target = 'Schedule';
-          options = { scheduleTab: 'Slots' };
-        } else {
-          const titleCase = raw
-            .split('-')
-            .map((x) => (x[0] ? x[0].toUpperCase() + x.slice(1) : ''))
-            .join(' ');
-          const map = {
-            Overview: 'Dashboard',
-            'Student Intake': 'Enrollment Intake',
-            'Zoom Accounts': 'Zoom Accounts',
-            'User Management': 'Staff Access',
-          };
-          target = map[titleCase] || titleCase;
-        }
+        // Canonical page <-> hash mapping (pageRoutes.js) so every page,
+        // including multi-word ones such as "Follow-ups" or "WhatsApp Inbox",
+        // reopens exactly where the admin refreshed.
+        const route = pageFromHash(hash);
+        if (!route) return;
+        target = route.page;
+        options = route.options;
       }
-      if (!known.includes(target)) return;
       // A deep link can arrive before the member row is ready. Leave the hash
       // unapplied so this effect retries when the real role is known.
       if (!canMemberViewPage(member, target, hasCloudAuth)) return;
@@ -5201,6 +5185,7 @@ function App() {
           backend={backend}
           mobileMenu={mobileMenu}
           setMobileMenu={setMobileMenu}
+          collapsed={sidebarCollapsed}
           setHistoryOpen={setHistoryOpen}
           enterLogin={enterLogin}
           canViewPage={canViewPage}
@@ -5208,7 +5193,11 @@ function App() {
       </Suspense>
 
       {/* Main Content */}
-      <main className="min-h-screen lg:ml-60">
+      <main
+        className={`min-h-screen transition-[margin] duration-200 ${
+          sidebarCollapsed ? 'lg:ml-16' : 'lg:ml-60'
+        }`}
+      >
         {/* Top Bar */}
         <header className="sticky top-0 z-10 flex h-14 items-center justify-between border-b border-line bg-white/95 px-4 backdrop-blur-xs sm:h-16 sm:px-7">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -5221,6 +5210,17 @@ function App() {
               aria-expanded={mobileMenu}
             >
               <Menu size={19} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              className="hidden size-8 place-items-center rounded-lg text-muted transition hover:bg-pale hover:text-ink lg:grid"
+              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-controls="primary-navigation"
+              aria-expanded={!sidebarCollapsed}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
             </button>
             <div className="flex items-center gap-1.5 text-xs text-muted">
               <span className="hidden sm:inline">SYB Hedayat</span>
@@ -5279,7 +5279,7 @@ function App() {
               title="Copy direct page link"
               aria-label="Copy direct page link"
               onClick={async () => {
-                const url = `${location.origin}${location.pathname}#${page.toLowerCase().replaceAll(' ', '-')}`;
+                const url = `${location.origin}${location.pathname}#${pageSlug(page)}`;
                 try {
                   await navigator.clipboard.writeText(url);
                   setToast('Direct page link copied');

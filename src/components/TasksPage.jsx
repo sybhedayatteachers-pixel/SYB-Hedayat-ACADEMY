@@ -630,7 +630,7 @@ export function TasksPage({
           value={stats.done}
           delta="Resolved tasks"
           icon={CheckCircle2}
-          tint="mint"
+          tint="emerald"
           onClick={() => {
             setView('Board');
             setShowDone(true);

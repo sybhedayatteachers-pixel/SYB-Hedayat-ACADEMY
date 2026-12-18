@@ -13,6 +13,9 @@ import qrcode from "qrcode-terminal";
 import { generateAiReply } from "./ai-client.js";
 import { extractMessageText, shouldReplyToMessage, unwrapMessageContent } from "./message-filter.js";
 import { buildAssistantInstructions } from "./academy-knowledge.js";
+import { createMessageQueue } from "./message-queue.js";
+import { cleanReplyText, extractBookingBlock } from "./reply-format.js";
+import { businessHoursNote } from "./business-hours.js";
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -94,31 +97,6 @@ function describeMessage(msg) {
   };
 }
 
-const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu;
-
-function cleanReplyText(raw) {
-  let text = String(raw || "");
-  // Headings -> plain lines (WhatsApp has no markdown headings).
-  text = text.replace(/^#{1,6}\s+/gm, "");
-  // No emojis anywhere in bot replies.
-  text = text.replace(EMOJI_RE, "");
-  return text.replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
-}
-
-function extractBookingBlock(raw) {
-  const text = String(raw || "");
-  const match = text.match(/```academy-booking\s*([\s\S]*?)```/i);
-  if (!match) return { visible: text, booking: null };
-  const visible = text.replace(match[0], "").trim();
-  try {
-    const parsed = JSON.parse(match[1].trim());
-    if (parsed && typeof parsed === "object") return { visible, booking: parsed };
-  } catch {
-    // Malformed booking block - ignore it and keep the visible reply.
-  }
-  return { visible, booking: null };
-}
-
 /**
  * Starts the WhatsApp Business socket client, records every chat/message for
  * the web inbox, and answers incoming text messages with the AI assistant.
@@ -127,8 +105,7 @@ function extractBookingBlock(raw) {
  * @param {object} [store] - persistent chat store (from createWhatsAppStore)
  * @returns {Promise<object>} control handle
  */
-export async function startWhatsAppBot(config, botState, store, academySync = null) {
-  const perChatQueues = new Map();
+export async function startWhatsAppBot(config, botState, store, academySync = null, runtimeSettings = null) {
   const processedMessageIds = new Set();
   botState?.setAutoReply?.(config.autoReply !== false);
   const logger = pino({ level: "silent" });
@@ -140,6 +117,15 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
     else if (level === "error") console.error(msg);
     else console.log(msg);
   };
+
+  // One shared queue for every chat: a burst of messages is answered one by
+  // one, in order per chat, and nothing is ever dropped. Other chats keep
+  // moving while a busy chat waits its turn.
+  const messageQueue = createMessageQueue({
+    concurrency: Math.max(1, Number(config.queueConcurrency) || 2),
+    onError: (err) => log("error", `[QUEUE] ${err?.message || err}`),
+    onStats: (stats) => botState?.setQueueStats?.(stats),
+  });
 
   const jidToNumber = (jid) => {
     const s = String(jid || "");
@@ -293,14 +279,20 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
     });
   }
 
-  async function buildConversationContext(sock, msg, canonicalJid, userText) {
-    const limit = Math.max(2, Number(config.maxHistoryMessages) || 20);
+  async function buildConversationContext(sock, msg, canonicalJid) {
+    const limit = Math.max(2, Number(config.maxHistoryMessages) || 30);
     let history = [];
     if (store) {
-      const stored = store.getMessages(canonicalJid, limit + 1);
-      const prior = stored.slice(0, Math.max(0, stored.length - 1)).slice(-limit);
-      history = prior
+      // Old messages of this same chat, oldest first. The message being
+      // answered right now is removed (it is sent separately as the new user
+      // message), and messages that arrived while this one waited in the
+      // queue are still useful context.
+      const currentId = msg?.key?.id || "";
+      const stored = store.getMessages(canonicalJid, limit + 10);
+      history = stored
+        .filter((m) => (currentId ? m.id !== currentId : true))
         .filter((m) => String(m.text || "").trim())
+        .slice(-limit)
         .map((m) => ({ role: m.fromMe ? "assistant" : "user", text: String(m.text) }));
     }
     let personContext = "";
@@ -311,7 +303,12 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
       try {
         const person = await academySync.findPersonByPhone(phone);
         if (person) {
-          personContext = "\n\nPERSON CONTEXT (only for THIS conversation - their own details, never share with anyone else): " + JSON.stringify(person);
+          personContext =
+            "\n\nPERSON CONTEXT (this person's own record only - use it to know who they are and reply to their kind, never share it with anyone else): " +
+            JSON.stringify(person) +
+            "\nReply to them according to their kind (" +
+            person.kind +
+            "). Do not send the new-lead course/fee intro to an existing student, demo, lead, teacher or staff member.";
         }
       } catch {
         personContext = "";
@@ -320,7 +317,7 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
     let summaryContext = "";
     if (academySync?.enabled) {
       try {
-        summaryContext = "\n\nACADEMY LIVE SUMMARY (counts only): " + await academySync.getSummaryForPrompt();
+        summaryContext = "\n\nACADEMY PUBLIC FACTS (safe to share - no internal numbers): " + await academySync.getSummaryForPrompt();
       } catch {
         summaryContext = "";
       }
@@ -330,13 +327,23 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
       buildAssistantInstructions(),
       personContext,
       summaryContext,
+      businessHoursNote(config.businessHoursStart, config.businessHoursEnd),
     ].filter(Boolean).join("\n\n");
     return { history, composedPrompt };
   }
 
   async function notifyAdmins(sock, lines) {
-    const numbers = Array.isArray(config.adminNotifyNumbers) ? config.adminNotifyNumbers : [];
-    if (!numbers.length || !sock) return;
+    // Dashboard settings win; otherwise the .env numbers are used.
+    const runtimeNumbers = runtimeSettings?.get?.().adminNotifyNumbers || [];
+    const numbers = runtimeNumbers.length
+      ? runtimeNumbers
+      : Array.isArray(config.adminNotifyNumbers)
+        ? config.adminNotifyNumbers
+        : [];
+    if (!numbers.length || !sock) {
+      log("info", "[NOTIFY] No admin number configured (ADMIN_NOTIFY_NUMBERS) - no WhatsApp alert sent.");
+      return;
+    }
     const text = lines.filter(Boolean).join("\n");
     for (const number of numbers) {
       try {
@@ -348,7 +355,7 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
     }
   }
 
-  async function handleBooking(sock, booking, canonicalJid, remoteJid) {
+  async function handleBooking(sock, booking, canonicalJid) {
     const phone = jidToNumber(canonicalJid) || "";
     const record = {
       name: String(booking.name || "").trim(),
@@ -369,30 +376,67 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
       log("error", "[BOOKING] Ignored booking block without name/date");
       return;
     }
+    const demoLine = `- ${record.name}${record.course ? ` - ${record.course}` : ""} on ${record.date}${record.time ? ` at ${record.time} PKT` : ""}${record.plan ? ` (${record.plan})` : ""}`;
+
     let saved = null;
+    let issue = "";
+    let conflict = null;
     if (academySync?.enabled) {
       try {
         const res = await academySync.createLeadAndDemo(record, { note: "Booked on WhatsApp" });
-        if (res?.ok) saved = res;
-        else log("error", `[BOOKING] Academy save failed: ${res?.reason || "unknown"}`);
+        if (res?.ok) {
+          saved = res;
+        } else {
+          issue = res?.reason || "unknown";
+          conflict = res?.conflict || null;
+          if (issue === "duplicate_demo") {
+            const existing = res.demo || {};
+            await notifyAdmins(sock, [
+              "WhatsApp demo request - already booked",
+              demoLine,
+              phone ? `- WhatsApp: ${phone}` : "",
+              `- Existing demo: ${existing.name || record.name} on ${existing.date || "?"}${existing.time ? ` at ${existing.time} PKT` : ""}. No new demo was created.`,
+            ]);
+            log("info", `[BOOKING] ${record.name} already has a scheduled demo - no duplicate created`);
+            return;
+          }
+          log("error", `[BOOKING] Academy save failed: ${issue}`);
+        }
       } catch (err) {
+        issue = "save_error";
         log("error", `[BOOKING] Academy save failed: ${err.message}`);
       }
     }
     if (!saved && store) {
-      const pending = store.addPendingBooking(record);
+      const pending = store.addPendingBooking({ ...record, syncIssue: issue });
       saved = { pending: true, demo: { id: pending.id } };
     }
-    const demoLine = record.date
-      ? `- Demo details: ${record.name}${record.course ? ` - ${record.course}` : ""} on ${record.date}${record.time ? ` at ${record.time} PKT` : ""}`
-      : "";
+
+    const issueLine =
+      issue === "teacher_conflict" && conflict
+        ? `- Teacher is busy: ${conflict.name || "another class"} on ${conflict.date || record.date} at ${conflict.time || "?"} - please offer another time.`
+        : issue === "past_date"
+          ? "- The requested date is in the past - please confirm a future date with the person."
+          : issue === "invalid_date"
+            ? "- The demo date was not clear - please confirm the exact date with the person."
+            : issue && issue !== "not_configured"
+              ? `- Needs review (${issue}).`
+              : "";
+
     await notifyAdmins(sock, [
       "New demo booking on WhatsApp",
       demoLine,
       phone ? `- WhatsApp: ${phone}` : "",
-      saved?.pending ? "Waiting in WhatsApp Bot pending bookings - add it to Demos from the website." : "Saved in Demos on the website.",
+      record.teacherPreference ? `- Teacher preference: ${record.teacherPreference}` : "",
+      record.country ? `- Country: ${record.country}${record.timezone ? ` (${record.timezone})` : ""}` : "",
+      issueLine,
+      saved?.pending
+        ? "Waiting in WhatsApp Bot pending bookings - add it to Demos from the website."
+        : saved
+          ? "Saved in Demos on the website."
+          : "Could not save automatically - please add it to Demos from the website.",
     ]);
-    log("info", `[BOOKING] ${record.name} demo captured (${saved?.pending ? "pending" : "saved"})`);
+    log("info", `[BOOKING] ${record.name} demo captured (${saved?.pending ? "pending" : saved ? "saved" : "not saved"})`);
   }
 
   async function handleIncomingMessage(sock, msg) {
@@ -413,17 +457,36 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
 
     const canonicalJid = await resolveCanonicalJid(sock, msg);
     const queueJid = canonicalJid || remoteJid;
-    const previousTask = perChatQueues.get(queueJid) || Promise.resolve();
-    const currentTask = previousTask
-      .then(async () => {
-        log("info", `[IN] ${remoteJid}: ${text}`);
-        await sock.sendPresenceUpdate("composing", remoteJid);
 
-        if (config.replyDelayMs > 0) {
-          await delay(config.replyDelayMs);
+    const setPresence = async (state) => {
+      try {
+        await sock.sendPresenceUpdate(state, remoteJid);
+      } catch {
+        // Presence is cosmetic; never let it stop a reply.
+      }
+    };
+
+    // Every message goes through the shared queue. Nothing is dropped: even a
+    // burst of a hundred messages is answered one after another, in order per
+    // chat, while other chats keep moving.
+    const stats = messageQueue.enqueue(queueJid, async () => {
+      try {
+        // A team member may have taken over this chat (manually replied, or
+        // paused it on purpose): then the bot stays quiet and the human handles it.
+        if (store?.isChatPaused?.(queueJid)) {
+          log("info", `[PAUSED] ${remoteJid}: a team member is handling this chat, bot did not reply.`);
+          return;
         }
 
-        const { history, composedPrompt } = await buildConversationContext(sock, msg, queueJid, text);
+        log("info", `[IN] ${remoteJid}: ${text}`);
+        await setPresence("composing");
+
+        const replyDelayMs = runtimeSettings?.get?.().replyDelayMs ?? config.replyDelayMs;
+        if (replyDelayMs > 0) {
+          await delay(replyDelayMs);
+        }
+
+        const { history, composedPrompt } = await buildConversationContext(sock, msg, queueJid);
         const requestConfig = { ...config, systemPrompt: composedPrompt };
 
         let reply = null;
@@ -449,7 +512,7 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
         if (!cleanReply) return;
 
         const sent = await sock.sendMessage(remoteJid, { text: cleanReply }, { quoted: msg });
-        await sock.sendPresenceUpdate("paused", remoteJid);
+        await setPresence("paused");
         log("info", `[OUT] ${remoteJid}: ${cleanReply}`);
         if (store) {
           store.addMessage({
@@ -464,10 +527,9 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
           });
         }
         if (booking) {
-          await handleBooking(sock, booking, queueJid, remoteJid);
+          await handleBooking(sock, booking, queueJid);
         }
-      })
-      .catch(async (err) => {
+      } catch (err) {
         log("error", `[ERROR] Failed replying to ${remoteJid}: ${err.message}`);
         try {
           await sock.sendMessage(remoteJid, {
@@ -476,20 +538,12 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
         } catch {
           // Ignore fallback send failures (socket may be closing).
         }
-        try {
-          await sock.sendPresenceUpdate("paused", remoteJid);
-        } catch {
-          // Ignore presence reset failures when socket is closing.
-        }
-      })
-      .finally(() => {
-        if (perChatQueues.get(queueJid) === currentTask) {
-          perChatQueues.delete(queueJid);
-        }
-      });
-
-    perChatQueues.set(queueJid, currentTask);
-    await currentTask;
+        await setPresence("paused");
+      }
+    });
+    if (stats.queued > 0 && stats.queued % 10 === 0) {
+      log("info", `[QUEUE] ${stats.queued} message(s) waiting, ${stats.active} being answered - none will be skipped.`);
+    }
   }
 
   async function connect() {
@@ -543,7 +597,10 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
 
         if (isLoggedOut) {
-          log("error", "Session logged out. Delete 'auth_info_baileys' and restart to scan a new QR code.");
+          log("error", "Session logged out. Use Connect again on the WhatsApp page to scan a new QR code.");
+          // A closed session must not keep showing old chats/messages in the inbox.
+          store?.clearChats?.();
+          botState?.clearMessages?.();
           botState?.setStatus("logged_out", { qr: null, lastError: "Session logged out" });
           shouldReconnect = false;
           return;
@@ -637,6 +694,9 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
           await currentSock.logout();
         }
       } finally {
+        // Clear the inbox right away - nothing from a logged-out session may stay visible.
+        store?.clearChats?.();
+        botState?.clearMessages?.();
         botState?.setStatus("logged_out", { qr: null, lastError: "Logged out by user" });
       }
     },

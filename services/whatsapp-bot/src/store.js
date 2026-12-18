@@ -49,6 +49,8 @@ export function createWhatsAppStore(logger = console) {
   const contacts = new Map();
   /** @type {Map<string, string>} lid jid -> pn jid */
   const lidNumbers = new Map();
+  /** @type {Map<string, number>} chat jid -> paused until (ms). A human is handling it. */
+  const pausedChats = new Map();
   let pendingBookings = [];
   let saveTimer = null;
   let dirty = false;
@@ -60,6 +62,10 @@ export function createWhatsAppStore(logger = console) {
       for (const [jid, name] of raw.contacts || []) contacts.set(jid, name);
       for (const [lid, pn] of raw.lidNumbers || []) lidNumbers.set(lid, pn);
       pendingBookings = Array.isArray(raw.pendingBookings) ? raw.pendingBookings : [];
+      for (const [jid, until] of raw.pausedChats || []) {
+        const ts = Number(until);
+        if (jid && ts > Date.now()) pausedChats.set(jid, ts);
+      }
       let purged = 0;
       for (const c of raw.chats || []) {
         if (!c?.jid) continue;
@@ -92,6 +98,7 @@ export function createWhatsAppStore(logger = console) {
       savedAt: new Date().toISOString(),
       contacts: Array.from(contacts.entries()),
       lidNumbers: Array.from(lidNumbers.entries()),
+      pausedChats: Array.from(pausedChats.entries()),
       pendingBookings,
       chats: Array.from(chats.values()).map((c) => ({
         jid: c.jid,
@@ -308,12 +315,84 @@ export function createWhatsAppStore(logger = console) {
     if (changed) scheduleSave();
   }
 
+  // ---- Human takeover: while a chat is paused the bot stays quiet there ----
+  const PAUSE_DEFAULT_MINUTES = 30;
+
+  function pauseKeys(jid) {
+    const raw = String(jid || "").trim();
+    const pn = resolveNumberJid(raw);
+    return Array.from(new Set([raw, pn].filter(Boolean)));
+  }
+
+  function pauseChat(jid, minutes = PAUSE_DEFAULT_MINUTES) {
+    const keys = pauseKeys(jid);
+    if (!keys.length) return null;
+    const mins = Math.min(Math.max(Number(minutes) || PAUSE_DEFAULT_MINUTES, 1), 24 * 60);
+    const until = Date.now() + mins * 60000;
+    for (const key of keys) pausedChats.set(key, until);
+    scheduleSave();
+    return { jid: keys[keys.length - 1], until, minutes: mins };
+  }
+
+  function resumeChat(jid) {
+    let changed = false;
+    for (const key of pauseKeys(jid)) {
+      if (pausedChats.delete(key)) changed = true;
+    }
+    if (changed) scheduleSave();
+    return changed;
+  }
+
+  function isChatPaused(jid) {
+    let paused = false;
+    let changed = false;
+    for (const key of pauseKeys(jid)) {
+      const until = pausedChats.get(key);
+      if (!until) continue;
+      if (until > Date.now()) paused = true;
+      else {
+        pausedChats.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) scheduleSave();
+    return paused;
+  }
+
+  function listPausedChats() {
+    const now = Date.now();
+    let changed = false;
+    const list = [];
+    for (const [jid, until] of pausedChats.entries()) {
+      if (until <= now) {
+        pausedChats.delete(jid);
+        changed = true;
+        continue;
+      }
+      list.push({ jid, name: resolveName(jid), number: resolveDigits(jid), until });
+    }
+    if (changed) scheduleSave();
+    return list.sort((a, b) => a.until - b.until);
+  }
+
   function reset() {
     chats.clear();
     contacts.clear();
     lidNumbers.clear();
+    pausedChats.clear();
     dirty = true;
     saveNow();
+  }
+
+  // Drops every saved chat/message (used on logout so a closed session never
+  // keeps showing old messages in the inbox). Contacts and pending demo
+  // bookings are kept - they are not chat content.
+  function clearChats() {
+    if (!chats.size) return false;
+    chats.clear();
+    dirty = true;
+    saveNow();
+    return true;
   }
 
   function getChats() {
@@ -423,7 +502,12 @@ export function createWhatsAppStore(logger = console) {
     addMessage,
     setMessageStatus,
     markRead,
+    pauseChat,
+    resumeChat,
+    isChatPaused,
+    listPausedChats,
     reset,
+    clearChats,
     getChats,
     getMessages,
     getRecentMessages,

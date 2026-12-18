@@ -53,6 +53,30 @@ Status legend: `[x]` fixed and tested · `[~]` mitigated / residual risk documen
 - [x] 32. Viewer UI hides coverup and quick-mark controls; RecordDetail shows the confirmed lock.
 - [x] 33. Marking a stale/missing row reports a real error instead of a false success.
 
+## Re-audit 2026-12-18 (user: Malika Arif's 9 PM class appeared marked before time)
+
+Live database check (`academy_state`): session `S-20261218-W-010` (Malika Arif, 2026-12-18, 21:00, teacher Zaina) has **no student mark, no teacher mark, `conducted: false`, `reviewed: false` and no attendance history**. No marked Malika session exists for the 18th. The screen state never reached the shared database.
+
+The re-audit still found real holes in the time guard:
+- [x] Template attendance rows bypassed the time guard (mark, confirm and Conducted). All rows now require the class to have started.
+- [x] "Mark Conducted" fabricated both marks as Present. It now requires both marks already Present and a real (persisted) session.
+- [x] The record form could set Verified on a half-marked class. It is now refused, like the Confirm button.
+- [x] Regression: `markSessionAttendance` rejected non-attendance patches, which broke adding a scheduled class to attendance. It now validates only the mark fields.
+- [x] The student calendar's mark buttons ignored the time guard on templates.
+- [~] "Has the class started" uses the device clock (clock skew can misjudge by minutes; no server clock is used).
+- [~] A class with no saved time is treated as due all day.
+- [~] A bare time like `9:00` is 9 AM (24-hour storage). The form uses a 24-hour picker, but imported text without AM/PM is ambiguous.
+- [~] Zoom auto-attendance does not check the time: it only marks when participants actually joined, and never overwrites a confirmed class.
+
+## Re-audit 2 (2026-12-18, complete attendance audit)
+
+- [x] Unrelated edits (marks, notes, confirmation) on an existing class were re-validated against teacher availability; the dead `timingUnchanged` helper is now used, so only real time/teacher moves run the checks.
+- [x] Same-student overlapping classes were skipped by the availability check; they are now flagged like any other overlap.
+- [x] A queued cloud save could write an older snapshot over a newer realtime update; saves now always write the latest in-memory state (and skip when it already matches the shared copy).
+- [x] A confirmed class could be reassigned to another student via the record form, an import or a merge; the student is now locked/preserved.
+- [x] Cancelling a confirmed coverup is blocked (covered by the lock and tested).
+- [~] Inherent limits: "has the class started" uses the device clock; a class with no time is due all day; a bare `9:00` means 9 AM; Zoom auto-attendance marks only when participants actually joined.
+
 ## Verification
 - [x] `node scripts/attendance-lock-selftest.mjs` covers every fixed item.
 - [x] `node scripts/cloud-flush-selftest.mjs` (keepalive request + failed-save decision).

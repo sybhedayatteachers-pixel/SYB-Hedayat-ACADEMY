@@ -633,11 +633,11 @@ export function StudentAttendanceModal({
                           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5">
                             <div className="flex items-center gap-1.5">
                               <span className="text-[11px] font-semibold text-muted">Student:</span>
-                              <MarkButtons row={sess} field="studentMark" onMark={onMark} locked={Boolean(sess.reviewed)} notDue={!sess.template && !isSessionDue(sess)} />
+                              <MarkButtons row={sess} field="studentMark" onMark={onMark} locked={Boolean(sess.reviewed)} notDue={!isSessionDue(sess)} />
                             </div>
                             <div className="flex items-center gap-1.5">
                               <span className="text-[11px] font-semibold text-muted">Teacher:</span>
-                              <MarkButtons row={sess} field="teacherMark" onMark={onMark} locked={Boolean(sess.reviewed)} notDue={!sess.template && !isSessionDue(sess)} />
+                              <MarkButtons row={sess} field="teacherMark" onMark={onMark} locked={Boolean(sess.reviewed)} notDue={!isSessionDue(sess)} />
                             </div>
                           </div>
                         )}
@@ -647,12 +647,12 @@ export function StudentAttendanceModal({
                             <button
                               type="button"
                               onClick={() => onToggleConducted(sess)}
-                              disabled={Boolean(sess.reviewed) || (!sess.template && !isSessionDue(sess))}
+                              disabled={Boolean(sess.reviewed) || Boolean(sess.template) || !isSessionDue(sess)}
                               title={
                                 sess.reviewed
                                   ? 'Reopen the confirmation to change this.'
-                                  : !sess.template && !isSessionDue(sess)
-                                    ? 'This class has not started yet.'
+                                  : sess.template || !isSessionDue(sess)
+                                    ? 'Mark attendance after the class starts (templates must be marked first).'
                                     : undefined
                               }
                               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${

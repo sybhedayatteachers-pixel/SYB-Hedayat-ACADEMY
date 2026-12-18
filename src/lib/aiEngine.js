@@ -7,6 +7,7 @@ import {
   fmtMoney,
   fmtMoneyWithPkr,
   fmtTime,
+  getFeePlanCheck,
   getRecordCurrency,
   normalize,
   parseMoneyAmount,
@@ -352,6 +353,16 @@ export function aiDataSnapshot(data, context = {}) {
   const catalog = getMergedCourseCatalog(data);
   const courseMetrics = getCourseMetricsMap(data, catalog.courses);
   const missingZoomAccounts = getMissingZoomAssignments(data);
+  // Fee-plan watch: students whose fee differs from the standard PKR plan
+  // fee for their class days (discounted or above plan). Mirrors the badge
+  // and banner in the UI so the agent can point them out by name.
+  const feePlanWatch = (data.students || [])
+    .filter((s) => s.status !== 'Withdrawn')
+    .map((s) => ({ student: s, check: getFeePlanCheck(s) }))
+    .filter(({ check }) => check && (['discount', 'heavy-discount', 'above', 'foreign'].includes(check.status) || check.daysMismatch > 0));
+  const feePlanDiscounted = feePlanWatch.filter(({ check }) => check.gap > 0);
+  const feePlanAbove = feePlanWatch.filter(({ check }) => check.gap < 0);
+  const feePlanTotalGap = feePlanDiscounted.reduce((sum, { check }) => sum + check.gap, 0);
   const activeTeachersList = (data.teachers || []).filter((t) => !t.status || t.status === 'Active');
   const teacherWorkloads = cap(activeTeachersList, 50).map((t) => {
     const tNorm = normalize(t.name);
@@ -455,6 +466,9 @@ export function aiDataSnapshot(data, context = {}) {
       followUpsCount: followUpPipeline.counts.total,
       awaitingPaymentCount: followUpPipeline.counts.awaitingPayment,
       studentsPayingForeignCurrency: (data.students || []).filter((s) => getRecordCurrency(s) !== 'PKR').length,
+      feePlanDiscountedStudents: hidePaymentInSnapshot ? undefined : feePlanDiscounted.length,
+      feePlanAbovePlanStudents: hidePaymentInSnapshot ? undefined : feePlanAbove.length,
+      feePlanMonthlyGapPkr: hidePaymentInSnapshot ? undefined : feePlanTotalGap,
       pendingCoverupsCount: coverupOverview.counts.needsCoverup,
       scheduledCoverupsCount: coverupOverview.counts.scheduled,
       completedCoverupsCount: coverupOverview.counts.completed,
@@ -462,8 +476,29 @@ export function aiDataSnapshot(data, context = {}) {
       missedCoverupsCount: rescheduleBoard.counts.missedCoverups,
       cancelledCoverupsCount: rescheduleBoard.counts.cancelled,
     },
+    feePlanWatch: hidePaymentInSnapshot
+      ? undefined
+      : {
+          total: feePlanWatch.length,
+          discountedCount: feePlanDiscounted.length,
+          abovePlanCount: feePlanAbove.length,
+          totalMonthlyGapPkr: feePlanTotalGap,
+          standardPlans: ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`),
+          students: cap(feePlanWatch, 30).map(({ student, check }) => ({
+            name: student.name,
+            plan: check.planLabel,
+            standardFeePkr: check.standardFee,
+            savedFeePkr: check.feePkr,
+            savedFeeFormatted: fmtMoneyWithPkr(student.fee || student.paymentAmount, student),
+            gapPkr: check.gap,
+            gapPct: check.gapPct,
+            daysMismatch: check.daysMismatch,
+            status: check.status,
+          })),
+        },
     students: cap(data.students, 100).map((s) => {
       const { id, name, age, course, teacher, joined, status, plan, days, time, payment, paymentAmount, paymentDate, paymentProof, fee, email, contact, whatsapp, followup, zoom, roll, relatedTo, relationType, studyTogether, fxRateToPKR } = s;
+      const planCheck = hidePaymentInSnapshot ? null : getFeePlanCheck(s);
       return {
         id,
         name,
@@ -484,6 +519,17 @@ export function aiDataSnapshot(data, context = {}) {
         paymentDate,
         paymentProof,
         fee,
+        feePlanCheck: planCheck
+          ? {
+              status: planCheck.status,
+              label: planCheck.label,
+              planDays: planCheck.planDays,
+              standardFeePkr: planCheck.standardFee,
+              gapPkr: planCheck.gap,
+              gapPct: planCheck.gapPct,
+              daysMismatch: planCheck.daysMismatch,
+            }
+          : undefined,
         email,
         contact,
         whatsapp,
@@ -894,6 +940,7 @@ RESPONSE STYLE (CRITICAL):
 - FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
 - ${hidePayment ? 'MULTI-CURRENCY PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so currencies, foreign amounts and exchange rates are hidden from you. NEVER mention, quote or record any fee amount or currency for this role — politely say their role does not include Payment Details and an Admin can help.' : `MULTI-CURRENCY PAYMENTS RULE: Every student/demo/intake record has ONE fee currency — PKR (default), GBP, USD, EUR, AED or SAR — covering both fee and paymentAmount, plus an optional fxRateToPKR (how many PKR 1 foreign unit was worth when paid, e.g. 340 for GBP). Understand money words in English, Urdu and Roman Urdu alike: "30 pound/pounds/£" = GBP 30, "$40/dollar" = USD 40, "€25/euro" = EUR 25, "dirham" = AED, "riyal" = SAR, "PKR/rupee" = PKR — so "Raful ne 30 pound pay kiye" means a GBP 30 payment, never PKR 30. NEVER store a foreign amount as PKR: always pass fee and paymentAmount as the plain number together with currency (e.g. "GBP") and fxRateToPKR whenever the admin gives a rate or a PKR conversion. The standard PKR fee tiers (${ACADEMY_FEE_PLANS.map((p) => p.formatted).join(', ')}) apply ONLY to PKR records — for a pounds/dollars student use the agreed foreign fee the admin states and never copy 3000/5000 as £/$. Snapshot students/demos/followUps show currency plus feeFormatted/paymentAmountFormatted (e.g. "£30 (≈ PKR 10,200)") — quote amounts exactly in that form, and if no fxRateToPKR is saved say the PKR equivalent needs the exchange rate instead of inventing one.`}
 - ${hidePayment ? 'PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so fee plans and bank/payment details are hidden from you. NEVER mention, quote or copy fee amounts, fee plans or bank details. If asked for payment details, politely say their role does not include Payment Details and an Admin can help. (The sync rule below still applies.)' : `PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}. Those tiers are PKR only — foreign-currency fees use the multi-currency rule above and the student's own agreed amount.`} Every update or deletion synchronously updates all linked tables and tasks. SINGLE SOURCE OF TRUTH: the shared database is the one master copy for the whole academy — every device works on it, and this browser's saved copy is only a short-term working view. If the admin mentions different data on another device/login, records disagreeing between devices, or asks which copy is right: the shared database always wins; tell them to sign in / refresh so this device loads the shared copy, and never tell them to keep or send a device-only copy online, and never ask them to choose between copies.
+- ${hidePayment ? 'FEE PLAN WATCH HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so fee-plan comparisons are hidden from you. NEVER mention any discount or fee gap for this role.' : `FEE PLAN WATCH (DISCOUNTED STUDENTS): Standard PKR monthly fees are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. A student whose saved fee is BELOW the standard fee for their plan days is discounted (below plan); above it is over the plan. Snapshot feePlanWatch lists every such student with plan, standardFeePkr, savedFeePkr, gapPkr, gapPct and daysMismatch (class days set vs plan days), plus summary counts feePlanDiscountedStudents / feePlanAbovePlanStudents / feePlanMonthlyGapPkr, and each student's feePlanCheck mirrors it. When the admin asks who is discounted, paying less, or has more days than the fee covers, answer from feePlanWatch and always name the students with the exact gap (for example "Ayesha pays PKR 1,000 less than the 3-day plan fee, 25% off"). The UI shows these students with colored badges (amber = small discount, red = large discount, blue = above plan) and a Fee plan watch panel on the Students page. Never invent a discount: to change a fee use update_record (fee/paymentAmount) or confirm_payment_and_enroll.`}
 - ${hideCourses ? 'COURSE DETAILS HIDDEN: This signed-in role does not have Students & Courses access, so the course catalog and course details are hidden from you. NEVER list, describe or copy course names/details/highlights, and never prepare course messages. If asked about courses, politely say their role does not include course details and an Admin can help. You may still mention a record\'s own course label when summarizing that record.' : `COURSE CATALOG, MANAGEMENT & WHATSAPP SHARING: The academy's current programs and courses are in snapshot courseCatalog (also shown on the Courses page): ${catalog.categories.map((c) => `${c.name} (${c.courses.map((x) => x.title).join(', ')})`).join('; ')}. Use these exact course names when a student asks about courses or when filling a course field; never invent a course when recommending existing offerings. Admins can also add, edit, or remove courses using add_course, update_course, and delete_course. When the admin asks to send course details (for example on WhatsApp), write a short, warm, ready-to-paste plain-text message (no links) using the course title, tagline, highlights, and details from courseCatalog - never invent fees, teachers, timings, or promises. If a recipient is named, send it with the send_whatsapp_message action; otherwise reply with the copyable plain text (no links).`}
 - FREE TEACHER RECOMMENDATIONS: When asked which teachers are available at a given day/time or for a course, cross-check snapshot teacherWorkloads (including each teacher's weeklyHours/weeklyHoursLabel — only suggest teachers whose saved hours for that weekday cover the full 1-hour window, and never on their day off), slots, sessions, and demos while respecting the 1-hour teacher buffer window, and prioritize subject-matched active teachers with lighter weekly workloads.
 - CALENDAR & CLASS SCHEDULE DATE RANGE: Events supports a selected day and navigable Month, Week, and Agenda views across past and future dates. Do not limit answers to today. Use copy_schedule_info to copy all classes and demos for the exact requested date (or today only when requested); optional teacher and kind filters are supported. Use copy_event_info to copy one event's full saved details, including date, time, host, attendees, place, meeting link, status, and notes. These actions copy to the clipboard and do not send anything; only report success when the action confirms it.

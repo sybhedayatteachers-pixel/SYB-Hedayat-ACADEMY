@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   CalendarDays,
   CalendarRange,
   Check,
@@ -8,18 +9,27 @@ import {
   CheckSquare,
   ChevronRight,
   CircleHelp,
+  Clock,
   FileUp,
   GraduationCap,
+  HeartHandshake,
+  Link2,
+  ListChecks,
   LoaderCircle,
+  Phone,
   PhoneCall,
   Send,
   Shield,
+  StickyNote,
+  UserRound,
   Users,
   Video,
+  Wallet,
 } from 'lucide-react';
 import {
   ACADEMY_FEE_PLANS,
   ENTITY_KEYS,
+  FORM_SECTIONS,
   PAYMENT_CURRENCIES,
   TABLES,
   WEEKDAYS,
@@ -46,7 +56,7 @@ import {
 } from '../lib/syncEngine.js';
 import { getAllCourseTitles } from '../lib/courses.js';
 import { findDuplicatePhoneOwner } from '../lib/dailyWhatsApp.js';
-import { Button, ModalShell, TimeTag } from './ui.jsx';
+import { Button, FeePlanBadge, FormSection, ModalShell, TimeTag } from './ui.jsx';
 import { usePermissions } from '../lib/permissions.js';
 
 function aliasMatch(t, k, source) {
@@ -92,6 +102,22 @@ function pktClockSafe(t) {
   const h12 = h % 12 || 12;
   return m[2] === '00' ? `${h12} ${suffix}` : `${h12}:${m[2]} ${suffix}`;
 }
+
+// Section icons referenced by FORM_SECTIONS in constants.js.
+const SECTION_ICONS = {
+  user: UserRound,
+  phone: Phone,
+  book: BookOpen,
+  calendar: CalendarDays,
+  wallet: Wallet,
+  family: HeartHandshake,
+  note: StickyNote,
+  check: ListChecks,
+  link: Link2,
+  shield: Shield,
+  clock: Clock,
+  video: Video,
+};
 
 export function QuickAddModal({ setModal, onClose }) {
   const { can } = usePermissions();
@@ -492,6 +518,49 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
     (values.status || 'Enrolled') === 'Enrolled' &&
     !isPaymentConfirmed(values.payment);
 
+  // Group the configured fields into the labelled sections from
+  // FORM_SECTIONS (student details, contact, payment, …). Any field not
+  // listed in a section still renders in a final "More details" group, so a
+  // newly added field never disappears from the form.
+  const visibleFields = useMemo(
+    () =>
+      cfg.fields.filter(
+        ([key]) => !(table === 'sessions' && key === 'makeupForDate' && values.type !== 'Coverup')
+      ),
+    [cfg.fields, table, values.type]
+  );
+
+  const formSections = useMemo(() => {
+    const byKey = new Map(visibleFields.map((f) => [f[0], f]));
+    const used = new Set();
+    const out = [];
+    for (const def of FORM_SECTIONS[table] || []) {
+      const fields = def.fields.map((k) => byKey.get(k)).filter(Boolean);
+      fields.forEach((f) => used.add(f[0]));
+      if (fields.length) out.push({ ...def, fields });
+    }
+    const rest = visibleFields.filter((f) => !used.has(f[0]));
+    if (rest.length) {
+      out.push({
+        key: 'more',
+        title: 'More details',
+        desc: 'Extra fields for this record.',
+        tone: 'slate',
+        icon: 'note',
+        fields: rest,
+      });
+    }
+    return out;
+  }, [table, visibleFields]);
+
+  const showFreeTeachersBlock =
+    ['demos', 'students', 'slots', 'sessions'].includes(table) &&
+    values.time &&
+    (table === 'slots' ? values.weekday : table === 'students' ? selectedDays.length > 0 : Boolean(values.date));
+  const showSharedBlock = ['demos', 'students', 'slots', 'sessions'].includes(table) && values.studyTogether;
+  const showAvailabilityBlock = Boolean(availabilityCheck && availabilityCheck.label !== 'Unchecked');
+  const hasChecksBlock = showFreeTeachersBlock || showSharedBlock || showAvailabilityBlock;
+
   const isBlocked = Boolean((availabilityCheck && !availabilityCheck.available) || sharedValidationError);
 
   const inputCls =
@@ -610,10 +679,17 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
           </Button>
         </div>
       )}
-      <form id="record-modal-form" onSubmit={handleSubmit} className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-        {cfg.fields
-          .filter(([key]) => !(table === 'sessions' && key === 'makeupForDate' && values.type !== 'Coverup'))
-          .map(([key, label, type, requiredOrOptions]) => {
+      <form id="record-modal-form" onSubmit={handleSubmit} className="grid grid-cols-1 gap-3.5">
+        {formSections.map((section) => (
+          <FormSection
+            key={section.key}
+            title={section.title}
+            desc={section.desc}
+            tone={section.tone}
+            icon={SECTION_ICONS[section.icon]}
+            count={section.fields.length}
+          >
+        {section.fields.map(([key, label, type, requiredOrOptions]) => {
           const isRequired = requiredOrOptions === true;
           const fullSpan = type === 'textarea' || type === 'weekdays';
 
@@ -873,6 +949,12 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                 </div>
               )}
 
+              {key === 'fee' && ['students', 'demos', 'intake'].includes(table) && (
+                <div className="mt-1.5">
+                  <FeePlanBadge record={values} showExact />
+                </div>
+              )}
+
               {type === 'time' && values[key] && (
                 <div className="mt-1">
                   <TimeTag t={values[key]} />
@@ -882,8 +964,91 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
           );
         })}
 
-        {table === 'demos' && (
-          <div className="flex items-start gap-2 rounded-xl border border-line bg-pale px-3 py-2.5 text-[11px] text-muted sm:col-span-2">
+        {section.key === 'schedule' && table === 'students' && (
+          <>
+            <div className="flex items-start gap-2 rounded-xl border border-line bg-white/70 px-3 py-2.5 text-[11px] text-muted sm:col-span-2">
+              <CircleHelp size={15} className="mt-0.5 shrink-0 text-brand-2" />
+              <span>
+                Selecting class days and a class time automatically sets up the student&apos;s weekly timetable and upcoming classes.
+              </span>
+            </div>
+            {selectedDays.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-line bg-white/70 px-3 py-2.5 sm:col-span-2">
+                <b className="block text-[11px] font-bold text-ink">Class Time Per Day (PKT)</b>
+                <p className="text-[11px] leading-relaxed text-muted">
+                  Most students keep one time every day. If this teacher works different hours on different days, set each
+                  day&apos;s own time here — for example Monday at 3:00 PM and Tuesday at 6:00 PM. Leave a day on the shared
+                  class time above and it uses that time.
+                </p>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {selectedDays.map((day) => (
+                    <label key={day} className="flex items-center gap-2 rounded-lg border border-line bg-white px-2.5 py-1.5">
+                      <span className="w-24 shrink-0 text-[11px] font-bold text-ink">{day}</span>
+                      <input
+                        type="time"
+                        value={studentDayTimes?.[day] || values.time || ''}
+                        onChange={(e) => setStudentDayTime(day, e.target.value)}
+                        className="h-8 min-w-0 flex-1 rounded-md border border-line bg-pale px-2 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white"
+                        aria-label={`${day} class time`}
+                      />
+                      {studentDayTimes?.[day] && values.time && studentDayTimes[day] !== values.time && (
+                        <span className="shrink-0 rounded bg-mint px-1.5 py-0.5 text-[10px] font-bold text-brand">Custom</span>
+                      )}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {section.key === 'payment' && table === 'students' && (
+          <>
+            {willRouteToFollowUp && (
+              <div className="rounded-xl border border-gold/30 bg-white/70 px-3 py-2.5 text-[11px] text-[#755d34] sm:col-span-2">
+                <b className="block font-bold">Payment Gate — saves to Follow-ups first</b>
+                <span>
+                  Payment status is not confirmed as <b>Paid</b> or <b>Free</b> yet. Saving now places this student in{' '}
+                  <b>Follow-ups</b> instead of Enrolled Students so missing teacher or class timing tasks are not created until payment is confirmed.
+                </span>
+              </div>
+            )}
+            {enrollmentChecklist && !enrollmentChecklist.isComplete && (
+              <div className="rounded-xl border border-gold/30 bg-white/70 px-3 py-2.5 text-[11px] text-[#755d34] sm:col-span-2">
+                <b className="block font-bold">
+                  Incomplete enrollment / pending payment — open tasks will be added to Tasks automatically:
+                </b>
+                <ul className="mt-1 list-disc pl-4">
+                  {enrollmentChecklist.paymentPending && (
+                    <li>Confirm payment status (currently {values.payment || 'Pending'})</li>
+                  )}
+                  {enrollmentChecklist.partialPayment && (
+                    <li>
+                      Remaining balance {fmtMoneyWithPkr(enrollmentChecklist.partialPayment.balance, values)} (paid{' '}
+                      {fmtMoneyWithPkr(enrollmentChecklist.partialPayment.paidNum, values)} of{' '}
+                      {fmtMoneyWithPkr(enrollmentChecklist.partialPayment.feeNum, values)})
+                    </li>
+                  )}
+                  {enrollmentChecklist.missingFields.map((f) => (
+                    <li key={f}>Missing: {f}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
+
+        {section.key === 'attendance' && table === 'sessions' && values.type === 'Coverup' && (
+          <div className="flex items-start gap-2 rounded-xl border border-line bg-white/70 px-3 py-2.5 text-[11px] text-muted sm:col-span-2">
+            <CircleHelp size={15} className="mt-0.5 shrink-0 text-brand-2" />
+            <span>
+              Coverup classes require a free 1-hour teacher window with no other regular class, demo, or coverup class at that time.
+            </span>
+          </div>
+        )}
+
+        {section.key === 'outcome' && table === 'demos' && (
+          <div className="flex items-start gap-2 rounded-xl border border-line bg-white/70 px-3 py-2.5 text-[11px] text-muted sm:col-span-2">
             <CircleHelp size={15} className="mt-0.5 shrink-0 text-brand-2" />
             <span>
               Keep Demo status updated after the trial. Agreed fee, amount paid, classes per week, and preferred days are optional here and carry over automatically if the student enrolls.
@@ -891,8 +1056,11 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
           </div>
         )}
 
+          </FormSection>
+        ))}
+
         {table === 'teachers' && (
-          <div className="space-y-2 rounded-xl border border-brand/20 bg-mint/40 px-3 py-2.5 sm:col-span-2">
+          <div className="space-y-2 rounded-xl border border-brand/20 bg-mint/40 px-3 py-2.5">
             <b className="block text-[11px] font-bold text-brand">Weekly Working Hours (PKT)</b>
             <p className="text-[11px] leading-relaxed text-ink">
               Set the hours this teacher can take demos and classes on each day. Bookings outside these hours are
@@ -995,86 +1163,14 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
           </div>
         )}
 
-        {table === 'students' && (
-          <div className="flex items-start gap-2 rounded-xl border border-line bg-pale px-3 py-2.5 text-[11px] text-muted sm:col-span-2">
-            <CircleHelp size={15} className="mt-0.5 shrink-0 text-brand-2" />
-            <span>
-              Selecting class days and a class time automatically sets up the student&apos;s weekly timetable and upcoming classes.
-            </span>
-          </div>
-        )}
-
-        {table === 'students' && selectedDays.length > 0 && (
-          <div className="space-y-2 rounded-xl border border-line bg-pale/60 px-3 py-2.5 sm:col-span-2">
-            <b className="block text-[11px] font-bold text-ink">Class Time Per Day (PKT)</b>
-            <p className="text-[11px] leading-relaxed text-muted">
-              Most students keep one time every day. If this teacher works different hours on different days, set each
-              day&apos;s own time here — for example Monday at 3:00 PM and Tuesday at 6:00 PM. Leave a day on the shared
-              class time above and it uses that time.
-            </p>
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {selectedDays.map((day) => (
-                <label key={day} className="flex items-center gap-2 rounded-lg border border-line bg-white px-2.5 py-1.5">
-                  <span className="w-24 shrink-0 text-[11px] font-bold text-ink">{day}</span>
-                  <input
-                    type="time"
-                    value={studentDayTimes?.[day] || values.time || ''}
-                    onChange={(e) => setStudentDayTime(day, e.target.value)}
-                    className="h-8 min-w-0 flex-1 rounded-md border border-line bg-pale px-2 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white"
-                    aria-label={`${day} class time`}
-                  />
-                  {studentDayTimes?.[day] && values.time && studentDayTimes[day] !== values.time && (
-                    <span className="shrink-0 rounded bg-mint px-1.5 py-0.5 text-[10px] font-bold text-brand">Custom</span>
-                  )}
-                </label>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {table === 'students' && willRouteToFollowUp && (
-          <div className="rounded-xl border border-gold/30 bg-[#fbf7ec] px-3 py-2.5 text-[11px] text-[#755d34] sm:col-span-2">
-            <b className="block font-bold">Payment Gate — saves to Follow-ups first</b>
-            <span>
-              Payment status is not confirmed as <b>Paid</b> or <b>Free</b> yet. Saving now places this student in{' '}
-              <b>Follow-ups</b> instead of Enrolled Students so missing teacher or class timing tasks are not created until payment is confirmed.
-            </span>
-          </div>
-        )}
-
-        {table === 'students' && enrollmentChecklist && !enrollmentChecklist.isComplete && (
-          <div className="rounded-xl border border-gold/30 bg-[#fbf7ec] px-3 py-2.5 text-[11px] text-[#755d34] sm:col-span-2">
-            <b className="block font-bold">
-              Incomplete enrollment / pending payment — open tasks will be added to Tasks automatically:
-            </b>
-            <ul className="mt-1 list-disc pl-4">
-              {enrollmentChecklist.paymentPending && (
-                <li>Confirm payment status (currently {values.payment || 'Pending'})</li>
-              )}
-              {enrollmentChecklist.partialPayment && (
-                <li>
-                  Remaining balance {fmtMoneyWithPkr(enrollmentChecklist.partialPayment.balance, values)} (paid{' '}
-                  {fmtMoneyWithPkr(enrollmentChecklist.partialPayment.paidNum, values)} of{' '}
-                  {fmtMoneyWithPkr(enrollmentChecklist.partialPayment.feeNum, values)})
-                </li>
-              )}
-              {enrollmentChecklist.missingFields.map((f) => (
-                <li key={f}>Missing: {f}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {table === 'sessions' && values.type === 'Coverup' && (
-          <div className="flex items-start gap-2 rounded-xl border border-line bg-pale px-3 py-2.5 text-[11px] text-muted sm:col-span-2">
-            <CircleHelp size={15} className="mt-0.5 shrink-0 text-brand-2" />
-            <span>
-              Coverup classes require a free 1-hour teacher window with no other regular class, demo, or coverup class at that time.
-            </span>
-          </div>
-        )}
-
-        {['demos', 'students', 'slots', 'sessions'].includes(table) && values.studyTogether && (
+        {hasChecksBlock && (
+          <FormSection
+            title="Checks & suggestions"
+            desc="Teacher availability, shared-class confirmation and timing hints for what you entered."
+            tone="emerald"
+            icon={CheckCircle2}
+          >
+        {showSharedBlock && (
           <div className="space-y-2 rounded-xl border border-brand/25 bg-mint/40 px-3 py-2.5 text-xs sm:col-span-2">
             <b className="block font-bold text-brand">
               Shared Teacher &amp; Time Confirmation ({values.relationType || 'Related Students'})
@@ -1100,7 +1196,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
           </div>
         )}
 
-        {['demos', 'students', 'slots', 'sessions'].includes(table) && values.time && (table === 'slots' ? values.weekday : table === 'students' ? selectedDays.length > 0 : Boolean(values.date)) && (
+        {showFreeTeachersBlock && (
           <div className="rounded-xl border border-brand/20 bg-pale/60 px-3 py-2.5 text-xs sm:col-span-2">
             <div className="flex items-center justify-between gap-2">
               <b className="text-[11px] font-bold text-ink">
@@ -1153,7 +1249,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
           </div>
         )}
 
-        {availabilityCheck && availabilityCheck.label !== 'Unchecked' && (
+        {showAvailabilityBlock && (
           <div
             className={`space-y-2 rounded-xl border px-3 py-2.5 text-xs sm:col-span-2 ${
               availabilityCheck.available
@@ -1221,6 +1317,8 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                 </div>
               )}
           </div>
+        )}
+          </FormSection>
         )}
         {['students', 'demos', 'intake'].includes(table) && (
           <datalist id="academy-plans-list">
@@ -1330,6 +1428,12 @@ export function ImportModal({ modal, data, onImportDone, onClose }) {
     >
       <div className="space-y-4">
         {error && <div role="alert" className="rounded-xl border border-danger/20 bg-danger/5 px-3 py-2 text-xs text-danger">{error}</div>}
+        <FormSection
+          title="Source & destination"
+          desc="Pick the sheet and the section it should update."
+          tone="brand"
+          icon={FileUp}
+        >
         <label className="block text-xs font-semibold text-ink">
           Sheet
           <select
@@ -1360,6 +1464,7 @@ export function ImportModal({ modal, data, onImportDone, onClose }) {
             ))}
           </select>
         </label>
+        </FormSection>
 
         <div className="rounded-xl border border-line bg-pale p-3 text-xs">
           {sheet ? (
@@ -1388,7 +1493,13 @@ export function ImportModal({ modal, data, onImportDone, onClose }) {
           )}
         </div>
 
-        <div className="space-y-2 text-xs text-ink">
+        <FormSection
+          title="Import mode"
+          desc="Merge keeps existing records; replace starts the section fresh."
+          tone="amber"
+          icon={CheckSquare}
+        >
+        <div className="space-y-2 text-xs text-ink sm:col-span-2">
           <label className="flex items-center gap-2">
             <input
               type="radio"
@@ -1409,6 +1520,7 @@ export function ImportModal({ modal, data, onImportDone, onClose }) {
           </label>
           {mode === 'replace' && <p className="rounded-lg border border-danger/20 bg-danger/5 px-3 py-2 text-[11px] text-danger">This replaces every existing {TABLES[table].title.toLowerCase()} record. Make sure the sheet contains the complete list.</p>}
         </div>
+        </FormSection>
       </div>
     </ModalShell>
   );
@@ -1451,28 +1563,37 @@ export function InviteModal({ onInvite, onClose }) {
       }
     >
       <form id="invite-modal-form" onSubmit={handleSubmit} className="space-y-3.5">
-        <label className="block text-xs font-semibold text-ink">
-          Full name
-          <input required value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
-        </label>
-        <label className="block text-xs font-semibold text-ink">
-          Email address
-          <input
-            required
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className={inputCls}
-          />
-        </label>
-        <label className="block text-xs font-semibold text-ink">
-          Role
-          <select value={role} onChange={(e) => setRole(e.target.value)} className={inputCls}>
-            <option value="Manager">Manager</option>
-            <option value="Attendance">Attendance</option>
-            <option value="Admin">Admin</option>
-          </select>
-        </label>
+        <FormSection
+          title="Team member"
+          desc="Name and email the invitation is sent to."
+          tone="brand"
+          icon={UserRound}
+        >
+          <label className="block text-xs font-semibold text-ink">
+            Full name
+            <input required value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
+          </label>
+          <label className="block text-xs font-semibold text-ink">
+            Email address
+            <input
+              required
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className={inputCls}
+            />
+          </label>
+        </FormSection>
+        <FormSection title="Access" desc="What the invited member can open." tone="violet" icon={Shield}>
+          <label className="block text-xs font-semibold text-ink sm:col-span-2">
+            Role
+            <select value={role} onChange={(e) => setRole(e.target.value)} className={inputCls}>
+              <option value="Manager">Manager</option>
+              <option value="Attendance">Attendance</option>
+              <option value="Admin">Admin</option>
+            </select>
+          </label>
+        </FormSection>
         <div className="flex items-start gap-2 rounded-xl border border-line bg-pale p-3 text-[11px] leading-relaxed text-muted">
           <Shield size={15} className="mt-0.5 shrink-0 text-brand-2" />
           <span>

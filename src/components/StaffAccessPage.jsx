@@ -30,7 +30,7 @@ import {
   summarizePermissions,
   usePermissions,
 } from '../lib/permissions.js';
-import { Badge, Button, Card, EmptyState, ModalShell, PageHeader } from './ui.jsx';
+import { Badge, Button, Card, EmptyState, FormSection, ModalShell, PageHeader } from './ui.jsx';
 
 const safeText = (value, fallback = '') => {
   if (value === null || value === undefined) return fallback;
@@ -324,7 +324,12 @@ export function StaffAccountModal({
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <FormSection
+          title="Staff member"
+          desc="Name and the email this person signs in with."
+          tone="brand"
+          icon={UserPlus}
+        >
           <label className="block text-xs font-semibold text-ink">
             Full name <span className="text-danger">*</span>
             <input
@@ -348,7 +353,14 @@ export function StaffAccountModal({
               className={`${inputCls} ${isEdit ? 'cursor-not-allowed opacity-70' : ''}`}
             />
           </label>
+        </FormSection>
 
+        <FormSection
+          title="Access & role"
+          desc="What this staff member can open and change."
+          tone="violet"
+          icon={Shield}
+        >
           <label className="block text-xs font-semibold text-ink">
             Role
             <select
@@ -378,15 +390,21 @@ export function StaffAccountModal({
               </select>
             </label>
           ) : (
-            <div className="rounded-xl border border-line bg-pale/60 px-3 py-2.5 text-[11px] leading-relaxed text-muted">
+            <div className="rounded-xl border border-line bg-white/60 px-3 py-2.5 text-[11px] leading-relaxed text-muted">
               <b className="block text-xs font-semibold text-ink">{role} role</b>
               <span>{ROLE_HELP[role]}</span>
             </div>
           )}
-        </div>
+        </FormSection>
 
         {(isEdit || creationMethod === 'password') && (
-          <div className="space-y-1.5">
+          <FormSection
+            title="Password"
+            desc={isEdit ? 'Leave blank to keep the current password.' : 'Set the first password for this account.'}
+            tone="amber"
+            icon={KeyRound}
+          >
+          <div className="space-y-1.5 sm:col-span-2">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-semibold text-ink">
                 {isEdit ? 'Reset password (optional)' : 'Initial password'}
@@ -422,9 +440,19 @@ export function StaffAccountModal({
               </button>
             </div>
           </div>
+          </FormSection>
         )}
 
-        <PermissionChecklist role={role} permissions={permissions} onChange={setPermissions} />
+        <FormSection
+          title="Permissions"
+          desc="Choose exactly what this staff member can view and edit."
+          tone="sky"
+          icon={Check}
+        >
+          <div className="sm:col-span-2">
+            <PermissionChecklist role={role} permissions={permissions} onChange={setPermissions} />
+          </div>
+        </FormSection>
 
         {error && (
           <div className="flex items-start gap-2 rounded-xl border border-danger/25 bg-danger/10 px-3 py-2.5 text-xs font-medium text-danger">

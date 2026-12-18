@@ -266,6 +266,107 @@ export function feeForPlan(planText) {
   return match ? match.fee : '';
 }
 
+// ---------------------------------------------------------------------------
+// Fee-plan check (discount watch)
+//
+// Compares a student/demo/intake record's saved monthly fee with the standard
+// PKR fee for its plan (days per week). A student paying less than the plan
+// fee is flagged as discounted with the exact gap, so the admin sees it in the
+// UI instead of having to do the arithmetic. Foreign-currency records are only
+// compared when a manual fxRateToPKR exists (never at an invented rate), and
+// a plan of "2 days a week" with 5 class days set is reported as a mismatch.
+// ---------------------------------------------------------------------------
+
+export function planDaysFromRecord(record = {}) {
+  const fromPlan = String(record.plan || '').match(/\b([1-7])\s*days?\b/i);
+  if (fromPlan) return Number(fromPlan[1]);
+  const fromDays = countScheduledDays(record);
+  return fromDays || null;
+}
+
+// Weekdays listed in `days` ("Monday, Wednesday") or a bare count ("3",
+// which some imported sheets use) → number of class days per week.
+function countScheduledDays(record = {}) {
+  const named = parseWeekdays(record.days).length;
+  if (named) return named;
+  const bare = String(record.days || '').trim().match(/^([1-7])$/);
+  return bare ? Number(bare[1]) : null;
+}
+
+export function getFeePlanCheck(record = {}) {
+  const feeNum =
+    parseMoneyAmount(record.fee).numeric ?? parseMoneyAmount(record.paymentAmount).numeric;
+  if (feeNum == null) return null;
+  const planDays = planDaysFromRecord(record);
+  const scheduledDays = countScheduledDays(record);
+  // If the student attends more days than the plan says, compare against the
+  // bigger day count: 5 class days on a 2-day fee is exactly the "fees low,
+  // days high" case that must be pointed out.
+  const compareDays = Math.max(planDays || 0, scheduledDays || 0);
+  const standard = ACADEMY_FEE_PLANS.find((p) => p.daysPerWeek === compareDays);
+  if (!standard) return null;
+  const standardFee = Number(standard.fee);
+  const daysMismatch = scheduledDays && planDays ? scheduledDays - planDays : 0;
+  const currency = getRecordCurrency(record);
+
+  const base = {
+    planDays,
+    compareDays,
+    planLabel: standard.label,
+    standardFee,
+    feeNum,
+    scheduledDays,
+    daysMismatch,
+    currency,
+    converted: false,
+  };
+
+  if (currency !== 'PKR') {
+    const rate = getRecordFxRate(record);
+    if (!rate) {
+      return {
+        ...base,
+        status: 'foreign',
+        label: 'Foreign fee',
+        detail: 'No exchange rate saved, so it cannot be compared with the PKR plan.',
+        feePkr: null,
+        gap: null,
+        gapPct: null,
+      };
+    }
+    base.converted = true;
+  }
+
+  const feePkr =
+    currency === 'PKR' ? Math.round(feeNum) : Math.round(feeNum * getRecordFxRate(record));
+  const gap = standardFee - feePkr; // positive = paying less than the plan
+  const gapPct = Math.round((Math.abs(gap) / standardFee) * 100);
+  const status = gap > 0 ? (gapPct >= 25 ? 'heavy-discount' : 'discount') : gap < 0 ? 'above' : 'exact';
+  const label =
+    status === 'exact'
+      ? 'Matches plan'
+      : status === 'above'
+        ? `PKR ${groupMoneyNumber(Math.abs(gap))} above plan`
+        : `PKR ${groupMoneyNumber(gap)} below plan (${gapPct}%)`;
+  return { ...base, status, label, feePkr, gap, gapPct };
+}
+
+// Short plain-text version for hover previews and AI summaries.
+export function feePlanCheckText(record = {}) {
+  const check = getFeePlanCheck(record);
+  if (!check) return '';
+  const parts = [check.label];
+  if (check.status !== 'foreign') {
+    parts.push(`standard for ${check.planLabel} = PKR ${groupMoneyNumber(check.standardFee)}`);
+  }
+  if (check.daysMismatch > 0) {
+    parts.push(`${check.scheduledDays} class days set but plan says ${check.planDays}`);
+  } else if (check.daysMismatch < 0) {
+    parts.push(`${check.scheduledDays} class days set, plan says ${check.planDays}`);
+  }
+  return parts.join(' · ');
+}
+
 export function buildPaymentShareText({
   studentName = '',
   plan = '',
@@ -708,8 +809,197 @@ export const TABLES = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// Record form sections
+//
+// The record form is generated from TABLES[table].fields. These sections say
+// which fields belong together (and in what order) so every form reads as
+// labelled groups (student details, contact, payment, …) instead of one long
+// random list. Any field not listed here still renders, in a final
+// "More details" group, so a new field can never silently disappear.
+// `tone` picks the colour used by the FormSection component in ui.jsx and
+// `icon` is resolved in Modals.jsx.
+// ---------------------------------------------------------------------------
+export const FORM_SECTIONS = {
+  students: [
+    { key: 'identity', title: 'Student details', desc: 'Name, status and family information.', tone: 'brand', icon: 'user', fields: ['name', 'joined', 'status', 'parent', 'country'] },
+    { key: 'contact', title: 'Contact', desc: 'Numbers and email used for messages.', tone: 'sky', icon: 'phone', fields: ['contact', 'whatsapp', 'email'] },
+    { key: 'course', title: 'Course & teacher', desc: 'What the student learns and with whom.', tone: 'indigo', icon: 'book', fields: ['course', 'teacher', 'zoom', 'link', 'webAccount', 'roll'] },
+    { key: 'schedule', title: 'Class days & time', desc: 'Weekly plan, class days and timing.', tone: 'violet', icon: 'calendar', fields: ['days', 'time', 'plan'] },
+    { key: 'payment', title: 'Fees & payment', desc: 'Monthly fee, paid amount, currency and payment status.', tone: 'amber', icon: 'wallet', fields: ['fee', 'paymentAmount', 'currency', 'fxRateToPKR', 'payment', 'paymentDate', 'paymentProof', 'followup'] },
+    { key: 'family', title: 'Siblings & shared class', desc: 'Related students and shared-teacher confirmation.', tone: 'rose', icon: 'family', fields: ['relatedTo', 'relationType', 'studyTogether', 'relationNotes'] },
+    { key: 'notes', title: 'Notes', desc: 'Anything else the team should know.', tone: 'slate', icon: 'note', fields: ['notes'] },
+  ],
+  demos: [
+    { key: 'identity', title: 'Student details', desc: 'Who the demo is for and when it happens.', tone: 'brand', icon: 'user', fields: ['name', 'date', 'time', 'end', 'contact', 'whatsapp', 'email', 'age', 'parent'] },
+    { key: 'course', title: 'Course & teachers', desc: 'Course, preference and teacher confirmations.', tone: 'indigo', icon: 'book', fields: ['course', 'teacherPreference', 'teacher', 'backup1', 'response1', 'backup2', 'response2', 'backup3', 'response3'] },
+    { key: 'outcome', title: 'Demo outcome', desc: 'How the trial went and the enrollment decision.', tone: 'violet', icon: 'check', fields: ['status', 'enrollment'] },
+    { key: 'payment', title: 'Fees & payment', desc: 'Agreed fee, amount paid and follow-up.', tone: 'amber', icon: 'wallet', fields: ['payment', 'fee', 'paymentAmount', 'currency', 'fxRateToPKR', 'plan', 'days', 'paymentProof', 'followup'] },
+    { key: 'family', title: 'Siblings & shared demo', desc: 'Related students taking the demo together.', tone: 'rose', icon: 'family', fields: ['relatedTo', 'relationType', 'studyTogether', 'relationNotes'] },
+    { key: 'notes', title: 'Source & notes', desc: 'Where this demo came from and extra notes.', tone: 'slate', icon: 'note', fields: ['source', 'notes'] },
+  ],
+  intake: [
+    { key: 'identity', title: 'Applicant details', desc: 'Who is applying and their personal information.', tone: 'brand', icon: 'user', fields: ['name', 'gender', 'age', 'country', 'parent', 'joined'] },
+    { key: 'contact', title: 'Contact', desc: 'Numbers and email for the applicant.', tone: 'sky', icon: 'phone', fields: ['contact', 'whatsapp', 'email'] },
+    { key: 'enrollment', title: 'Enrollment stage', desc: 'Where the applicant stands in the process.', tone: 'violet', icon: 'check', fields: ['route', 'enrollmentRequest', 'rosterStatus', 'payment', 'needsAttention'] },
+    { key: 'course', title: 'Course & teacher', desc: 'Course, teacher and portal details.', tone: 'indigo', icon: 'book', fields: ['course', 'teacher', 'teacherPreference', 'zoom', 'webAccount', 'roll'] },
+    { key: 'schedule', title: 'Plan & class days', desc: 'Weekly plan and chosen class days.', tone: 'teal', icon: 'calendar', fields: ['plan', 'days'] },
+    { key: 'payment', title: 'Fees & payment', desc: 'Fee, currency, proof and follow-up.', tone: 'amber', icon: 'wallet', fields: ['fee', 'paymentAmount', 'currency', 'fxRateToPKR', 'paymentProof', 'followup'] },
+    { key: 'links', title: 'References', desc: 'Linked lead or demo records.', tone: 'slate', icon: 'link', fields: ['sourceLeadId', 'sourceDemoId'] },
+    { key: 'notes', title: 'Notes', desc: 'Extra information for the team.', tone: 'slate', icon: 'note', fields: ['notes'] },
+  ],
+  teachers: [
+    { key: 'profile', title: 'Teacher profile', desc: 'Name, staff ID, status and contact.', tone: 'brand', icon: 'user', fields: ['name', 'id', 'status', 'contact'] },
+    { key: 'teaching', title: 'Teaching', desc: 'Subjects, languages and preferences.', tone: 'indigo', icon: 'book', fields: ['subjects', 'languages', 'preferences'] },
+    { key: 'zoom', title: 'Zoom & meeting', desc: 'Accounts and links used for online classes.', tone: 'sky', icon: 'video', fields: ['zoom', 'link', 'webAccount'] },
+    { key: 'hours', title: 'Weekly working hours', desc: 'Availability notes and per-day working hours.', tone: 'violet', icon: 'clock', fields: ['availability'] },
+  ],
+  sessions: [
+    { key: 'class', title: 'Class details', desc: 'Student, date, time and teacher.', tone: 'brand', icon: 'calendar', fields: ['name', 'type', 'date', 'makeupForDate', 'time', 'end', 'teacher'] },
+    { key: 'attendance', title: 'Attendance & payout', desc: 'Marks, conducted state and verification.', tone: 'emerald', icon: 'check', fields: ['studentMark', 'teacherMark', 'conducted', 'reviewed'] },
+    { key: 'family', title: 'Siblings & shared class', desc: 'Related students sharing this class.', tone: 'rose', icon: 'family', fields: ['relatedTo', 'relationType', 'studyTogether', 'relationNotes'] },
+    { key: 'notes', title: 'Notes', desc: 'Extra details for this class.', tone: 'slate', icon: 'note', fields: ['notes'] },
+  ],
+  slots: [
+    { key: 'booking', title: 'Class booking', desc: 'Student, teacher and weekly timing.', tone: 'brand', icon: 'calendar', fields: ['studentName', 'teacher', 'weekday', 'time', 'duration', 'status'] },
+    { key: 'dates', title: 'Effective dates', desc: 'When this weekly class starts and ends.', tone: 'sky', icon: 'clock', fields: ['from', 'until'] },
+    { key: 'family', title: 'Siblings & shared class', desc: 'Related students sharing this slot.', tone: 'rose', icon: 'family', fields: ['relatedTo', 'relationType', 'studyTogether', 'relationNotes'] },
+    { key: 'notes', title: 'Notes', desc: 'Extra details for this weekly class.', tone: 'slate', icon: 'note', fields: ['notes'] },
+  ],
+  leads: [
+    { key: 'person', title: 'Lead details', desc: 'Name and basic information.', tone: 'brand', icon: 'user', fields: ['name', 'gender', 'age'] },
+    { key: 'contact', title: 'Contact', desc: 'How to reach this lead.', tone: 'sky', icon: 'phone', fields: ['contact', 'whatsapp', 'email'] },
+    { key: 'interest', title: 'Interest & status', desc: 'Course, source, status and assigned teacher.', tone: 'indigo', icon: 'book', fields: ['course', 'source', 'status', 'teacher', 'created', 'demoId'] },
+    { key: 'notes', title: 'Notes', desc: 'Anything else about this lead.', tone: 'slate', icon: 'note', fields: ['notes'] },
+  ],
+  zoom: [
+    { key: 'account', title: 'Zoom account', desc: 'Who it belongs to and how it is used.', tone: 'brand', icon: 'video', fields: ['person', 'type', 'id', 'meeting', 'status', 'source'] },
+    { key: 'family', title: 'Siblings & shared demo', desc: 'Related students sharing this account.', tone: 'rose', icon: 'family', fields: ['relatedTo', 'relationType', 'studyTogether', 'relationNotes'] },
+    { key: 'notes', title: 'Notes', desc: 'Extra details for this account.', tone: 'slate', icon: 'note', fields: ['notes'] },
+  ],
+  tasks: [
+    { key: 'task', title: 'Task details', desc: 'What needs to be done and how urgent it is.', tone: 'brand', icon: 'check', fields: ['title', 'category', 'priority', 'status'] },
+    { key: 'timing', title: 'Due date & time', desc: 'When this task should be finished.', tone: 'sky', icon: 'clock', fields: ['dueDate', 'dueTime'] },
+    { key: 'link', title: 'Assignment & link', desc: 'Who owns it and which record it belongs to.', tone: 'indigo', icon: 'link', fields: ['assignee', 'linkedTable', 'linkedName'] },
+    { key: 'notes', title: 'Notes', desc: 'Extra instructions for this task.', tone: 'slate', icon: 'note', fields: ['notes'] },
+  ],
+  events: [
+    { key: 'event', title: 'Event details', desc: 'What the event is and its status.', tone: 'brand', icon: 'calendar', fields: ['title', 'category', 'status', 'allDay'] },
+    { key: 'timing', title: 'Date & time', desc: 'When the event starts and ends.', tone: 'sky', icon: 'clock', fields: ['date', 'time', 'end'] },
+    { key: 'people', title: 'People & place', desc: 'Who is involved and where it happens.', tone: 'indigo', icon: 'user', fields: ['teacher', 'student', 'attendees', 'location', 'link'] },
+    { key: 'notes', title: 'Notes', desc: 'Extra details about this event.', tone: 'slate', icon: 'note', fields: ['notes'] },
+  ],
+  users: [
+    { key: 'person', title: 'Staff member', desc: 'Name and sign-in email.', tone: 'brand', icon: 'user', fields: ['name', 'email'] },
+    { key: 'access', title: 'Access', desc: 'Role and account status.', tone: 'violet', icon: 'shield', fields: ['role', 'status'] },
+  ],
+};
+
+// Distinct colour families for status badges across the whole app, so a
+// Present mark, a Paid fee, a Scheduled demo, a Coverup class or an Urgent
+// task never all look the same. Exact statuses use these first; the older
+// keyword fallback below still covers anything not listed.
+const BADGE_TONES = {
+  green: 'bg-mint text-brand border border-brand/15',
+  emerald: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+  teal: 'bg-teal-50 text-teal-700 border border-teal-200',
+  sky: 'bg-sky-50 text-sky-700 border border-sky-200',
+  blue: 'bg-blue-50 text-blue-700 border border-blue-200',
+  violet: 'bg-violet-50 text-violet-700 border border-violet-200',
+  amber: 'bg-amber-50 text-amber-700 border border-amber-200',
+  gold: 'bg-[#f7f1e5] text-gold border border-gold/20',
+  orange: 'bg-orange-50 text-orange-700 border border-orange-200',
+  rose: 'bg-rose-50 text-rose-700 border border-rose-200',
+  red: 'bg-danger/10 text-danger border border-danger/20',
+  slate: 'bg-slate-100 text-slate-600 border border-slate-200',
+  gray: 'bg-gray-100 text-gray-500 border border-gray-200',
+};
+
+const BADGE_EXACT = {
+  // Attendance marks
+  present: 'green',
+  absent: 'rose',
+  excused: 'amber',
+  pending: 'gold',
+  // Payment
+  paid: 'green',
+  due: 'red',
+  free: 'violet',
+  // Demo outcomes
+  scheduled: 'sky',
+  done: 'teal',
+  successful: 'emerald',
+  unsuccessful: 'rose',
+  'no show': 'orange',
+  reschedule: 'violet',
+  cancelled: 'gray',
+  'not joining': 'red',
+  // Enrollment & leads
+  enrolled: 'green',
+  'follow-up': 'gold',
+  new: 'sky',
+  contacted: 'amber',
+  'demo booked': 'violet',
+  converted: 'green',
+  'not interested': 'gray',
+  // Class & calendar kinds
+  'regular class': 'teal',
+  demo: 'amber',
+  'demo class': 'amber',
+  coverup: 'violet',
+  'coverup class': 'violet',
+  event: 'emerald',
+  'academy event': 'emerald',
+  'teacher meeting': 'blue',
+  'parent meeting': 'rose',
+  'fee milestone': 'gold',
+  orientation: 'violet',
+  holiday: 'teal',
+  // Tasks
+  urgent: 'red',
+  high: 'orange',
+  medium: 'amber',
+  low: 'slate',
+  'to do': 'slate',
+  'in progress': 'sky',
+  waiting: 'gold',
+  'task due': 'red',
+  // People & Zoom
+  active: 'green',
+  inactive: 'gray',
+  disabled: 'gray',
+  invited: 'gold',
+  assigned: 'blue',
+  available: 'teal',
+  review: 'violet',
+  paused: 'gray',
+  closed: 'gray',
+  withdrawn: 'gray',
+  // General
+  conflict: 'red',
+  overdue: 'red',
+  completed: 'green',
+  confirmed: 'green',
+  ready: 'green',
+  booked: 'blue',
+  recorded: 'blue',
+  ok: 'green',
+  unavailable: 'rose',
+  'no answer': 'gray',
+  'not called': 'slate',
+  'awaiting reply': 'amber',
+  committed: 'amber',
+  'awaiting payment': 'gold',
+  'post-demo': 'amber',
+  'post-demo pending': 'gold',
+  'unpaid in students': 'red',
+};
+
 export function statusBadgeClass(status) {
-  const s = String(status || '').toLowerCase();
+  const s = String(status || '').toLowerCase().trim();
+  const exactTone = BADGE_EXACT[s];
+  if (exactTone) return BADGE_TONES[exactTone];
+
   if (
     s.includes('enroll') ||
     s === 'active' ||

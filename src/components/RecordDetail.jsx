@@ -21,7 +21,7 @@ import {
   Video,
   Wallet,
 } from 'lucide-react';
-import { TABLES, WEEKDAYS, buildPaymentShareText, fmtMoneyWithPkr, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
+import { FORM_SECTIONS, TABLES, WEEKDAYS, buildPaymentShareText, fmtMoneyWithPkr, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
 import { buildDemoShareContent } from '../lib/demoShare.js';
 import { buildTeacherInfoText } from '../lib/teacherMessages.js';
 import { copyFormattedContent } from '../lib/richCopy.js';
@@ -38,7 +38,7 @@ import {
   isPaymentConfirmed,
 } from '../lib/syncEngine.js';
 import { printFeeReceipt, printPayoutSlip } from '../lib/printDocs.js';
-import { Badge, Button, CopyChip, ModalShell, TimeTag } from './ui.jsx';
+import { Badge, Button, CopyChip, FeePlanCheckCard, FORM_SECTION_TONES, ModalShell, TimeTag } from './ui.jsx';
 import { EntityHover } from './EntityHover.jsx';
 import { usePermissions, canRemoveMember } from '../lib/permissions.js';
 
@@ -141,6 +141,28 @@ export function RecordDetail({
     () => (table === 'students' && row?.status === 'Enrolled' ? getStudentMissingEnrollmentFields(row, data) : null),
     [table, row, data]
   );
+
+  // Same section order as the record form, so the detail view reads as
+  // labelled groups (contact, payment, schedule…) instead of one long list.
+  const fieldGroups = useMemo(() => {
+    if (!row) return [];
+    const tableCfg = TABLES[table];
+    if (!tableCfg) return [];
+    const visible = tableCfg.fields.filter(
+      ([key]) => !(table === 'teachers' && key === 'id') && row[key] !== undefined && row[key] !== ''
+    );
+    const byKey = new Map(visible.map((f) => [f[0], f]));
+    const used = new Set();
+    const out = [];
+    for (const def of FORM_SECTIONS[table] || []) {
+      const fields = def.fields.map((k) => byKey.get(k)).filter(Boolean);
+      fields.forEach((f) => used.add(f[0]));
+      if (fields.length) out.push({ ...def, fields });
+    }
+    const rest = visible.filter((f) => !used.has(f[0]));
+    if (rest.length) out.push({ key: 'more', title: 'More details', tone: 'slate', fields: rest });
+    return out;
+  }, [table, row]);
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -537,6 +559,10 @@ export function RecordDetail({
               ))}
             </ul>
           </div>
+        )}
+
+        {canFinance && ['students', 'demos', 'intake'].includes(table) && (
+          <FeePlanCheckCard record={row} className="mt-4" />
         )}
 
         {/* Student progress at a glance (derived live; nothing stored) */}
@@ -1075,96 +1101,108 @@ export function RecordDetail({
           </div>
         )}
 
-        {/* Field List */}
-        <div className="mt-5 divide-y divide-line">
-          {cfg.fields.map(([key, label]) =>
-            !(table === 'teachers' && key === 'id') && row[key] !== undefined && row[key] !== '' ? (
-              <div key={key} className="py-2.5">
-                <span className="block text-[11px] font-medium text-muted">{label}</span>
-                <b className="mt-0.5 block break-words text-xs font-semibold text-ink">
-                  {key === 'joined' || key === 'date' || key === 'created' || key === 'followup' || key === 'paymentDate' ? (
-                    prettyDate(row[key])
-                  ) : key === 'time' || key === 'end' ? (
-                    <TimeTag t={row[key]} />
-                  ) : key === 'fee' || key === 'paymentAmount' ? (
-                    fmtMoneyWithPkr(row[key], row)
-                  ) : key === 'course' && go ? (
-                    <button
-                      type="button"
-                      onClick={() => go('Courses', { course: row[key] })}
-                      className="inline-flex items-center gap-1 text-left text-brand underline-offset-2 hover:underline"
-                    >
-                      <span>{row[key]}</span>
-                      <ExternalLink size={11} className="shrink-0" />
-                    </button>
-                  ) : ['teacher', 'backup1', 'backup2', 'backup3'].includes(key) && table !== 'teachers' && go ? (
-                    <span className="inline-flex items-center gap-1 text-left">
-                      <EntityHover kind="teacher" name={row[key]} data={data} onOpen={openTeacher}>
-                        {row[key]}
-                      </EntityHover>
-                      <ExternalLink size={11} className="shrink-0 text-muted" />
-                    </span>
-                  ) : ['student', 'studentName'].includes(key) && table !== 'students' && go ? (
-                    <span className="inline-flex items-center gap-1 text-left">
-                      <EntityHover kind="student" name={row[key]} data={data} onOpen={openStudent}>
-                        {row[key]}
-                      </EntityHover>
-                      <ExternalLink size={11} className="shrink-0 text-muted" />
-                    </span>
-                  ) : key === 'relatedTo' && go ? (
-                    <span className="inline-flex items-center gap-1 text-left">
-                      <EntityHover kind="student" name={row[key]} data={data} onOpen={openRelatedPerson}>
-                        {row[key]}
-                      </EntityHover>
-                      <ExternalLink size={11} className="shrink-0 text-muted" />
-                    </span>
-                  ) : key === 'zoom' && table !== 'zoom' && go ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openZoom(row[key])}
-                        className="inline-flex items-center gap-1 text-left text-brand underline-offset-2 hover:underline"
-                      >
-                        <span>{row[key]}</span>
-                        <ExternalLink size={11} className="shrink-0" />
-                      </button>
-                      <CopyChip value={row[key]} label="Copy" />
+        {/* Field List — grouped in the same sections as the record form */}
+        <div className="mt-5 space-y-3">
+          {fieldGroups.map((group) => {
+            const tone = FORM_SECTION_TONES[group.tone] || FORM_SECTION_TONES.brand;
+            return (
+              <div key={group.key} className="overflow-hidden rounded-xl border border-line bg-white">
+                <div className={`flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 ${tone.box}`}>
+                  <span className={`size-1.5 shrink-0 rounded-full ${tone.title.replace('text-', 'bg-')}`} />
+                  <b className={`text-[11px] font-bold uppercase tracking-wide ${tone.title}`}>{group.title}</b>
+                  <span className="text-[10px] font-semibold text-muted">{group.fields.length}</span>
+                </div>
+                <div className="divide-y divide-line px-3">
+                  {group.fields.map(([key, label]) => (
+                    <div key={key} className="py-2.5">
+                      <span className="block text-[11px] font-medium text-muted">{label}</span>
+                      <b className="mt-0.5 block break-words text-xs font-semibold text-ink">
+                        {key === 'joined' || key === 'date' || key === 'created' || key === 'followup' || key === 'paymentDate' ? (
+                          prettyDate(row[key])
+                        ) : key === 'time' || key === 'end' ? (
+                          <TimeTag t={row[key]} />
+                        ) : key === 'fee' || key === 'paymentAmount' ? (
+                          fmtMoneyWithPkr(row[key], row)
+                        ) : key === 'course' && go ? (
+                          <button
+                            type="button"
+                            onClick={() => go('Courses', { course: row[key] })}
+                            className="inline-flex items-center gap-1 text-left text-brand underline-offset-2 hover:underline"
+                          >
+                            <span>{row[key]}</span>
+                            <ExternalLink size={11} className="shrink-0" />
+                          </button>
+                        ) : ['teacher', 'backup1', 'backup2', 'backup3'].includes(key) && table !== 'teachers' && go ? (
+                          <span className="inline-flex items-center gap-1 text-left">
+                            <EntityHover kind="teacher" name={row[key]} data={data} onOpen={openTeacher}>
+                              {row[key]}
+                            </EntityHover>
+                            <ExternalLink size={11} className="shrink-0 text-muted" />
+                          </span>
+                        ) : ['student', 'studentName'].includes(key) && table !== 'students' && go ? (
+                          <span className="inline-flex items-center gap-1 text-left">
+                            <EntityHover kind="student" name={row[key]} data={data} onOpen={openStudent}>
+                              {row[key]}
+                            </EntityHover>
+                            <ExternalLink size={11} className="shrink-0 text-muted" />
+                          </span>
+                        ) : key === 'relatedTo' && go ? (
+                          <span className="inline-flex items-center gap-1 text-left">
+                            <EntityHover kind="student" name={row[key]} data={data} onOpen={openRelatedPerson}>
+                              {row[key]}
+                            </EntityHover>
+                            <ExternalLink size={11} className="shrink-0 text-muted" />
+                          </span>
+                        ) : key === 'zoom' && table !== 'zoom' && go ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openZoom(row[key])}
+                              className="inline-flex items-center gap-1 text-left text-brand underline-offset-2 hover:underline"
+                            >
+                              <span>{row[key]}</span>
+                              <ExternalLink size={11} className="shrink-0" />
+                            </button>
+                            <CopyChip value={row[key]} label="Copy" />
+                          </div>
+                        ) : ['contact', 'whatsapp'].includes(key) ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <CopyChip value={row[key]} />
+                            {whatsappHref(row[key]) && (
+                              <a
+                                href={whatsappHref(row[key])}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-md border border-brand/25 bg-mint/60 px-2 py-0.5 text-[11px] font-semibold text-brand transition hover:bg-mint"
+                              >
+                                <MessageCircle size={11} /> WhatsApp
+                              </a>
+                            )}
+                          </div>
+                        ) : ['email', 'zoom', 'webAccount'].includes(key) ||
+                          (table === 'zoom' && ['id', 'meeting'].includes(key)) ? (
+                          <CopyChip value={row[key]} />
+                        ) : key === 'paymentProof' && /^https?:\/\//i.test(String(row[key])) ? (
+                          <a
+                            href={row[key]}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-brand underline underline-offset-2"
+                          >
+                            {row.paymentProofLabel || 'Open payment link'} <ExternalLink size={12} />
+                          </a>
+                        ) : typeof row[key] === 'boolean' ? (
+                          row[key] ? 'Yes' : 'No'
+                        ) : (
+                          row[key]
+                        )}
+                      </b>
                     </div>
-                  ) : ['contact', 'whatsapp'].includes(key) ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <CopyChip value={row[key]} />
-                      {whatsappHref(row[key]) && (
-                        <a
-                          href={whatsappHref(row[key])}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-brand/25 bg-mint/60 px-2 py-0.5 text-[11px] font-semibold text-brand transition hover:bg-mint"
-                        >
-                          <MessageCircle size={11} /> WhatsApp
-                        </a>
-                      )}
-                    </div>
-                  ) : ['email', 'zoom', 'webAccount'].includes(key) ||
-                    (table === 'zoom' && ['id', 'meeting'].includes(key)) ? (
-                    <CopyChip value={row[key]} />
-                  ) : key === 'paymentProof' && /^https?:\/\//i.test(String(row[key])) ? (
-                    <a
-                      href={row[key]}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-brand underline underline-offset-2"
-                    >
-                      {row.paymentProofLabel || 'Open payment link'} <ExternalLink size={12} />
-                    </a>
-                  ) : typeof row[key] === 'boolean' ? (
-                    row[key] ? 'Yes' : 'No'
-                  ) : (
-                    row[key]
-                  )}
-                </b>
+                  ))}
+                </div>
               </div>
-            ) : null
-          )}
+            );
+          })}
         </div>
 
         {linkedTasks.length > 0 && (

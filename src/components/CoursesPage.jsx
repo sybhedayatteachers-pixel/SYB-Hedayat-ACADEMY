@@ -46,6 +46,7 @@ import {
   Button,
   Card,
   EmptyState,
+  FormSection,
   ModalShell,
   PageHeader,
   SlideOverDrawer,
@@ -147,13 +148,19 @@ function CourseEditorModal({ initialCourse, programOptions, onSave, onClose }) {
         </>
       }
     >
-      <form id="course-editor-form" onSubmit={handleSubmit} className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+      <form id="course-editor-form" onSubmit={handleSubmit} className="space-y-3.5">
         {error && (
-          <div className="rounded-xl border border-danger/25 bg-danger/10 px-3 py-2 text-xs font-medium text-danger sm:col-span-2">
+          <div className="rounded-xl border border-danger/25 bg-danger/10 px-3 py-2 text-xs font-medium text-danger">
             {error}
           </div>
         )}
 
+        <FormSection
+          title="Course identity"
+          desc="Title, program, level and who it is for."
+          tone="brand"
+          icon={BookOpen}
+        >
         <label className="block text-xs font-semibold text-ink sm:col-span-2">
           Course Title <span className="text-danger">*</span>
           <input
@@ -218,7 +225,14 @@ function CourseEditorModal({ initialCourse, programOptions, onSave, onClose }) {
             className={inputCls}
           />
         </label>
+        </FormSection>
 
+        <FormSection
+          title="Plan & description"
+          desc="Recommended weekly plan and the text shared with students."
+          tone="amber"
+          icon={GraduationCap}
+        >
         <div className="sm:col-span-2">
           <span className="block text-xs font-semibold text-ink">Recommended Weekly Plan</span>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -279,6 +293,7 @@ function CourseEditorModal({ initialCourse, programOptions, onSave, onClose }) {
             className={`${inputCls} h-auto py-2.5`}
           />
         </label>
+        </FormSection>
       </form>
     </ModalShell>
   );

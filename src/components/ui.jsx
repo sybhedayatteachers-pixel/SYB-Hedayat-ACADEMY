@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, AlertTriangle, Check, Copy, Info, LoaderCircle, Undo2, X } from 'lucide-react';
-import { gmtClock, pktClock, statusBadgeClass } from '../lib/constants.js';
+import { gmtClock, getFeePlanCheck, fmtMoney, fmtMoneyWithPkr, pktClock, statusBadgeClass } from '../lib/constants.js';
 
 export function Button({
   variant = 'secondary',
@@ -44,6 +44,195 @@ export function Badge({ status, children, className = '' }) {
     >
       {label}
     </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// FormSection: a labelled, colour-coded group of fields for every form.
+// Each section gets its own accent so a form reads as "payment is amber,
+// schedule is violet, contact is sky…" instead of one long unlabelled list.
+// ---------------------------------------------------------------------------
+export const FORM_SECTION_TONES = {
+  brand: {
+    box: 'border-brand/20 bg-mint/25',
+    title: 'text-brand',
+    icon: 'bg-brand text-white',
+    count: 'border-brand/20 bg-white/80 text-brand',
+  },
+  teal: {
+    box: 'border-teal-200 bg-teal-50/60',
+    title: 'text-teal-800',
+    icon: 'bg-teal-600 text-white',
+    count: 'border-teal-200 bg-white/80 text-teal-700',
+  },
+  sky: {
+    box: 'border-sky-200 bg-sky-50/60',
+    title: 'text-sky-800',
+    icon: 'bg-sky-600 text-white',
+    count: 'border-sky-200 bg-white/80 text-sky-700',
+  },
+  indigo: {
+    box: 'border-indigo-200 bg-indigo-50/50',
+    title: 'text-indigo-800',
+    icon: 'bg-indigo-600 text-white',
+    count: 'border-indigo-200 bg-white/80 text-indigo-700',
+  },
+  violet: {
+    box: 'border-violet-200 bg-violet-50/50',
+    title: 'text-violet-800',
+    icon: 'bg-violet-600 text-white',
+    count: 'border-violet-200 bg-white/80 text-violet-700',
+  },
+  amber: {
+    box: 'border-amber-300/70 bg-amber-50/60',
+    title: 'text-amber-800',
+    icon: 'bg-amber-500 text-white',
+    count: 'border-amber-300 bg-white/80 text-amber-700',
+  },
+  rose: {
+    box: 'border-rose-200 bg-rose-50/50',
+    title: 'text-rose-800',
+    icon: 'bg-rose-500 text-white',
+    count: 'border-rose-200 bg-white/80 text-rose-700',
+  },
+  emerald: {
+    box: 'border-emerald-200 bg-emerald-50/50',
+    title: 'text-emerald-800',
+    icon: 'bg-emerald-600 text-white',
+    count: 'border-emerald-200 bg-white/80 text-emerald-700',
+  },
+  slate: {
+    box: 'border-slate-200 bg-slate-50/70',
+    title: 'text-slate-700',
+    icon: 'bg-slate-500 text-white',
+    count: 'border-slate-200 bg-white/80 text-slate-600',
+  },
+};
+
+export function FormSection({ title, desc, tone = 'brand', icon: Icon, count, className = '', children }) {
+  const t = FORM_SECTION_TONES[tone] || FORM_SECTION_TONES.brand;
+  return (
+    <section className={`min-w-0 rounded-xl border ${t.box} p-3.5 ${className}`}>
+      <header className="flex flex-wrap items-center gap-2">
+        {Icon && (
+          <span className={`grid size-7 shrink-0 place-items-center rounded-lg ${t.icon}`}>
+            <Icon size={14} />
+          </span>
+        )}
+        <div className="min-w-0 flex-1">
+          <h3 className={`break-words font-display text-xs font-bold tracking-tight ${t.title}`}>{title}</h3>
+          {desc && <p className="mt-0.5 break-words text-[11px] leading-snug text-muted">{desc}</p>}
+        </div>
+        {count != null && (
+          <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${t.count}`}>{count}</span>
+        )}
+      </header>
+      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">{children}</div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Fee-plan check badges
+// ---------------------------------------------------------------------------
+export const FEE_CHECK_TONES = {
+  exact: 'border-brand/20 bg-mint text-brand',
+  discount: 'border-amber-300 bg-amber-50 text-amber-800',
+  'heavy-discount': 'border-rose-300 bg-rose-50 text-rose-700',
+  above: 'border-sky-300 bg-sky-50 text-sky-800',
+  foreign: 'border-violet-300 bg-violet-50 text-violet-700',
+};
+
+export function FeePlanBadge({ record, showExact = false, className = '' }) {
+  const check = getFeePlanCheck(record);
+  if (!check) return null;
+  // Exact fees stay quiet in lists, but a "2-day fee with 5 class days" case
+  // must still be visible because that is a hidden discount.
+  if (check.status === 'exact' && !showExact && !(check.daysMismatch > 0)) return null;
+  const title = [
+    `Plan: ${record.plan || `${check.planDays} days a week`}`,
+    `Standard PKR ${check.standardFee} for ${check.compareDays} days a week`,
+    `Saved fee: ${fmtMoney(record.fee || record.paymentAmount, record)}`,
+    check.status !== 'foreign'
+      ? `Difference: ${
+          check.gap === 0
+            ? 'matches the plan fee'
+            : check.gap > 0
+              ? `PKR ${check.gap} below the plan fee`
+              : `PKR ${Math.abs(check.gap)} above the plan fee`
+        }`
+      : check.detail,
+    check.scheduledDays ? `${check.scheduledDays} class day${check.scheduledDays === 1 ? '' : 's'} set` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <span
+      title={title}
+      className={`inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold leading-snug ${
+        FEE_CHECK_TONES[check.status] || FEE_CHECK_TONES.exact
+      } ${className}`}
+    >
+      <span className="opacity-80">{check.compareDays}d</span>
+      <span className="min-w-0 break-words">{check.label}</span>
+      {check.daysMismatch > 0 && (
+        <span className="rounded bg-white/70 px-1" title={`${check.scheduledDays} class days are set but the plan is ${check.planDays} days a week`}>
+          +{check.daysMismatch}d
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function FeePlanCheckCard({ record, className = '' }) {
+  const check = getFeePlanCheck(record);
+  if (!check) return null;
+  const rows = [
+    ['Plan', record.plan || (check.planDays ? `${check.planDays} days a week` : 'Not set')],
+    ['Standard fee', `PKR ${check.standardFee.toLocaleString('en-PK')} for ${check.planLabel}`],
+    ['Saved fee', fmtMoneyWithPkr(record.fee || record.paymentAmount, record)],
+  ];
+  if (check.status === 'foreign') {
+    rows.push(['Comparison', check.detail]);
+  } else {
+    rows.push([
+      'Difference',
+      check.gap === 0
+        ? 'Matches the standard plan fee'
+        : check.gap > 0
+          ? `PKR ${check.gap.toLocaleString('en-PK')} below the plan fee (${check.gapPct}% discount)`
+          : `PKR ${Math.abs(check.gap).toLocaleString('en-PK')} above the plan fee`,
+    ]);
+  }
+  if (check.scheduledDays) {
+    rows.push([
+      'Class days',
+      `${check.scheduledDays} day${check.scheduledDays === 1 ? '' : 's'} set${
+        check.planDays && check.scheduledDays !== check.planDays ? ` · plan says ${check.planDays}` : ''
+      }`,
+    ]);
+  }
+  const tone = FEE_CHECK_TONES[check.status] || FEE_CHECK_TONES.exact;
+  return (
+    <div className={`rounded-xl border p-3 ${tone} ${className}`}>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <b className="font-display text-xs font-bold">Fee plan check</b>
+        <span className="text-[11px] font-bold">{check.label}</span>
+      </div>
+      <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 text-[11px] sm:grid-cols-2">
+        {rows.map(([label, value]) => (
+          <div key={label} className="flex min-w-0 flex-wrap gap-1">
+            <dt className="font-semibold opacity-75">{label}:</dt>
+            <dd className="min-w-0 break-words font-medium">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {check.status !== 'exact' && check.status !== 'foreign' && check.gap > 0 && (
+        <p className="mt-1.5 text-[11px] font-semibold">
+          This student pays less than the standard fee for their plan{check.daysMismatch > 0 ? ' while having more class days scheduled' : ''} — review the agreed discount.
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -99,6 +288,14 @@ export function StatCard({ label, value, delta, icon: Icon, tint = 'mint', onCli
     gold: 'bg-[#f8f1e6] text-gold',
     blue: 'bg-[#edf2f2] text-brand-2',
     rose: 'bg-danger/10 text-danger',
+    emerald: 'bg-emerald-50 text-emerald-600',
+    violet: 'bg-violet-50 text-violet-600',
+    indigo: 'bg-indigo-50 text-indigo-600',
+    sky: 'bg-sky-50 text-sky-600',
+    teal: 'bg-teal-50 text-teal-600',
+    amber: 'bg-amber-50 text-amber-600',
+    orange: 'bg-orange-50 text-orange-600',
+    slate: 'bg-slate-100 text-slate-600',
   };
   const Tag = onClick ? 'button' : 'div';
   return (

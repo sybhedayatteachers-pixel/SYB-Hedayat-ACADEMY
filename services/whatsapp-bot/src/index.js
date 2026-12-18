@@ -3,6 +3,7 @@ import { loadConfig } from "./config.js";
 import { createBotState } from "./bot-state.js";
 import { createWhatsAppStore } from "./store.js";
 import { createAcademySync } from "./academy-sync.js";
+import { createRuntimeSettings } from "./runtime-settings.js";
 import { startWebServer } from "./web-server.js";
 import { startWhatsAppBot } from "./whatsapp-bot.js";
 
@@ -10,6 +11,7 @@ async function main() {
   const config = loadConfig();
   const botState = createBotState();
   const store = createWhatsAppStore(console);
+  const runtimeSettings = createRuntimeSettings(store.DATA_DIR, console);
   const academySync = createAcademySync(config, console);
   if (academySync.enabled) {
     botState.addLog("info", "Academy data sync enabled (demo bookings save directly).");
@@ -39,6 +41,8 @@ async function main() {
     botState,
     config,
     store,
+    academySync,
+    runtimeSettings,
     onLogout: async () => {
       if (!botHandle) throw new Error("Bot not started");
       await botHandle.logout();
@@ -65,7 +69,7 @@ async function main() {
   });
 
   let botHandle = null;
-  botHandle = await startWhatsAppBot(config, botState, store, academySync);
+  botHandle = await startWhatsAppBot(config, botState, store, academySync, runtimeSettings);
 }
 
 main().catch((err) => {

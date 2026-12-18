@@ -7,8 +7,39 @@ Cloudflare Pages hosts the website (static + Pages Functions). WhatsApp (Baileys
 
 ## What it does now
 - WhatsApp QR login + session persistence
-- AI auto-replies (ZenMux free models)
+- AI auto-replies (ZenMux free models) in English, Roman Urdu or Urdu, matching the sender
+- Reads the old messages of the same chat before replying, and knows who is writing
+  (enrolled student, demo student, lead, teacher, staff or a brand-new lead) from the
+  academy records, replying to each one differently
+- New leads get the full intro (academy, courses, free first demo, fee plans); teachers
+  looking for a job are told classes are for students and asked to share a CV
+- Books free demos (name, course, date, PKT time), saves them to Supabase and alerts the
+  admin numbers on WhatsApp; conflicts or unclear dates are flagged to the admin
+- A shared message queue answers every incoming message - a burst of 100 messages is
+  processed one by one, in order per chat, and nothing is dropped
+- Never shares internal numbers (student/teacher counts, fees paid by others)
 - Web dashboard/API (`/api/status`, `/api/events`, `/api/logout`, `/api/send`)
+
+## Dashboard (the bot's own web page)
+- Tabs: **Overview** (QR login, health, message queue, team takeover, bot details),
+  **Messages** (search + direction/chat filters, manual send), **Demo bookings**,
+  **Logs** (level filter, search, copy, download) and **Settings**.
+- Light and dark theme, live updates, and a clear empty/error state for every card.
+- **Team takeover**: replying by hand from the website Inbox pauses the bot in that
+  chat for 30 minutes (a chat can also be paused/resumed from the dashboard), so the
+  bot never answers over a person.
+- **Runtime settings** from the dashboard: admin alert numbers and the reply delay
+  (saved in `DATA_DIR/runtime-settings.json`; the `.env` values stay the fallback).
+- Optional protection: set `BOT_DASHBOARD_TOKEN` to require an access token on the
+  dashboard API (the website sends `VITE_WHATSAPP_BOT_TOKEN` when configured).
+- Optional working hours (`BUSINESS_HOURS_START` / `BUSINESS_HOURS_END`, PKT): outside
+  them the bot still replies but tells the person the team confirms details in hours.
+
+## Tests
+```bash
+cd services/whatsapp-bot
+npm test
+```
 
 ## Local run
 ```bash

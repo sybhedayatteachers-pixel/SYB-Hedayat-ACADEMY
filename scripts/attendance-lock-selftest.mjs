@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { shiftDate, todayISO } from '../src/lib/constants.js';
 import {
   activeCoverupForSession,
+  cancelCoverupClass,
   getAllCoverupOverview,
   getDaySessions,
   getOverdueSessions,
@@ -248,7 +249,7 @@ function testAgentGuards() {
 }
 
 function testCoverupLinks() {
-  const missed = session({ id: 'M1', reviewed: false, studentMark: '', teacherMark: '', conducted: false });
+  const missed = session({ id: 'M1', reviewed: false, studentMark: 'Present', teacherMark: 'Present', conducted: false });
   const data = { ...baseData(), sessions: [missed] };
   const coverup = {
     student: 'ST1',
@@ -288,6 +289,16 @@ function testCoverupLinks() {
   const doublePay = toggleSessionConducted(withCoverup, missed);
   assert.equal(doublePay.ok, false);
   assert.match(doublePay.error, /coverup/i);
+
+  // A confirmed coverup cannot be cancelled without reopening it.
+  const scheduled = withCoverup.sessions.find((s) => s.type === 'Coverup');
+  const confirmedData = {
+    ...withCoverup,
+    sessions: withCoverup.sessions.map((s) => (s.id === scheduled.id ? { ...s, reviewed: true } : s)),
+  };
+  const cancel = cancelCoverupClass(confirmedData, scheduled.id, 'test');
+  assert.equal(cancel.ok, false);
+  assert.match(cancel.error, /Reopen/i);
   console.log('ok - coverup links are validated and cannot double-pay');
 }
 
@@ -549,6 +560,113 @@ function testSameDateLedgerPairing() {
   console.log('ok - one coverup is not counted for two missed classes on the same date');
 }
 
+function testUnrelatedEditsKeepTheirBooking() {
+  const a = session({ id: 'A', reviewed: false, studentMark: '', teacherMark: '', conducted: false, time: '10:00' });
+  const b = session({
+    id: 'B',
+    student: 'ST2',
+    name: 'Other Student',
+    reviewed: false,
+    studentMark: '',
+    teacherMark: '',
+    conducted: false,
+    time: '10:30',
+  });
+  const data = {
+    ...baseData(),
+    students: [...baseData().students, { id: 'ST2', name: 'Other Student', status: 'Enrolled', teacher: 'Sumaira' }],
+    sessions: [a, b],
+  };
+
+  // An overlap already exists; a notes-only edit must not be blocked by it.
+  const notes = upsertRecord(data, 'sessions', { ...a, _existing: 'A', notes: 'called parent' });
+  assert.equal(notes.ok, true);
+  assert.equal(notes.record.notes, 'called parent');
+
+  // Actually moving the class into the overlap is still checked.
+  const moved = upsertRecord(data, 'sessions', { ...a, _existing: 'A', time: '10:45' });
+  assert.equal(moved.ok, false);
+  assert.match(moved.error, /already has/i);
+
+  // Same student, same teacher: an overlap must be caught too.
+  const sameStudentOverlap = session({
+    id: 'C',
+    reviewed: false,
+    studentMark: '',
+    teacherMark: '',
+    conducted: false,
+    time: '10:30',
+  });
+  const movedSameStudent = upsertRecord(
+    { ...baseData(), sessions: [a, sameStudentOverlap] },
+    'sessions',
+    { ...a, _existing: 'A', time: '10:45' }
+  );
+  assert.equal(movedSameStudent.ok, false);
+  console.log('ok - unrelated edits are not blocked by historical overlaps, real overlaps still are');
+}
+
+function testReviewedStudentCannotBeReassigned() {
+  const data = baseData();
+  const viaForm = upsertRecord(data, 'sessions', {
+    ...data.sessions[0],
+    _existing: 'S1',
+    student: 'ST2',
+    name: 'Other Student',
+  });
+  assert.equal(viaForm.ok, false);
+  assert.match(viaForm.error, /Reopen/i);
+
+  const existing = [session({ id: 'IMP', reviewed: true, student: 'ST1', name: 'Ayesha Khan' })];
+  const incoming = [session({ id: 'IMP', reviewed: true, student: 'ST2', name: 'Other Student' })];
+  const { rows } = sanitizeSessionRows(existing, incoming);
+  assert.equal(rows[0].student, 'ST1');
+  assert.equal(rows[0].name, 'Ayesha Khan');
+  console.log('ok - a confirmed class cannot be reassigned to another student');
+}
+
+function testTimeGuardHoles() {
+  const data = { ...baseData(), sessions: [] };
+  const futureTemplate = {
+    id: 'template-WF',
+    template: true,
+    date: FUTURE,
+    time: '09:00',
+    name: 'Ayesha Khan',
+    teacher: 'Sumaira',
+    studentMark: '',
+    teacherMark: '',
+    reviewed: false,
+  };
+  const blocked = markSessionAttendance(data, futureTemplate, 'studentMark', 'Present');
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /not started/i);
+
+  // Loading the scheduled class (no attendance) must still work.
+  const created = markSessionAttendance(data, futureTemplate, 'notes', '');
+  assert.equal(created.ok, true);
+  assert.equal(created.session.studentMark, '');
+
+  const conductedTemplate = toggleSessionConducted(data, futureTemplate);
+  assert.equal(conductedTemplate.ok, false);
+
+  // Conducted can never fabricate the two marks.
+  const oneMark = session({ id: 'ONE', reviewed: false, teacherMark: '', conducted: false });
+  const conducted = toggleSessionConducted({ ...baseData(), sessions: [oneMark] }, oneMark);
+  assert.equal(conducted.ok, false);
+  assert.match(conducted.error, /both student and teacher/i);
+
+  // The record form cannot confirm a half-marked class either.
+  const half = session({ id: 'HALF2', reviewed: false, teacherMark: '', conducted: false });
+  const formConfirm = upsertRecord({ ...baseData(), sessions: [half] }, 'sessions', {
+    ...half,
+    _existing: 'HALF2',
+    reviewed: true,
+  });
+  assert.equal(formConfirm.ok, false);
+  console.log('ok - templates and forms cannot mark/confirm before or without attendance');
+}
+
 function testCoverupEligibilityToday() {
   assert.equal(isSessionDue({ date: TODAY, time: '10:00' }, TODAY, 9 * 60), false);
   assert.equal(isCoverupEligible({ ...session({ reviewed: false, conducted: false }), date: FUTURE }), false);
@@ -578,6 +696,9 @@ const tests = [
   testAuditTrail,
   testCoverupFollowsMissedDate,
   testSameDateLedgerPairing,
+  testUnrelatedEditsKeepTheirBooking,
+  testReviewedStudentCannotBeReassigned,
+  testTimeGuardHoles,
   testCoverupEligibilityToday,
 ];
 

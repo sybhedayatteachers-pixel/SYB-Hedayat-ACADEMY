@@ -7,6 +7,7 @@ export function createBotState() {
   let lastError = null;
   let connectedAt = null;
   let autoReplyEnabled = true;
+  let queueStats = { queued: 0, active: 0, done: 0, failed: 0 };
   const logs = [];
   const recentMessages = [];
   const listeners = new Set();
@@ -22,6 +23,7 @@ export function createBotState() {
       logs: logs.slice(-50),
       recentMessages: recentMessages.slice(-40),
       autoReplyEnabled,
+      queue: queueStats,
       updatedAt: new Date().toISOString()
     };
   }
@@ -99,6 +101,13 @@ export function createBotState() {
       .slice(-Math.min(Math.max(Number(limit) || 300, 1), 500));
   }
 
+  function clearMessages() {
+    if (!recentMessages.length) return false;
+    recentMessages.splice(0, recentMessages.length);
+    emit();
+    return true;
+  }
+
   function setAutoReply(enabled) {
     autoReplyEnabled = Boolean(enabled);
     emit();
@@ -107,6 +116,16 @@ export function createBotState() {
 
   function getAutoReply() {
     return autoReplyEnabled;
+  }
+
+  function setQueueStats(next) {
+    queueStats = {
+      queued: Number(next?.queued) || 0,
+      active: Number(next?.active) || 0,
+      done: Number(next?.done) || 0,
+      failed: Number(next?.failed) || 0,
+    };
+    emit();
   }
 
   function subscribe(fn) {
@@ -123,8 +142,10 @@ export function createBotState() {
     addMessage,
     getChats,
     getMessages,
+    clearMessages,
     setAutoReply,
     getAutoReply,
+    setQueueStats,
     subscribe,
     getStatus: () => status,
     getQr: () => qr

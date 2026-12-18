@@ -31,7 +31,7 @@ import {
   resolveMeetingTarget,
   zoomMeetings,
 } from '../lib/zoom.js';
-import { Badge, Button, Card, CardHeader, EmptyState, PageHeader } from './ui.jsx';
+import { Badge, Button, Card, CardHeader, EmptyState, FormSection, PageHeader } from './ui.jsx';
 import { KindTag } from './KindTag.jsx';
 
 // The Zoom Meeting SDK is large, so it loads only when someone actually joins.
@@ -179,7 +179,12 @@ function ConnectionCard({
                 the server only and are never shown in the browser again.
               </span>
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormSection
+              title="Zoom app credentials"
+              desc="From your Zoom Server-to-Server OAuth app. Stored on the server only."
+              tone="brand"
+              icon={Shield}
+            >
               <div>
                 <label className={labelCls}>Account ID</label>
                 <input
@@ -220,7 +225,7 @@ function ConnectionCard({
                   placeholder="me or admin@academy.com"
                 />
               </div>
-            </div>
+            </FormSection>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
@@ -425,7 +430,13 @@ function CreateMeetingCard({ data, canEdit, onCreateMeeting }) {
         title="Create a Zoom meeting"
         sub="Book a demo or class meeting and optionally send the link to the student and teacher."
       />
-      <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 sm:p-5">
+      <div className="space-y-3 p-4 sm:p-5">
+        <FormSection
+          title="Who is the meeting for?"
+          desc="Pick a demo or student, then the teacher."
+          tone="brand"
+          icon={Video}
+        >
         <div className="sm:col-span-2">
           <span className={labelCls}>Meeting for</span>
           <div className="flex flex-wrap gap-2">
@@ -475,7 +486,14 @@ function CreateMeetingCard({ data, canEdit, onCreateMeeting }) {
             ))}
           </select>
         </div>
+        </FormSection>
 
+        <FormSection
+          title="Date & time"
+          desc="All times are Pakistan time (PKT)."
+          tone="sky"
+          icon={Clock}
+        >
         <div>
           <label className={labelCls}>Date</label>
           <input
@@ -507,8 +525,15 @@ function CreateMeetingCard({ data, canEdit, onCreateMeeting }) {
             onChange={(e) => setForm((p) => ({ ...p, duration: e.target.value }))}
           />
         </div>
+        </FormSection>
 
-        <div>
+        <FormSection
+          title="Details & sharing"
+          desc="Meeting topic and whether to send the link on WhatsApp."
+          tone="amber"
+          icon={Send}
+        >
+        <div className="sm:col-span-2">
           <label className={labelCls}>Meeting topic</label>
           <input
             className={inputCls}
@@ -541,6 +566,7 @@ function CreateMeetingCard({ data, canEdit, onCreateMeeting }) {
             <span className="ml-2 text-[11px] text-muted">Sign in to create meetings.</span>
           )}
         </div>
+        </FormSection>
       </div>
     </Card>
   );

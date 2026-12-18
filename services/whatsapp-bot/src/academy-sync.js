@@ -26,6 +26,26 @@ function parseTimeToMinutes(t) {
   return Number(m[1]) * 60 + Number(m[2]);
 }
 
+/** Accepts "5 PM", "17:00", "5:30 pm" and returns 24-hour "HH:MM" (or the raw text). */
+function normalizeTime(value) {
+  const s = clean(value);
+  const m = s.match(/^(\d{1,2})(?::(\d{2}))?\s*([AaPp][Mm])?$/);
+  if (!m) return s;
+  let hours = Number(m[1]);
+  const minutes = m[2] || "00";
+  const suffix = (m[3] || "").toLowerCase();
+  if (suffix === "pm" && hours < 12) hours += 12;
+  if (suffix === "am" && hours === 12) hours = 0;
+  if (hours > 23) return s;
+  return `${String(hours).padStart(2, "0")}:${minutes}`;
+}
+
+/** Only a real YYYY-MM-DD date is stored; anything else stays empty. */
+function normalizeDate(value) {
+  const s = clean(value);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : "";
+}
+
 export function createAcademySync(config, logger = console) {
   const url = clean(config.supabaseUrl);
   const serviceKey = clean(config.supabaseServiceRoleKey);
@@ -140,12 +160,31 @@ export function createAcademySync(config, logger = console) {
     const country = clean(input.country || "");
     const age = clean(input.age || "");
     const notes = clean(input.notes || "");
-    const date = clean(input.date || input.demoDate || todayIso());
-    const time = clean(input.time || input.demoTime || "");
+    const rawDate = clean(input.date || input.demoDate);
+    const date = normalizeDate(rawDate);
+    const time = normalizeTime(input.time || input.demoTime || "");
     const teacher = clean(input.teacher || "");
     const source = clean(input.source || "WhatsApp Bot");
 
     if (!name) return { ok: false, reason: "missing_name" };
+    if (!date) return { ok: false, reason: rawDate ? "invalid_date" : "missing_date" };
+
+    // No duplicate demo for the same person (same name + number) while their
+    // existing demo is still scheduled in the future.
+    const digits = clean(whatsapp || contact).replace(/[^0-9]/g, "");
+    const existingDemo = (data.demos || []).find(
+      (dm) =>
+        phoneMatches(dm, digits) &&
+        String(dm.status || "Scheduled") === "Scheduled" &&
+        clean(dm.date) >= todayIso() &&
+        norm(dm.name) === norm(name)
+    );
+    if (existingDemo) {
+      return { ok: false, reason: "duplicate_demo", demo: existingDemo };
+    }
+    if (date < todayIso()) {
+      return { ok: false, reason: "past_date", requestedDate: date };
+    }
 
     const conflict = teacher ? hasTeacherConflict(data, { teacher, date, time, duration: 30 }) : null;
     if (conflict) {
@@ -255,9 +294,10 @@ export function createAcademySync(config, logger = console) {
   }
 
   /**
-   * Finds ONLY the record belonging to this WhatsApp number (student, demo,
-   * lead or intake). Returns a small summary with no other person's data, so
-   * the assistant can refer to this person's own course/teacher/timing.
+   * Finds ONLY the record belonging to this WhatsApp number (enrolled student,
+   * teacher, staff, demo, lead or intake). Returns a small summary with no
+   * other person's data, so the assistant can refer to this person's own
+   * course/teacher/timing and reply to each kind of person differently.
    */
   async function findPersonByPhone(phone) {
     try {
@@ -268,6 +308,8 @@ export function createAcademySync(config, logger = console) {
       const d = ensureArrays(raw);
       const pools = [
         ["student", d.students],
+        ["teacher", d.teachers],
+        ["staff", d.users],
         ["demo", d.demos],
         ["lead", d.leads],
         ["intake", d.intake],
@@ -284,7 +326,17 @@ export function createAcademySync(config, logger = console) {
           time: clean(hit.time || ""),
           status: clean(hit.status || hit.enrollment || ""),
           plan: clean(hit.plan || ""),
+          days: clean(hit.days || ""),
+          role: kind === "staff" ? clean(hit.role || "") : "",
         };
+      }
+      // The academy's own admin numbers are staff even if no directory row
+      // carries their phone number.
+      const staffDigits = (config.adminNotifyNumbers || [])
+        .map((n) => clean(n).replace(/[^0-9]/g, ""))
+        .filter(Boolean);
+      if (staffDigits.some((s) => s === digits || s.endsWith(digits) || digits.endsWith(s))) {
+        return { kind: "staff", name: "Academy staff", role: "Admin" };
       }
       return null;
     } catch (err) {
@@ -293,18 +345,17 @@ export function createAcademySync(config, logger = console) {
     }
   }
 
+  /**
+   * Public academy facts for the prompt. Deliberately contains NO counts of
+   * students/teachers/demos or any other internal number - the bot must never
+   * leak how big the academy is or what anyone pays.
+   */
   async function getSummaryForPrompt() {
     try {
-      const { data } = await loadState();
-      if (!data) return "Academy live data is not connected.";
-      const d = ensureArrays(data);
-      const today = todayIso();
       return JSON.stringify({
-        today,
-        // Privacy: counts only - never other people's names or bookings.
-        upcomingDemoCount: (d.demos || []).filter((x) => x.status === "Scheduled" && x.date >= today).length,
-        activeTeacherCount: (d.teachers || []).filter((t) => String(t.status || "Active") === "Active").length,
+        today: todayIso(),
         feePlans: ["2 days/week = 3000 PKR", "3 days/week = 4000 PKR", "4 days/week = 5000 PKR", "5 days/week = 6000 PKR"],
+        firstDemoFree: true,
       });
     } catch (e) {
       logger.warn?.(`[SYB] summary failed: ${e.message}`);

@@ -9,13 +9,17 @@ import {
   ExternalLink,
   GraduationCap,
   MessageCircle,
+  Phone,
   PhoneCall,
   Plus,
   Search,
   Sparkles,
+  StickyNote,
   UserCheck,
+  UserRound,
   UserX,
   Video,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -45,6 +49,8 @@ import {
   Card,
   CopyChip,
   EmptyState,
+  FeePlanBadge,
+  FormSection,
   ModalShell,
   PageHeader,
   StatCard,
@@ -240,7 +246,12 @@ function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
           <PlanQuickButtons plan={form.plan} onSelectPlan={selectPlan} />
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <FormSection
+          title="Payment & fee"
+          desc="Confirm the payment, plan and amount before enrolling."
+          tone="amber"
+          icon={Wallet}
+        >
           <div>
             <label className={labelCls}>Payment Status</label>
             <select
@@ -296,6 +307,7 @@ function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
               placeholder={form.currency === 'GBP' ? 'e.g. 30' : 'e.g. 5000'}
               className={inputCls}
             />
+            <FeePlanBadge record={form} showExact />
           </div>
 
           <div>
@@ -368,9 +380,14 @@ function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
               ))}
             </select>
           </div>
-        </div>
+        </FormSection>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <FormSection
+          title="Classes & teacher"
+          desc="Class time, course and weekly days for the new student."
+          tone="violet"
+          icon={CalendarDays}
+        >
           <div>
             <label className={labelCls}>Class Time (PKT)</label>
             <input
@@ -396,30 +413,29 @@ function ConfirmEnrollModal({ item, data, onConfirm, onClose }) {
               ))}
             </datalist>
           </div>
-        </div>
-
-        <div>
-          <span className={labelCls}>Class Days</span>
-          <div className="flex flex-wrap gap-1.5">
-            {WEEKDAYS.map((day) => {
-              const active = selectedDays.includes(day);
-              return (
-                <button
-                  key={day}
-                  type="button"
-                  onClick={() => toggleDay(day)}
-                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
-                    active
-                      ? 'border-brand bg-brand text-white'
-                      : 'border-line bg-pale/50 text-ink hover:border-brand/30'
-                  }`}
-                >
-                  {day.slice(0, 3)}
-                </button>
-              );
-            })}
+          <div className="sm:col-span-2">
+            <span className={labelCls}>Class Days</span>
+            <div className="flex flex-wrap gap-1.5">
+              {WEEKDAYS.map((day) => {
+                const active = selectedDays.includes(day);
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    onClick={() => toggleDay(day)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                      active
+                        ? 'border-brand bg-brand text-white'
+                        : 'border-line bg-pale/50 text-ink hover:border-brand/30'
+                    }`}
+                  >
+                    {day.slice(0, 3)}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        </FormSection>
 
         {availability && (
           <div
@@ -506,33 +522,39 @@ function FollowUpEditModal({ item, data, mode = 'edit', onSave, onClose }) {
         )}
 
         {mode === 'add' && (
-          <div>
-            <label className={labelCls}>Student Name *</label>
-            <input
-              type="text"
-              value={form.name}
-              onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-              placeholder="Full name"
-              className={inputCls}
-            />
-          </div>
+          <FormSection title="Student" desc="Who this follow-up is for." tone="brand" icon={UserRound}>
+            <div className="sm:col-span-2">
+              <label className={labelCls}>Student Name *</label>
+              <input
+                type="text"
+                value={form.name}
+                onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+                placeholder="Full name"
+                className={inputCls}
+              />
+            </div>
+          </FormSection>
         )}
 
-        <div>
-          <span className={labelCls}>Agreed Plan (Optional)</span>
-          <PlanQuickButtons
-            plan={form.plan}
-            onSelectPlan={(p) =>
-              setForm((prev) => ({
-                ...prev,
-                plan: p.label,
-                fee: (prev.currency || 'PKR') === 'PKR' ? p.fee : prev.fee,
-              }))
-            }
-          />
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <FormSection
+          title="Plan & fee"
+          desc="Agreed plan, monthly fee, currency and follow-up date."
+          tone="amber"
+          icon={Wallet}
+        >
+          <div className="sm:col-span-2">
+            <span className={labelCls}>Agreed Plan (Optional)</span>
+            <PlanQuickButtons
+              plan={form.plan}
+              onSelectPlan={(p) =>
+                setForm((prev) => ({
+                  ...prev,
+                  plan: p.label,
+                  fee: (prev.currency || 'PKR') === 'PKR' ? p.fee : prev.fee,
+                }))
+              }
+            />
+          </div>
           <div>
             <label className={labelCls}>Follow-up Date</label>
             <input
@@ -557,6 +579,7 @@ function FollowUpEditModal({ item, data, mode = 'edit', onSave, onClose }) {
               placeholder={form.currency === 'GBP' ? 'e.g. 30' : 'e.g. 5000'}
               className={inputCls}
             />
+            <FeePlanBadge record={form} showExact />
           </div>
           <div>
             <label className={labelCls}>Fee Currency</label>
@@ -593,6 +616,14 @@ function FollowUpEditModal({ item, data, mode = 'edit', onSave, onClose }) {
               <span className="mt-1 block text-[11px] font-medium text-muted">{fmtMoneyWithPkr(form.fee, form)}</span>
             ) : null}
           </div>
+        </FormSection>
+
+        <FormSection
+          title="Student & contact"
+          desc="Plan label, teacher, course and WhatsApp number."
+          tone="sky"
+          icon={Phone}
+        >
           <div>
             <label className={labelCls}>Plan</label>
             <input
@@ -646,18 +677,25 @@ function FollowUpEditModal({ item, data, mode = 'edit', onSave, onClose }) {
               className={inputCls}
             />
           </div>
-        </div>
+        </FormSection>
 
-        <div>
-          <label className={labelCls}>Follow-up Notes</label>
-          <textarea
-            rows={3}
-            value={form.notes}
-            onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
-            placeholder="Commitment details, fee discussion, or preferred timings…"
-            className="w-full rounded-lg border border-line bg-white p-3 text-xs text-ink outline-0 transition focus:border-brand focus:ring-2 focus:ring-brand/15"
-          />
-        </div>
+        <FormSection
+          title="Notes"
+          desc="Commitment details, fee discussion or preferred timings."
+          tone="slate"
+          icon={StickyNote}
+        >
+          <div className="sm:col-span-2">
+            <label className={labelCls}>Follow-up Notes</label>
+            <textarea
+              rows={3}
+              value={form.notes}
+              onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+              placeholder="Commitment details, fee discussion, or preferred timings…"
+              className="w-full rounded-lg border border-line bg-white p-3 text-xs text-ink outline-0 transition focus:border-brand focus:ring-2 focus:ring-brand/15"
+            />
+          </div>
+        </FormSection>
       </form>
     </ModalShell>
   );
@@ -775,7 +813,7 @@ export function FollowUpsPage({
           value={counts.awaitingPayment}
           delta="Committed / post-demo follow-ups"
           icon={Clock}
-          tint="mint"
+          tint="amber"
           onClick={() => setFilter('awaiting-payment')}
         />
         <StatCard
@@ -791,7 +829,7 @@ export function FollowUpsPage({
           value={counts.postDemo}
           delta="Completed demos awaiting reply"
           icon={Video}
-          tint="blue"
+          tint="violet"
           onClick={() => setFilter('post-demo')}
         />
       </div>
@@ -914,6 +952,7 @@ export function FollowUpsPage({
                           {item.fee ? fmtFee(item.fee, item) : 'Not set'}
                         </b>
                       </span>
+                      <FeePlanBadge record={item} />
                       <span>
                         Teacher:{' '}
                         <b className="font-semibold text-ink">

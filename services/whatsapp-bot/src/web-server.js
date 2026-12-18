@@ -3,6 +3,7 @@ import net from "node:net";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, extname, join } from "node:path";
+import QRCode from "qrcode";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const publicDir = join(__dirname, "..", "public");
@@ -119,20 +120,50 @@ function proxyWaWebSocket(req, socket, head) {
  * Starts the HTTP server that serves the bot dashboard, the inbox API, and media.
  * @param {{ port: number, botState: any, config: any, store?: any, onLogout?: () => Promise<void>, onSend?: Function, onSendMedia?: Function, onMarkRead?: Function }} options
  */
-export function startWebServer({ port, botState, config, store, onLogout, onSend, onSendMedia, onMarkRead, onRelink, onAutoReply }) {
+export function startWebServer({ port, botState, config, store, academySync, runtimeSettings, onLogout, onSend, onSendMedia, onMarkRead, onRelink, onAutoReply }) {
+  const dashboardToken = String(config.dashboardToken || "").trim();
+
+  function isAuthorized(req, url) {
+    if (!dashboardToken) return true;
+    const header = String(req.headers["x-bot-token"] || "").trim();
+    const given = header || String(url.searchParams.get("token") || "").trim();
+    return given === dashboardToken;
+  }
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    // After a logout the session is gone: never serve stored chats/messages for it.
+    const sessionLoggedOut = () => botState.getStatus?.() === "logged_out";
 
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-bot-token");
     if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return; }
+
+    // Optional dashboard protection: when BOT_DASHBOARD_TOKEN is set, every
+    // API call must carry it (the UI asks once and remembers it).
+    if (url.pathname.startsWith("/api/") && url.pathname !== "/health" && !isAuthorized(req, url)) {
+      return sendJson(res, 401, { ok: false, error: "Unauthorized. Enter the dashboard access token." });
+    }
 
     if (req.method === "GET" && url.pathname === "/api/status") {
       const snap = botState.snapshot();
+      let qrDataUrl = "";
+      if (snap.qr) {
+        try {
+          qrDataUrl = await QRCode.toDataURL(snap.qr, { margin: 1, width: 280 });
+        } catch {
+          qrDataUrl = "";
+        }
+      }
+      const settings = runtimeSettings?.get?.() || null;
       return sendJson(res, 200, {
         ...snap,
+        qrDataUrl,
         store: store ? store.getCounts() : null,
+        settings,
+        academySyncEnabled: Boolean(academySync?.enabled),
+        pausedChatCount: store?.listPausedChats?.().length || 0,
         config: {
           botName: config.botName,
           aiProvider: config.aiProvider,
@@ -140,13 +171,77 @@ export function startWebServer({ port, botState, config, store, onLogout, onSend
             ? config.zenmuxModels[0]
             : (config.aiProvider === "groq" ? config.groqModel : config.geminiModel),
           allowGroups: config.allowGroups,
-          replyDelayMs: config.replyDelayMs
+          replyDelayMs: settings?.replyDelayMs ?? config.replyDelayMs,
+          envReplyDelayMs: config.replyDelayMs,
+          queueConcurrency: config.queueConcurrency,
+          adminNotifyNumbers: settings?.adminNotifyNumbers?.length
+            ? settings.adminNotifyNumbers
+            : config.adminNotifyNumbers,
+          maxHistoryMessages: config.maxHistoryMessages,
+          dashboardProtected: Boolean(dashboardToken)
         }
       });
     }
 
+    if (req.method === "GET" && url.pathname === "/api/settings") {
+      return sendJson(res, 200, { ok: true, settings: runtimeSettings?.get?.() || null });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/settings") {
+      if (!runtimeSettings) return sendJson(res, 400, { ok: false, error: "Settings are not supported" });
+      try {
+        const raw = await readBody(req);
+        const body = raw ? JSON.parse(raw) : {};
+        const settings = runtimeSettings.update(body);
+        botState.addLog("info", "Bot settings updated from the dashboard.");
+        return sendJson(res, 200, { ok: true, settings });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/paused-chats") {
+      return sendJson(res, 200, { ok: true, chats: store?.listPausedChats?.() || [] });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/pause") {
+      try {
+        const raw = await readBody(req);
+        const body = raw ? JSON.parse(raw) : {};
+        const jid = normalizeJid(body.jid || body.number || "");
+        if (!jid) return sendJson(res, 400, { ok: false, error: "A chat number is required." });
+        const paused = store?.pauseChat?.(jid, body.minutes);
+        if (!paused) return sendJson(res, 400, { ok: false, error: "Could not pause this chat." });
+        botState.addLog("info", `Bot paused for ${paused.jid} until ${new Date(paused.until).toISOString()}`);
+        return sendJson(res, 200, { ok: true, paused });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/resume") {
+      try {
+        const raw = await readBody(req);
+        const body = raw ? JSON.parse(raw) : {};
+        const jid = normalizeJid(body.jid || body.number || "");
+        if (!jid) return sendJson(res, 400, { ok: false, error: "A chat number is required." });
+        const resumed = store?.resumeChat?.(jid) || false;
+        if (resumed) botState.addLog("info", `Bot resumed for ${jid}`);
+        return sendJson(res, 200, { ok: true, resumed });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/person") {
+      const phone = String(url.searchParams.get("phone") || "").replace(/[^0-9]/g, "");
+      if (!phone) return sendJson(res, 400, { ok: false, error: "A phone number is required." });
+      const person = academySync?.enabled ? await academySync.findPersonByPhone(phone) : null;
+      return sendJson(res, 200, { ok: true, person });
+    }
+
     if (req.method === "GET" && url.pathname === "/api/chats") {
-      const chats = store ? store.getChats() : [];
+      const chats = store && !sessionLoggedOut() ? store.getChats() : [];
       return sendJson(res, 200, { ok: true, chats });
     }
 
@@ -154,13 +249,13 @@ export function startWebServer({ port, botState, config, store, onLogout, onSend
       const jid = String(url.searchParams.get("jid") || "").trim();
       if (!jid) return sendJson(res, 400, { ok: false, error: "jid is required" });
       const limit = Number(url.searchParams.get("limit") || 300);
-      const messages = store ? store.getMessages(jid, limit) : [];
+      const messages = store && !sessionLoggedOut() ? store.getMessages(jid, limit) : [];
       return sendJson(res, 200, { ok: true, jid, messages });
     }
 
     if (req.method === "GET" && url.pathname === "/api/recent-messages") {
       const limit = Number(url.searchParams.get("limit") || 30);
-      const messages = store ? store.getRecentMessages(limit) : [];
+      const messages = store && !sessionLoggedOut() ? store.getRecentMessages(limit) : [];
       return sendJson(res, 200, { ok: true, messages });
     }
 
@@ -256,7 +351,10 @@ export function startWebServer({ port, botState, config, store, onLogout, onSend
         if (!number) return sendJson(res, 400, { ok: false, error: "A valid phone number is required." });
         if (!message) return sendJson(res, 400, { ok: false, error: "A message is required." });
         const result = await onSend({ number, message });
-        return sendJson(res, 200, { ok: true, result });
+        // A team member replied by hand: let the bot stay quiet in this chat.
+        const paused = store?.pauseChat?.(number, 30) || null;
+        if (paused) botState.addLog("info", `Bot paused for ${paused.jid} for ${paused.minutes} minutes (manual reply).`);
+        return sendJson(res, 200, { ok: true, result, paused });
       } catch (err) {
         return sendJson(res, 500, { ok: false, error: err.message || "Failed to send message" });
       }
@@ -286,7 +384,9 @@ export function startWebServer({ port, botState, config, store, onLogout, onSend
           fileName,
           caption
         });
-        return sendJson(res, 200, { ok: true, result });
+        const paused = store?.pauseChat?.(number, 30) || null;
+        if (paused) botState.addLog("info", `Bot paused for ${paused.jid} for ${paused.minutes} minutes (manual reply).`);
+        return sendJson(res, 200, { ok: true, result, paused });
       } catch (err) {
         return sendJson(res, 500, { ok: false, error: err.message || "Failed to send media" });
       }

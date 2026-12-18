@@ -6,6 +6,7 @@ import {
   feeForPlan,
   fmtMoney,
   genId,
+  getFeePlanCheck,
   getRecordCurrency,
   normalize,
   normalizeCurrency,
@@ -1696,13 +1697,9 @@ export function checkTeacherAvailability(
   for (const s of data?.sessions || []) {
     if (excludeId && (!excludeTable || excludeTable === 'sessions') && s.id === excludeId) continue;
     if (s.cancelled || s.date !== date || !s.time || normalize(s.teacher) !== tNorm) continue;
-    if (
-      bookingKind === 'class' &&
-      (excludeStudentId || excludeStudentName) &&
-      isSameStudentEntity(excludeStudentId, excludeStudentName, s.student, sessionStudentName(s))
-    ) {
-      continue;
-    }
+    // Only the edited class itself is excluded (above). Other classes of the
+    // same student must still be checked: a student cannot be in two places
+    // at once, and duplicate sessions must be visible as conflicts.
     const sRange = getTimeRange(s.time, s.end, s.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
     if (!rangesOverlap(range.start, range.end, sRange.start, sRange.end)) continue;
 
@@ -2674,6 +2671,14 @@ function checkBookingConflict(data, table, clean, existingId, oldRecord = null) 
 
   if (table === 'sessions') {
     if (clean.cancelled || isAbsenceMark(clean.studentMark)) return null;
+    // Existing bookings keep their saved state when only unrelated fields are
+    // edited (marks, notes, reviewed…). Re-validating an old class here could
+    // block marking attendance because of a historical overlap or a teacher
+    // hours change that happened after the booking. Moving/rescheduling still
+    // runs every check.
+    if (oldRecord && timingUnchanged(['teacher', 'date', 'time', 'end', 'duration'])) {
+      return null;
+    }
     if (clean.date && clean.time) {
       if (clean.teacher) {
         const kind = clean.type === 'Demo' ? 'demo' : clean.type === 'Coverup' ? 'coverup' : 'class';
@@ -3279,6 +3284,23 @@ export function upsertRecord(data, table, record) {
       return { ok: false, error: notDueError };
     }
 
+    // Confirming from the record form follows the same rule as the Confirm
+    // button: both marks must already exist.
+    if (clean.reviewed === true && oldRecord?.reviewed !== true) {
+      const effectiveType = clean.type ?? oldRecord?.type ?? 'Class';
+      const studentMark = clean.studentMark ?? oldRecord?.studentMark ?? '';
+      const teacherMark = clean.teacherMark ?? oldRecord?.teacherMark ?? '';
+      if (!MARK_SET.has(studentMark) || (effectiveType !== 'Demo' && !MARK_SET.has(teacherMark))) {
+        return {
+          ok: false,
+          error:
+            effectiveType === 'Demo'
+              ? 'Mark student attendance before confirming this demo.'
+              : 'Mark both student and teacher attendance before confirming this class.',
+        };
+      }
+    }
+
     // Confirmed attendance is locked everywhere (forms, AI actions, bulk
     // edits). Reopen first, then edit in a separate save.
     if (oldRecord?.reviewed) {
@@ -3290,6 +3312,7 @@ export function upsertRecord(data, table, record) {
         'time',
         'end',
         'teacher',
+        'student',
         'cancelled',
       ].some((field) => clean[field] !== undefined && clean[field] !== oldRecord[field]);
       if (lockedChange) {
@@ -4328,11 +4351,15 @@ export function markSessionAttendance(data, row, field, value, actor = null) {
       error: 'Attendance for this class is confirmed and locked. Reopen the confirmation to change it.',
     };
   }
-  if (!row?.template && !isSessionDue(row)) {
-    return { ok: false, data, error: notDueError };
-  }
-  if (!MARK_SET.has(value)) {
+  const isMarkField = field === 'studentMark' || field === 'teacherMark';
+  if (isMarkField && !MARK_SET.has(value)) {
     return { ok: false, data, error: 'Choose Present, Absent or Excused.' };
+  }
+  // Applies to template rows too: a scheduled class for later today (or a
+  // future day) must not be marked before it starts. Non-attendance patches
+  // (creating the session from a template) are still allowed.
+  if ((isMarkField || field === 'reviewed' || field === 'conducted') && !isSessionDue(row)) {
+    return { ok: false, data, error: notDueError };
   }
   const res = markSessionFields(data, row, { [field]: value }, actor);
   if (!res.session) {
@@ -4356,7 +4383,14 @@ export function toggleSessionConducted(data, row, actor = null) {
       error: 'Attendance for this class is confirmed and locked. Reopen the confirmation to change it.',
     };
   }
-  if (!row?.template && !isSessionDue(row)) {
+  if (row?.template) {
+    return {
+      ok: false,
+      data,
+      error: 'Mark student and teacher attendance first, then set this class as conducted.',
+    };
+  }
+  if (!isSessionDue(row)) {
     return { ok: false, data, error: notDueError };
   }
   if (row?.type === 'Demo') {
@@ -4377,6 +4411,15 @@ export function toggleSessionConducted(data, row, actor = null) {
       error: 'Cannot mark class conducted while student or teacher is Absent or Excused.',
     };
   }
+  // Never fabricate marks: Conducted is only possible when both marks are
+  // already Present (the teacher actually taught and the student attended).
+  if (row?.studentMark !== 'Present' || row?.teacherMark !== 'Present') {
+    return {
+      ok: false,
+      data,
+      error: 'Mark both student and teacher attendance as Present before setting the class as conducted.',
+    };
+  }
   if (activeCoverupForSession(data, row)) {
     return {
       ok: false,
@@ -4384,23 +4427,14 @@ export function toggleSessionConducted(data, row, actor = null) {
       error: 'A coverup class is already scheduled for this missed class. Cancel the coverup before marking the original class conducted.',
     };
   }
-  const res = markSessionFields(
-    data,
-    row,
-    {
-      studentMark: 'Present',
-      teacherMark: 'Present',
-      conducted: true,
-    },
-    actor
-  );
+  const res = markSessionFields(data, row, { conducted: true }, actor);
   return { ok: true, data: res.data, session: res.session, conducted: true };
 }
 
 export function toggleSessionReviewed(data, row, actor = null) {
   if (!row) return { ok: false, data, error: 'Class not found.' };
   if (!row.reviewed) {
-    if (!row.template && !isSessionDue(row)) {
+    if (!isSessionDue(row)) {
       return { ok: false, data, error: notDueError };
     }
     const needsTeacher = row.type !== 'Demo';
@@ -4606,6 +4640,8 @@ export function sanitizeSessionRows(existingSessions = [], incomingRows = []) {
       row.time = old.time;
       row.end = old.end;
       row.teacher = old.teacher;
+      row.student = old.student;
+      row.name = old.name;
     }
     const clean = {
       ...row,
@@ -6945,6 +6981,15 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
   );
   const unpaidInStudents = followUps.items.filter((f) => f.category === 'unpaid-roster');
 
+  // Students whose saved fee differs from the standard fee for their plan.
+  // Discounted students are surfaced in the Students page banner and the UI
+  // badges so the admin can review the agreed discount.
+  const feePlanGaps = (data.students || [])
+    .filter((s) => s.status !== 'Withdrawn')
+    .map((s) => ({ student: s, check: getFeePlanCheck(s) }))
+    .filter(({ check }) => check && (['discount', 'heavy-discount', 'above'].includes(check.status) || check.daysMismatch > 0))
+    .sort((a, b) => (b.check.gap || 0) - (a.check.gap || 0));
+
   const timeLabel = (t) => (t ? `${pktClock(t) || t} PKT` : '');
 
   switch (page) {
@@ -6997,6 +7042,21 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
             .join(', ')} — add per-day hours so demo and class bookings check against them.`,
           fixLabel: 'Add Hours',
           action: { type: 'edit_record', table: 'teachers', record: teachersMissingHours[0] },
+        });
+      }
+      if (feePlanGaps.length > 0) {
+        const discounted = feePlanGaps.filter(({ check }) => check.gap > 0);
+        const first = (discounted[0] || feePlanGaps[0]);
+        const totalGap = discounted.reduce((sum, { check }) => sum + check.gap, 0);
+        push({
+          id: 'dash-fee-plan-gap',
+          severity: discounted.some(({ check }) => check.status === 'heavy-discount') ? 'warning' : 'info',
+          badge: 'Fee Check',
+          title: `${feePlanGaps.length} student${feePlanGaps.length === 1 ? '' : 's'} paying a different fee than the standard plan`,
+          detail: `${first.student.name}: ${first.check.label} (${first.check.planLabel})${totalGap ? ` · total monthly gap PKR ${totalGap.toLocaleString('en-PK')}` : ''}.`,
+          fixLabel: 'Review Fees',
+          action: { type: 'go', page: 'Students' },
+          secondaryAction: { label: `Open ${first.student.name}`, action: { type: 'edit_record', table: 'students', record: first.student } },
         });
       }
       if (pastScheduledDemos.length > 0) {
@@ -7238,6 +7298,21 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
           detail: `${first.name} (${first.payment || 'Pending'}) should be tracked in Follow-ups until paid.`,
           fixLabel: 'Open Follow-ups',
           action: { type: 'go', page: 'Follow-ups' },
+        });
+      }
+      if (feePlanGaps.length > 0) {
+        const first = feePlanGaps[0];
+        push({
+          id: 'stu-fee-plan-gap',
+          severity: first.check.status === 'heavy-discount' ? 'warning' : 'info',
+          badge: 'Fee Check',
+          title: `${feePlanGaps.length} student${feePlanGaps.length === 1 ? '' : 's'} paying a different fee than the standard plan`,
+          detail: `${first.student.name}: ${first.check.planLabel} = PKR ${first.check.standardFee}, saved fee ${
+            first.check.feePkr != null ? `PKR ${first.check.feePkr}` : `${first.check.currency} ${first.check.feeNum}`
+          } (${first.check.label}). Review the agreed discount.`,
+          fixLabel: 'Review Student',
+          action: { type: 'edit_record', table: 'students', record: first.student },
+          secondaryAction: { label: 'Open Students', action: { type: 'go', page: 'Students' } },
         });
       }
       for (const cu of coverups.needsCoverup.slice(0, 3)) {

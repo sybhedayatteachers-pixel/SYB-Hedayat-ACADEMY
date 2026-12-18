@@ -9,6 +9,8 @@ import {
   MessageSquareText,
   QrCode,
   Sparkles,
+  UserRound,
+  Wallet,
 } from 'lucide-react';
 import {
   ACADEMY_FEE_PLANS,
@@ -20,7 +22,7 @@ import {
   parseMoneyAmount,
   whatsappHref,
 } from '../lib/constants.js';
-import { Badge, Button, Card, CardHeader, PageHeader } from './ui.jsx';
+import { Badge, Button, Card, CardHeader, FormSection, PageHeader } from './ui.jsx';
 
 export function PaymentDetailsPage({ data, onNotify, askPrompt }) {
   const [studentName, setStudentName] = useState('');
@@ -297,7 +299,12 @@ export function PaymentDetailsPage({ data, onNotify, askPrompt }) {
             sub="Generates plain text (no link) ready to paste on WhatsApp or SMS."
           />
           <div className="flex flex-1 flex-col gap-3.5 p-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormSection
+              title="Message setup"
+              desc="Who the message is for and what it should contain."
+              tone="brand"
+              icon={UserRound}
+            >
               <label className="block text-xs font-semibold text-ink">
                 Student / Parent Name (Optional)
                 <input
@@ -326,10 +333,16 @@ export function PaymentDetailsPage({ data, onNotify, askPrompt }) {
                   <option value="account">Account Details Only</option>
                 </select>
               </label>
-            </div>
+            </FormSection>
 
             {shareMode !== 'account' && (
-              <div className="space-y-2">
+              <FormSection
+                title="Fee in this message"
+                desc="Plan, monthly fee and currency shown to the parent."
+                tone="amber"
+                icon={Wallet}
+              >
+              <div className="space-y-2 sm:col-span-2">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <label className="block text-xs font-semibold text-ink">
                     Plan
@@ -397,9 +410,16 @@ export function PaymentDetailsPage({ data, onNotify, askPrompt }) {
                   </p>
                 )}
               </div>
+              </FormSection>
             )}
 
-            <label className="flex flex-1 flex-col text-xs font-semibold text-ink">
+            <FormSection
+              title="Preview & send"
+              desc="Edit the plain text, then copy it or open WhatsApp."
+              tone="emerald"
+              icon={MessageSquareText}
+            >
+            <label className="flex flex-1 flex-col text-xs font-semibold text-ink sm:col-span-2">
               <span className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5">
                   <MessageSquareText size={13} className="text-brand" /> Ready-to-Send Plain Text
@@ -448,6 +468,7 @@ export function PaymentDetailsPage({ data, onNotify, askPrompt }) {
                 </Button>
               </div>
             </div>
+            </FormSection>
           </div>
         </Card>
       </div>

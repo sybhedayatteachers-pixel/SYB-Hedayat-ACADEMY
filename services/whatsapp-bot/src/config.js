@@ -116,7 +116,13 @@ export function loadConfig(env = process.env) {
     businessInfo,
     systemPrompt: customPrompt || buildDefaultSystemPrompt(botName, businessInfo),
     replyDelayMs: parseNonNegativeInt(env.REPLY_DELAY_MS, 1500, 0),
-    maxHistoryMessages: parseNonNegativeInt(env.MAX_HISTORY_MESSAGES, 20, 2),
+    maxHistoryMessages: parseNonNegativeInt(env.MAX_HISTORY_MESSAGES, 30, 2),
+    // Optional working hours in PKT, e.g. 09:00 and 21:00. Empty = always open.
+    businessHoursStart: (env.BUSINESS_HOURS_START || "").trim(),
+    businessHoursEnd: (env.BUSINESS_HOURS_END || "").trim(),
+    // How many chats are answered at the same time. Every message still waits
+    // in the queue and gets its turn - this only sets parallel speed.
+    queueConcurrency: parseNonNegativeInt(env.QUEUE_CONCURRENCY, 2, 1),
     allowGroups: String(env.ALLOW_GROUPS || "false").trim().toLowerCase() === "true",
     autoReply: String(env.AUTO_REPLY || "true").trim().toLowerCase() !== "false",
     adminNotifyNumbers: parseNumberList(env.ADMIN_NOTIFY_NUMBERS),
@@ -125,6 +131,8 @@ export function loadConfig(env = process.env) {
     supabaseAnonKey: (env.SUPABASE_ANON_KEY || "").trim(),
     supabaseEmail: (env.SUPABASE_EMAIL || "").trim(),
     supabasePassword: (env.SUPABASE_PASSWORD || "").trim(),
+    // Optional: when set, the dashboard and its API need this token.
+    dashboardToken: (env.BOT_DASHBOARD_TOKEN || "").trim(),
     port: parseNonNegativeInt(env.PORT, 3000, 1)
   });
 }

@@ -65,7 +65,7 @@ const stateOf = (r) => {
 // destroys button state whenever the page re-renders (e.g. while typing
 // in the search box). Stable identity = no remounts.
 function MarkButtons({ row, field, canAttendance, onMark, locked = false }) {
-  const notDue = !row.template && !isSessionDue(row);
+  const notDue = !isSessionDue(row);
   if (!canAttendance || locked || notDue) {
     return (
       <span
@@ -738,8 +738,14 @@ export function AttendancePage({
                             <button
                               type="button"
                               onClick={() => onToggleConducted(r)}
-                              disabled={Boolean(r.reviewed)}
-                              title={r.reviewed ? 'Reopen the confirmation to change this.' : undefined}
+                              disabled={Boolean(r.reviewed) || Boolean(r.template) || !isSessionDue(r)}
+                              title={
+                                r.reviewed
+                                  ? 'Reopen the confirmation to change this.'
+                                  : r.template || !isSessionDue(r)
+                                    ? 'Mark attendance after the class starts (templates must be marked first).'
+                                    : undefined
+                              }
                               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                 isSessionConducted(r)
                                   ? 'border-brand/40 bg-mint text-brand'
@@ -892,8 +898,14 @@ export function AttendancePage({
                               <button
                                 type="button"
                                 onClick={() => onToggleConducted(r)}
-                                disabled={Boolean(r.reviewed)}
-                                title={r.reviewed ? 'Reopen the confirmation to change this.' : undefined}
+                                disabled={Boolean(r.reviewed) || Boolean(r.template) || !isSessionDue(r)}
+                                title={
+                                  r.reviewed
+                                    ? 'Reopen the confirmation to change this.'
+                                    : r.template || !isSessionDue(r)
+                                      ? 'Mark attendance after the class starts (templates must be marked first).'
+                                      : undefined
+                                }
                                 className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                   isSessionConducted(r)
                                     ? 'border-brand/40 bg-mint text-brand'

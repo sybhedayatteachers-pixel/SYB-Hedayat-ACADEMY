@@ -185,6 +185,7 @@ const REVIEWED_SESSION_FIELDS = [
   'time',
   'end',
   'teacher',
+  'student',
 ];
 
 // A confirmed class must never be overwritten by a copy that simply did not

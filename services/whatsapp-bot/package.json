@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test tests/bot.test.js"
+    "test": "node --test tests/"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",
@@ -13,6 +13,7 @@
     "@whiskeysockets/baileys": "^7.2.1",
     "dotenv": "^16.4.7",
     "pino": "^9.6.0",
+    "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0"
   }
 }

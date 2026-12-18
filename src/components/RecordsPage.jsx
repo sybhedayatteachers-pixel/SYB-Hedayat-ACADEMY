@@ -31,7 +31,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { TABLES, WEEKDAYS, fmtTime, getPaymentLink, moneySummaryParts, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
+import { TABLES, WEEKDAYS, fmtTime, getFeePlanCheck, getPaymentLink, moneySummaryParts, normalize, prettyDate, todayISO, whatsappHref } from '../lib/constants.js';
 import {
   DEMO_DATE_FILTERS,
   buildDemoShareLink,
@@ -55,6 +55,8 @@ import {
   Card,
   CopyChip,
   EmptyState,
+  FEE_CHECK_TONES,
+  FeePlanBadge,
   ModalShell,
   PageHeader,
   SortControl,
@@ -444,6 +446,7 @@ export function RecordsPage({
   const { canEdit, canManageStaff, can, canEditTable } = usePermissions();
   const canModifyTable = !readOnly && (table === 'users' ? canManageStaff : (canEditTable ? canEditTable(table) : canEdit));
   const canDeleteInTable = !readOnly && (table === 'users' ? canManageStaff : (can ? can('deleteRecords') : canEdit));
+  const canViewFinance = can ? can('finance') : canEdit;
   const canManageBackups = can ? can('manageBackups') : canEdit;
   const Icon = cfg.icon;
   const sortCfg = useMemo(() => getTableSortConfig(table), [table]);
@@ -490,7 +493,7 @@ export function RecordsPage({
       ...(table === 'intake'
         ? ['Enrolled', 'Follow-up', 'Lead', 'Needs Attention']
         : table === 'students'
-          ? ['Enrolled', 'Paused', 'Withdrawn']
+          ? ['Enrolled', 'Paused', 'Withdrawn', 'Discounted']
           : table === 'demos'
             ? ['Pending', 'Past', 'Enrolled', 'Cancelled']
             : table === 'leads'
@@ -514,6 +517,13 @@ export function RecordsPage({
     const allRows = Array.isArray(rows) ? rows : [];
     for (const f of filters) {
       if (f === 'All') { counts[f] = allRows.length; continue; }
+      if (table === 'students' && f === 'Discounted') {
+        counts[f] = allRows.filter((r) => {
+          const check = getFeePlanCheck(r);
+          return Boolean(check && (check.gap > 0 || check.daysMismatch > 0));
+        }).length;
+        continue;
+      }
       counts[f] = allRows.filter((r) => {
         if (table === 'intake') {
           if (f === 'Needs Attention') return Boolean(r.needsAttention);
@@ -591,6 +601,10 @@ export function RecordsPage({
           return false;
         }
         if (filter === 'All') return true;
+        if (table === 'students' && filter === 'Discounted') {
+          const check = getFeePlanCheck(r);
+          return Boolean(check && (check.gap > 0 || check.daysMismatch > 0));
+        }
         if (table === 'intake') {
           if (filter === 'Needs Attention') return Boolean(r.needsAttention);
           return String(r.rosterStatus || '').toLowerCase() === filter.toLowerCase();
@@ -743,6 +757,7 @@ export function RecordsPage({
           <Badge status={row.payment || 'Pending'}>
             {row.payment || 'Pending'}
           </Badge>
+          <FeePlanBadge record={row} />
           <PaymentLinkButton record={row} />
         </div>,
         <div key="ros" className="flex flex-wrap items-center gap-1.5">
@@ -781,6 +796,7 @@ export function RecordsPage({
           {moneySummaryParts(row).map((part) => (
             <span key={part} className="text-xs font-medium text-muted">{part}</span>
           ))}
+          <FeePlanBadge record={row} />
           <PaymentLinkButton record={row} />
         </div>,
         <Badge key="st" status={row.status}>
@@ -960,6 +976,18 @@ export function RecordsPage({
     [table, data]
   );
 
+  // Students whose fee does not match the standard monthly plan for their
+  // class days (paying less = discount, more = above plan). Kept on the page
+  // so a discounted student never hides inside the table.
+  const feePlanWatch = useMemo(() => {
+    if (table !== 'students') return [];
+    return (data.students || [])
+      .filter((stu) => stu.status !== 'Withdrawn')
+      .map((stu) => ({ stu, check: getFeePlanCheck(stu) }))
+      .filter(({ check }) => check && (['discount', 'heavy-discount', 'above'].includes(check.status) || check.daysMismatch > 0))
+      .sort((a, b) => (b.check.gap || 0) - (a.check.gap || 0) || (b.check.daysMismatch || 0) - (a.check.daysMismatch || 0));
+  }, [table, data.students]);
+
   // Zoom Accounts: everyone who still needs a Zoom account email. These
   // people have no row in the Zoom table below, so without this list they
   // are invisible on this page (the matching AUTO-ZOOM-* tasks live in
@@ -1112,6 +1140,54 @@ export function RecordsPage({
             Open Follow-ups ({studentFollowUpPipeline.counts.total})
           </Button>
         </div>
+      )}
+
+      {table === 'students' && canViewFinance && feePlanWatch.length > 0 && (
+        <section
+          aria-label="Fee plan watch"
+          className="rounded-xl border border-amber-300/70 bg-amber-50/60 px-4 py-3 text-xs text-amber-900"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Wallet size={15} className="shrink-0 text-amber-600" />
+            <b className="font-display text-[13px] font-bold">Fee plan watch ({feePlanWatch.length})</b>
+            <span className="text-[11px] font-medium text-amber-800/80">
+              Red = big discount · Amber = small discount · Blue = above plan
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="ml-auto"
+              onClick={() => setFilter(filter === 'Discounted' ? 'All' : 'Discounted')}
+            >
+              {filter === 'Discounted' ? 'Show all students' : 'Show discounted only'}
+            </Button>
+          </div>
+          <p className="mt-1 text-[11px] leading-relaxed">
+            These students&apos; saved fee is different from the standard monthly fee for their class days. Open one to
+            review the agreed discount before renewing.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {feePlanWatch.map(({ stu, check }) => (
+              <button
+                key={stu.id}
+                type="button"
+                onClick={() => setSelected(stu)}
+                title={`${stu.name} · ${check.planLabel} · saved fee ${stu.fee || stu.paymentAmount || 'not set'}`}
+                className={`inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border px-2 py-1 text-left text-[11px] font-semibold transition hover:brightness-95 ${
+                  FEE_CHECK_TONES[check.status] || FEE_CHECK_TONES.exact
+                }`}
+              >
+                <span className="break-words font-bold">{stu.name}</span>
+                <span className="opacity-80">
+                  {check.compareDays}d · {check.label}
+                </span>
+                {check.daysMismatch > 0 && (
+                  <span className="rounded bg-white/70 px-1 text-[10px]">+{check.daysMismatch}d</span>
+                )}
+              </button>
+            ))}
+          </div>
+        </section>
       )}
 
       {table === 'zoom' && (
@@ -1629,11 +1705,18 @@ export function RecordsPage({
                             <CopyChip value={row.zoom} />
                           </div>
                         ) : null}
-                        {row.plan ? <div className="min-w-0 break-words"><span className="font-semibold text-ink/70">Plan: </span>{row.plan}</div> : null}
+                        {row.plan ? (
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
+                            <span className="font-semibold text-ink/70">Plan: </span>
+                            {row.plan}
+                            {table === 'demos' && <FeePlanBadge record={row} />}
+                          </div>
+                        ) : null}
                         {table === 'students' && (row.payment || row.fee || row.paymentAmount) ? (
                           <div className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
                             <span className="font-semibold text-ink/70">Payment: </span>
                             {[row.payment || '', ...moneySummaryParts(row)].filter(Boolean).join(' · ')}
+                            <FeePlanBadge record={row} />
                             <PaymentLinkButton record={row} />
                           </div>
                         ) : null}
@@ -1641,6 +1724,7 @@ export function RecordsPage({
                           <div className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
                             <span className="font-semibold text-ink/70">Payment: </span>
                             {row.payment || 'Pending'}
+                            <FeePlanBadge record={row} />
                             <PaymentLinkButton record={row} />
                           </div>
                         ) : null}

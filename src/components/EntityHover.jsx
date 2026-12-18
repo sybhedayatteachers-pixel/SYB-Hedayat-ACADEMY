@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, GraduationCap, UserRound, Video } from 'lucide-react';
-import { moneySummaryParts, normalize, pktClock, prettyDate, todayISO } from '../lib/constants.js';
+import { feePlanCheckText, moneySummaryParts, normalize, pktClock, prettyDate, todayISO } from '../lib/constants.js';
 import { formatWeeklyHours, getStudentSummary, getTeacherWeeklyHours } from '../lib/syncEngine.js';
 import { usePermissions } from '../lib/permissions.js';
 import { Badge } from './ui.jsx';
@@ -121,6 +121,7 @@ export function entityPreviewRows(kind, rec, data, { hideCommercial = false } = 
   if (!hideCommercial) {
     const money = moneySummaryParts(rec).join(' · ');
     push('Payment', rec.payment ? [rec.payment, money].filter(Boolean).join(' · ') : money);
+    push('Plan check', feePlanCheckText(rec));
   }
   return rows;
 }

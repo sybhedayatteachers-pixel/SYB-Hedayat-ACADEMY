@@ -14,7 +14,9 @@ import {
   LogOut,
   MessageCircle,
   Mic,
+  PauseCircle,
   Phone,
+  PlayCircle,
   QrCode,
   RefreshCw,
   Search,
@@ -28,9 +30,33 @@ import {
 import { Badge, Button, Card, CardHeader, EmptyState, ListSkeleton, PageHeader } from './ui.jsx';
 import { usePermissions } from '../lib/permissions.js';
 import { downloadCsv } from '../lib/csvExport.js';
+import { buildPaymentShareText } from '../lib/constants.js';
+import { leadCoursesText, leadDemoDetailsText, leadGreetingText } from '../lib/leadMessages.js';
 
 const API_BASE = (import.meta.env.VITE_WHATSAPP_BOT_API || '/api/whatsapp').replace(/\/+$/, '');
-const api = (p) => `${API_BASE}${p}`;
+const API_TOKEN = String(import.meta.env.VITE_WHATSAPP_BOT_TOKEN || '').trim();
+const api = (p) => {
+  const full = `${API_BASE}${p}`;
+  if (!API_TOKEN) return full;
+  return `${full}${full.includes('?') ? '&' : '?'}token=${encodeURIComponent(API_TOKEN)}`;
+};
+
+// One-click replies for the inbox, built from the same texts as Lead Messages.
+const QUICK_REPLIES = [
+  { label: 'Greeting', build: () => leadGreetingText() },
+  { label: 'Courses', build: () => leadCoursesText() },
+  { label: 'Demo details', build: () => leadDemoDetailsText() },
+  { label: 'Fee + bank', build: () => buildPaymentShareText() },
+];
+
+const PERSON_KIND_LABELS = {
+  student: 'Enrolled student',
+  demo: 'Demo student',
+  lead: 'Lead',
+  intake: 'Enrollment intake',
+  teacher: 'Teacher',
+  staff: 'Academy staff',
+};
 const EMOJIS = ['😊', '👍', '🙏', '❤️', '✅', '⏰', '📚', '🎉', '🤲', '😊'];
 
 function fmtTime(ts) {
@@ -154,28 +180,54 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [webKey, setWebKey] = useState(0);
+  const [webState, setWebState] = useState('checking'); // checking | ready | unavailable
   const [attachment, setAttachment] = useState(null); // { file, dataUrl, kind }
+  const [pausedChats, setPausedChats] = useState([]); // chats where the bot stays quiet
+  const [person, setPerson] = useState(null); // academy record of this chat's number
   const bottomRef = useRef(null);
   const fileRef = useRef(null);
   const imageRef = useRef(null);
 
   const connected = status?.status === 'connected';
+  const connectionState = status?.status || 'connecting';
+  const loggedOut = connectionState === 'logged_out';
+  const statusLabel = connected
+    ? 'Connected'
+    : loggedOut
+      ? 'Logged out'
+      : connectionState === 'qr'
+        ? 'Scan QR code'
+        : connectionState === 'disconnected'
+          ? 'Reconnecting'
+          : connectionState === 'error'
+            ? 'Connection problem'
+            : 'Connecting';
 
   const load = async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      const [sRes, cRes] = await Promise.all([
+      const [sRes, cRes, pRes] = await Promise.all([
         fetch(api('/api/status'), { cache: 'no-store' }),
         fetch(api('/api/chats'), { cache: 'no-store' }),
+        fetch(api('/api/paused-chats'), { cache: 'no-store' }),
       ]);
       const sJson = await sRes.json().catch(() => ({}));
       const cJson = await cRes.json().catch(() => ({}));
+      const pJson = await pRes.json().catch(() => ({}));
       if (!sRes.ok) throw new Error(sJson.error || 'Could not load WhatsApp status');
       setStatus(sJson);
-      const list = Array.isArray(cJson.chats) ? cJson.chats : [];
+      if (pRes.ok && Array.isArray(pJson.chats)) setPausedChats(pJson.chats);
+      const isConnected = sJson.status === 'connected';
+      // Chats and messages are only shown while WhatsApp is actually connected.
+      const list = isConnected && Array.isArray(cJson.chats) ? cJson.chats : [];
       setChats(list);
       setError('');
-      if (!activeJid && list[0]) setActiveJid(list[0].jid);
+      if (!isConnected) {
+        setActiveJid('');
+        setMessages((prev) => (prev.length ? [] : prev));
+      } else {
+        setActiveJid((cur) => (cur && list.some((c) => c.jid === cur) ? cur : (list[0]?.jid || '')));
+      }
     } catch (e) {
       setError(e?.message || 'Could not reach WhatsApp service.');
     } finally {
@@ -198,7 +250,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
   }, [status?.qr]);
 
   useEffect(() => {
-    if (!activeJid) { setMessages([]); return; }
+    if (!activeJid || !connected) { setMessages([]); return; }
     let cancelled = false;
     fetch(api(`/api/messages?jid=${encodeURIComponent(activeJid)}&limit=300`), { cache: 'no-store' })
       .then((r) => r.json())
@@ -210,7 +262,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
       body: JSON.stringify({ jid: activeJid }),
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [activeJid, status?.updatedAt]);
+  }, [activeJid, connected, status?.updatedAt]);
 
   const filteredChats = useMemo(() => {
     let list = chats;
@@ -222,6 +274,41 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
   }, [chats, filter, query]);
 
   const activeChat = useMemo(() => chats.find((c) => c.jid === activeJid) || null, [chats, activeJid]);
+
+  const pausedEntry = useMemo(() => {
+    if (!activeChat) return null;
+    return pausedChats.find((p) => p.jid === activeChat.jid || (activeChat.number && p.number === activeChat.number)) || null;
+  }, [pausedChats, activeChat]);
+
+  // Who is writing (student, teacher, staff, lead...) - from the bot's academy data.
+  useEffect(() => {
+    const phone = activeChat?.number;
+    if (!phone) { setPerson(null); return undefined; }
+    let cancelled = false;
+    fetch(api(`/api/person?phone=${encodeURIComponent(phone)}`), { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((json) => { if (!cancelled) setPerson(json.person || null); })
+      .catch(() => { if (!cancelled) setPerson(null); });
+    return () => { cancelled = true; };
+  }, [activeChat?.number]);
+
+  const setBotPaused = async (paused) => {
+    if (!canControl || !activeChat) return;
+    setBusy(paused ? 'pause' : 'resume');
+    try {
+      const res = await fetch(api(paused ? '/api/pause' : '/api/resume'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jid: activeChat.jid, minutes: 30 }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.ok === false) throw new Error(json.error || 'Could not change the bot state');
+      await load(true);
+      onNotify?.(paused ? 'The bot will stay quiet in this chat for 30 minutes.' : 'The bot will answer this chat again.');
+    } catch (e) {
+      onNotify?.(e?.message || 'Could not change the bot state.');
+    } finally { setBusy(''); }
+  };
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: 'end' }); }, [activeJid, messages.length]);
 
@@ -293,14 +380,18 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.ok === false) throw new Error(json.error || 'Logout failed');
       onNotify?.('WhatsApp session logged out.');
+      // Clear the inbox immediately - a logged-out session shows nothing.
+      setChats([]);
+      setMessages([]);
+      setActiveJid('');
       await load(true);
     } catch (e) { onNotify?.(e?.message || 'Could not log out.'); }
     finally { setBusy(''); }
   };
 
-  const relink = async () => {
+  const relink = async (confirmText = 'Import chats again? You will need to scan the QR code again. After that, older WhatsApp chats will sync.') => {
     if (!canControl) return;
-    if (!confirm('Import chats again? You will need to scan the QR code again. After that, older WhatsApp chats will sync.')) return;
+    if (!confirm(confirmText)) return;
     setBusy('relink');
     try {
       const res = await fetch(api('/api/relink'), { method: 'POST' });
@@ -332,9 +423,23 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
   };
 
   const openOfficialWeb = () => window.open('https://web.whatsapp.com', '_blank', 'noopener,noreferrer');
+
+  // The WhatsApp Web tab is a remote browser stream (noVNC). Probe it first so a
+  // dead stream shows a clear message with a direct link instead of a black box.
+  const checkWeb = async () => {
+    setWebState('checking');
+    try {
+      const res = await fetch('/api/wa-web/vnc.html', { cache: 'no-store' });
+      setWebState(res.ok ? 'ready' : 'unavailable');
+    } catch {
+      setWebState('unavailable');
+    }
+  };
+
+  useEffect(() => { if (tab === 'web') checkWeb(); }, [tab, webKey]);
   const startCall = (kind) => {
-    setTab('web');
-    onNotify?.(`${kind === 'video' ? 'Video' : 'Voice'} call: open the chat in the WhatsApp Web panel and press the call button.`);
+    onNotify?.(`${kind === 'video' ? 'Video' : 'Voice'} calls work best in WhatsApp Web on your own device - opening it now.`);
+    openOfficialWeb();
   };
 
   let lastDay = '';
@@ -347,9 +452,9 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
         sub="Your WhatsApp Web inside the academy desk. Scan once here - this inbox and the bot stay connected on the same session."
         primaryAction={
           <div className="flex flex-wrap items-center gap-2">
-            <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${connected ? 'bg-mint text-brand border-brand/15' : 'bg-[#f7f1e5] text-gold border-gold/20'}`}>
-              <span className={`size-1.5 rounded-full ${connected ? 'bg-brand' : 'bg-gold'}`} />
-              {connected ? 'Connected' : (status?.status || 'Connecting')}
+            <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${connected ? 'bg-mint text-brand border-brand/15' : loggedOut ? 'bg-danger/10 text-danger border-danger/20' : 'bg-[#f7f1e5] text-gold border-gold/20'}`}>
+              <span className={`size-1.5 rounded-full ${connected ? 'bg-brand' : loggedOut ? 'bg-danger' : 'bg-gold'}`} />
+              {statusLabel}
             </span>
             <Button variant="secondary" size="sm" onClick={() => load()}><RefreshCw size={14} /> Refresh</Button>
           </div>
@@ -364,7 +469,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
           <MessageCircle size={15} /> Messages Inbox
         </button>
         <span className="ml-auto hidden pr-2 text-[11px] text-muted sm:block">
-          {tab === 'web' ? 'Real WhatsApp Web running on the Oracle server - calls supported' : 'Same WhatsApp session as the bot'}
+          {tab === 'web' ? 'Real WhatsApp Web running on the Oracle server' : 'Same WhatsApp session as the bot'}
         </span>
       </div>
 
@@ -374,22 +479,47 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
             <div className="flex items-center gap-2 text-xs text-ink">
               <Globe size={15} className="text-brand" />
               <b className="font-semibold">WhatsApp Web</b>
-              <span className="text-muted">- voice & video calls work here</span>
+              <span className="text-muted">- remote browser on the Oracle server</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button variant="secondary" size="sm" onClick={openOfficialWeb}><ExternalLink size={14} /> Open in new tab</Button>
               <Button variant="secondary" size="sm" onClick={() => setWebKey((k) => k + 1)}><RefreshCw size={14} /> Reconnect</Button>
             </div>
           </div>
-          <iframe
-            key={webKey}
-            title="WhatsApp Web"
-            src="/api/wa-web/vnc.html?autoconnect=true&resize=scale&reconnect=true&show_dot=true"
-            className="block h-[70vh] min-h-[520px] w-full border-0 bg-[#1b1b1b]"
-            allow="clipboard-write; clipboard-read; fullscreen; microphone; camera"
-          />
+          {webState === 'ready' ? (
+            <iframe
+              key={webKey}
+              title="WhatsApp Web"
+              src="/api/wa-web/vnc.html?autoconnect=true&resize=scale&reconnect=true&show_dot=true"
+              className="block h-[70vh] min-h-[520px] w-full border-0 bg-[#1b1b1b]"
+              allow="clipboard-write; clipboard-read; fullscreen; microphone; camera"
+            />
+          ) : webState === 'checking' ? (
+            <div className="grid h-[70vh] min-h-[520px] w-full place-items-center bg-[#1b1b1b]" aria-busy="true">
+              <span className="sr-only">Loading WhatsApp Web…</span>
+              <div className="w-full max-w-sm space-y-3 p-6">
+                <div className="h-4 w-2/3 animate-pulse rounded bg-white/10" />
+                <div className="h-4 w-1/2 animate-pulse rounded bg-white/10" />
+                <div className="h-4 w-3/5 animate-pulse rounded bg-white/10" />
+              </div>
+            </div>
+          ) : (
+            <div className="grid h-[70vh] min-h-[520px] w-full place-items-center bg-[#1b1b1b] p-6 text-center">
+              <div className="max-w-md">
+                <Globe size={36} className="mx-auto text-white/40" />
+                <p className="mt-4 text-sm font-bold text-white">The remote WhatsApp Web screen is not available right now</p>
+                <p className="mt-2 text-xs leading-relaxed text-white/60">
+                  The browser stream on the Oracle server is not responding. You can still use WhatsApp Web directly on this device.
+                </p>
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  <Button variant="primary" size="sm" onClick={openOfficialWeb}><ExternalLink size={14} /> Open WhatsApp Web</Button>
+                  <Button variant="secondary" size="sm" onClick={checkWeb}><RefreshCw size={14} /> Try again</Button>
+                </div>
+              </div>
+            </div>
+          )}
           <div className="border-t border-line bg-pale/50 px-4 py-2.5 text-[11px] leading-relaxed text-muted">
-            Scan the QR <b>inside this panel</b> once - it is a separate linked device from the bot, so this browser needs its own scan. After that it stays logged in on the Oracle server. Allow microphone when Chrome asks (for calls).
+            Scan the QR <b>inside this panel</b> once - it is a separate linked device from the bot, so this browser needs its own scan. After that it stays logged in on the Oracle server. For voice and video calls, open WhatsApp Web on your own device - the remote browser cannot reliably use your microphone or camera. Academy classes use Zoom from the Zoom Meetings page.
           </div>
         </div>
       )}
@@ -406,11 +536,17 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
           <CardHeader
             title="Connect WhatsApp"
             sub="Scan this QR once with WhatsApp -> Linked Devices -> Link a Device. After that, this inbox and the bot use the same session."
-            action={canControl ? <Button variant="danger" size="sm" onClick={logout} disabled={busy === 'logout'}>{busy === 'logout' ? <LoaderCircle size={14} className="animate-spin" /> : <LogOut size={14} />} Log out</Button> : null}
+            action={canControl && !loggedOut ? <Button variant="danger" size="sm" onClick={logout} disabled={busy === 'logout'}>{busy === 'logout' ? <LoaderCircle size={14} className="animate-spin" /> : <LogOut size={14} />} Log out</Button> : null}
           />
           <div className="flex flex-col gap-5 p-5 sm:flex-row">
             <div className="flex min-h-[250px] w-full max-w-[270px] items-center justify-center rounded-2xl border border-line bg-pale/50 p-4">
-              {qrDataUrl ? <img src={qrDataUrl} alt="WhatsApp QR code" className="h-auto w-full max-w-[240px] rounded-xl bg-white p-2" /> : (
+              {qrDataUrl ? <img src={qrDataUrl} alt="WhatsApp QR code" className="h-auto w-full max-w-[240px] rounded-xl bg-white p-2" /> : loggedOut ? (
+                <div className="text-center text-muted">
+                  <LogOut size={28} className="mx-auto text-danger" />
+                  <p className="mt-3 text-sm font-bold text-ink">WhatsApp is logged out</p>
+                  <p className="mt-1 text-xs">The inbox stays empty until you connect again.</p>
+                </div>
+              ) : (
                 <div className="text-center text-muted"><QrCode size={28} className="mx-auto" /><p className="mt-3 text-sm font-bold text-ink">Waiting for QR code</p><p className="mt-1 text-xs">Make sure the Oracle bot service is running.</p></div>
               )}
             </div>
@@ -424,10 +560,19 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
               </p>
               {canControl && (
                 <div className="mt-3">
-                  <Button variant="secondary" size="sm" onClick={relink} disabled={busy === 'relink'}>
-                    {busy === 'relink' ? <LoaderCircle size={14} className="animate-spin" /> : <History size={14} />} Import chats
-                  </Button>
-                  <p className="mt-1.5 text-[10px] text-muted">To import older chats, scan the QR code again.</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {loggedOut && (
+                      <Button variant="primary" size="sm" onClick={() => relink('Connect WhatsApp again? A new QR code will appear - scan it with WhatsApp -> Linked Devices.')} disabled={busy === 'relink'}>
+                        {busy === 'relink' ? <LoaderCircle size={14} className="animate-spin" /> : <QrCode size={14} />} Connect again
+                      </Button>
+                    )}
+                    <Button variant="secondary" size="sm" onClick={() => relink()} disabled={busy === 'relink'}>
+                      {busy === 'relink' ? <LoaderCircle size={14} className="animate-spin" /> : <History size={14} />} Import chats
+                    </Button>
+                  </div>
+                  <p className="mt-1.5 text-[10px] text-muted">
+                    {loggedOut ? 'Connect again to get a new QR code.' : 'To import older chats, scan the QR code again.'}
+                  </p>
                 </div>
               )}
             </div>
@@ -435,7 +580,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
         </Card>
       )}
 
-      {tab === 'inbox' && (
+      {tab === 'inbox' && connected && (
         <div className="grid min-h-[560px] gap-0 overflow-hidden rounded-2xl border border-line bg-white shadow-[0_2px_16px_rgba(23,77,63,0.06)] lg:h-[calc(100vh-15rem)] lg:grid-cols-[360px_minmax(0,1fr)]">
           {/* Chat list */}
           <div className="flex min-h-0 flex-col border-b border-line lg:border-b-0 lg:border-r">
@@ -446,7 +591,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                 <span className="block text-[10px] text-muted">Web inbox - same session as bot</span>
               </div>
               {canExport && <Button variant="secondary" size="sm" onClick={exportChats} disabled={!chats.length}><Download size={13} /> Chats</Button>}
-              {canControl && <Button variant="secondary" size="sm" title="Import older chats (requires a new QR scan)" onClick={relink} disabled={busy === 'relink'}>{busy === 'relink' ? <LoaderCircle size={14} className="animate-spin" /> : <History size={14} />} Import older</Button>}
+              {canControl && <Button variant="secondary" size="sm" title="Import older chats (requires a new QR scan)" onClick={() => relink()} disabled={busy === 'relink'}>{busy === 'relink' ? <LoaderCircle size={14} className="animate-spin" /> : <History size={14} />} Import older</Button>}
               {canControl && <button type="button" title="Log out WhatsApp" onClick={logout} disabled={busy === 'logout'} className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-white hover:text-danger disabled:opacity-40">{busy === 'logout' ? <LoaderCircle size={15} className="animate-spin" /> : <LogOut size={15} />}</button>}
             </div>
 
@@ -520,6 +665,28 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                   <button type="button" title="Refresh messages" onClick={() => load(true)} className="grid size-8 place-items-center rounded-lg text-muted hover:bg-white hover:text-brand"><RefreshCw size={15} /></button>
                 </div>
 
+                <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-white/85 px-4 py-2 text-[11px]">
+                  {pausedEntry ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#f7f1e5] px-2 py-0.5 font-semibold text-gold"><PauseCircle size={12} /> Bot paused here until {fmtTime(pausedEntry.until)}</span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-mint px-2 py-0.5 font-semibold text-brand"><ShieldCheck size={12} /> Bot is answering</span>
+                  )}
+                  {canControl && (
+                    <button type="button" onClick={() => setBotPaused(!pausedEntry)} disabled={busy === 'pause' || busy === 'resume'} className="inline-flex items-center gap-1 rounded-lg border border-line bg-white px-2 py-0.5 font-semibold text-muted transition hover:bg-pale hover:text-ink disabled:opacity-40">
+                      {pausedEntry ? <><PlayCircle size={12} /> Resume bot</> : <><PauseCircle size={12} /> Pause bot</>}
+                    </button>
+                  )}
+                  {person && (
+                    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1 rounded-full border border-brand/20 bg-mint/60 px-2 py-0.5 font-semibold text-brand">
+                      <Users size={12} className="shrink-0" />
+                      {PERSON_KIND_LABELS[person.kind] || person.kind}
+                      {person.name ? <span className="font-normal text-ink">- {person.name}</span> : null}
+                      {person.course ? <span className="font-normal text-muted">- {person.course}</span> : null}
+                      {person.teacher ? <span className="font-normal text-muted">- {person.teacher}</span> : null}
+                    </span>
+                  )}
+                </div>
+
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">
                   {messages.length === 0 ? (
                     <div className="flex h-full items-center justify-center text-xs text-muted">No messages in this chat yet.</div>
@@ -550,6 +717,20 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                 </div>
 
                 <div className="shrink-0 border-t border-line bg-[#f0f2f5] px-3 py-2.5">
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-muted">Quick replies</span>
+                    {QUICK_REPLIES.map((q) => (
+                      <button
+                        key={q.label}
+                        type="button"
+                        onClick={() => setDraft((d) => (d.trim() ? `${d}\n${q.build()}` : q.build()))}
+                        disabled={!connected || !canControl}
+                        className="rounded-full border border-line bg-white px-2.5 py-1 text-[10px] font-semibold text-muted transition hover:border-brand/30 hover:bg-mint hover:text-brand disabled:opacity-40"
+                      >
+                        {q.label}
+                      </button>
+                    ))}
+                  </div>
                   {attachment && (
                     <div className="mb-2 flex items-center gap-2 rounded-xl border border-line bg-white p-2">
                       {attachment.kind === 'image' ? (

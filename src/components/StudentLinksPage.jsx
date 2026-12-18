@@ -21,7 +21,7 @@ import {
   getEffectiveStudentLinks,
 } from '../lib/studentLinks.js';
 import { usePermissions } from '../lib/permissions.js';
-import { Badge, Button, Card, CardHeader, CopyChip, EmptyState, PageHeader, StatCard } from './ui.jsx';
+import { Badge, Button, Card, CardHeader, CopyChip, EmptyState, FormSection, PageHeader, StatCard } from './ui.jsx';
 
 const EMPTY_FORM = { title: '', url: '', category: 'Games', notes: '' };
 
@@ -168,7 +168,12 @@ export function StudentLinksPage({ data, onNotify, askPrompt, onUpsertLink, onDe
             }
           />
           <form onSubmit={submitForm} className="space-y-3.5 p-4 sm:p-5">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormSection
+              title="Link details"
+              desc="Title, group and the game link students will receive."
+              tone="brand"
+              icon={Link2}
+            >
               <label className="block text-xs font-semibold text-ink">
                 Title students will recognize
                 <input
@@ -195,31 +200,33 @@ export function StudentLinksPage({ data, onNotify, askPrompt, onUpsertLink, onDe
                   )}
                 </select>
               </label>
-            </div>
 
-            <label className="block text-xs font-semibold text-ink">
-              Link
-              <input
-                value={form.url}
-                onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
-                placeholder="https://wordwall.net/resource/…"
-                inputMode="url"
-                className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 font-mono text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
-              />
-              <span className="mt-1 block text-[11px] font-normal leading-snug text-muted">
-                Paste the full game link. If you forget https:// it is added for you.
-              </span>
-            </label>
+              <label className="block text-xs font-semibold text-ink sm:col-span-2">
+                Link
+                <input
+                  value={form.url}
+                  onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
+                  placeholder="https://wordwall.net/resource/…"
+                  inputMode="url"
+                  className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 font-mono text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+                />
+                <span className="mt-1 block text-[11px] font-normal leading-snug text-muted">
+                  Paste the full game link. If you forget https:// it is added for you.
+                </span>
+              </label>
+            </FormSection>
 
-            <label className="block text-xs font-semibold text-ink">
-              Notes (optional)
-              <input
-                value={form.notes}
-                onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
-                placeholder="e.g. For Noorani Qaida students, homework practice"
-                className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
-              />
-            </label>
+            <FormSection title="Notes" desc="Optional reminder for the team." tone="slate" icon={Pencil}>
+              <label className="block text-xs font-semibold text-ink sm:col-span-2">
+                Notes (optional)
+                <input
+                  value={form.notes}
+                  onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
+                  placeholder="e.g. For Noorani Qaida students, homework practice"
+                  className="mt-1.5 h-9 w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+                />
+              </label>
+            </FormSection>
 
             {formError && (
               <p role="alert" className="rounded-xl border border-danger/25 bg-danger/10 px-3.5 py-2.5 text-xs leading-relaxed text-danger">

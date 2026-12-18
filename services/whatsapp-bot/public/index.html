@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WhatsApp AI Bot</title>
+  <title>SYB WhatsApp Assistant</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <div class="page-bg">
+  <div class="page-bg" aria-hidden="true">
     <div class="orb orb-a"></div>
     <div class="orb orb-b"></div>
   </div>
@@ -25,86 +25,258 @@
           </svg>
         </div>
         <div>
-          <div class="brand-name">WhatsApp AI Bot</div>
-          <div class="brand-sub">Always-on auto-reply assistant</div>
+          <div class="brand-name">SYB WhatsApp Assistant</div>
+          <div class="brand-sub">Front desk replies, demo bookings and alerts</div>
         </div>
       </div>
       <div class="topbar-right">
-        <span id="statusBadge" class="badge info">Starting...</span>
+        <span id="statusBadge" class="badge info" role="status" aria-live="polite">Starting...</span>
         <button id="refreshBtn" class="btn btn-ghost" type="button" title="Refresh status">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
           <span>Refresh</span>
         </button>
+        <button id="themeBtn" class="btn btn-ghost" type="button" title="Switch light or dark theme" aria-label="Switch light or dark theme">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z"/></svg>
+        </button>
       </div>
     </header>
 
-    <main class="grid">
-      <section class="card card-qr">
-        <div class="card-header">
-          <div>
-            <p class="eyebrow">Connection</p>
-            <h2>Link your WhatsApp</h2>
-          </div>
-        </div>
-        <div class="card-body qr-body">
-          <div id="qrBox" class="qr-box">
-            <div class="qr-placeholder">Waiting for QR code...</div>
-          </div>
-          <p id="qrHint" class="qr-hint muted"></p>
-          <div class="qr-steps">
-            <div class="step"><span class="step-num">1</span><span>Open <strong>WhatsApp Business</strong> on your phone</span></div>
-            <div class="step"><span class="step-num">2</span><span>Go to <strong>Settings → Linked Devices</strong></span></div>
-            <div class="step"><span class="step-num">3</span><span>Tap <strong>Link a Device</strong> and scan this code</span></div>
-          </div>
-          <div class="qr-actions">
-            <button id="logoutBtn" class="btn btn-danger-ghost" type="button">Log out session</button>
-          </div>
-          <p class="muted small note">Session is saved on the server. Once linked, it stays connected and auto-reconnects after restarts.</p>
+    <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+      <button class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="tab-overview" data-tab="overview">Overview</button>
+      <button class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-messages" data-tab="messages">Messages</button>
+      <button class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-bookings" data-tab="bookings">Demo bookings <span id="bookingCount" class="tab-count">0</span></button>
+      <button class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-logs" data-tab="logs">Logs</button>
+      <button class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-settings" data-tab="settings">Settings</button>
+    </nav>
+
+    <main>
+      <section id="tab-overview" class="tab-panel is-active" role="tabpanel">
+        <div class="overview-grid">
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <p class="eyebrow">Connection</p>
+                <h2>Link your WhatsApp</h2>
+              </div>
+            </div>
+            <div class="card-body qr-body">
+              <div id="qrBox" class="qr-box" aria-live="polite">
+                <div class="skeleton skeleton-qr"></div>
+              </div>
+              <p id="qrHint" class="qr-hint muted"></p>
+              <div id="qrActions" class="qr-actions"></div>
+              <p class="muted small note">Session is saved on the server. Once linked, it stays connected and reconnects after restarts.</p>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <p class="eyebrow">Health</p>
+                <h2>Everything at a glance</h2>
+              </div>
+            </div>
+            <div id="health" class="card-body health">
+              <div class="skeleton skeleton-line"></div>
+              <div class="skeleton skeleton-line"></div>
+              <div class="skeleton skeleton-line"></div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <p class="eyebrow">Queue</p>
+                <h2>Incoming messages</h2>
+              </div>
+              <span class="pill soft">none skipped</span>
+            </div>
+            <div id="queue" class="card-body">
+              <div class="stat-grid">
+                <div class="stat"><span class="stat-num" id="queueQueued">-</span><span class="stat-label">Waiting</span></div>
+                <div class="stat"><span class="stat-num" id="queueActive">-</span><span class="stat-label">Answering</span></div>
+                <div class="stat"><span class="stat-num" id="queueDone">-</span><span class="stat-label">Answered</span></div>
+                <div class="stat"><span class="stat-num" id="queueFailed">-</span><span class="stat-label">Failed</span></div>
+              </div>
+              <p class="muted small note">Every message waits its turn in one shared queue - even a burst of 100 is answered one by one.</p>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <p class="eyebrow">Team takeover</p>
+                <h2>Chats handled by a person</h2>
+              </div>
+            </div>
+            <div id="paused" class="card-body">
+              <div class="muted small">No chat is paused. The bot answers every chat.</div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <p class="eyebrow">Configuration</p>
+                <h2>Bot details</h2>
+              </div>
+            </div>
+            <div class="card-body">
+              <div id="config" class="config-list">
+                <div class="skeleton skeleton-line"></div>
+                <div class="skeleton skeleton-line"></div>
+              </div>
+            </div>
+          </section>
         </div>
       </section>
 
-      <section class="card card-config">
-        <div class="card-header">
-          <div>
-            <p class="eyebrow">Configuration</p>
-            <h2>Bot settings</h2>
+      <section id="tab-messages" class="tab-panel" role="tabpanel" hidden>
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <p class="eyebrow">Activity</p>
+              <h2>Recent messages</h2>
+            </div>
+            <span id="messageCount" class="pill soft">0</span>
           </div>
-        </div>
-        <div class="card-body">
-          <div id="config" class="config-list">
-            <div class="muted">Loading...</div>
+          <div class="card-body">
+            <div class="toolbar">
+              <input id="msgSearch" class="input" type="search" placeholder="Search messages or contacts" aria-label="Search messages">
+              <select id="msgDirection" class="select" aria-label="Direction">
+                <option value="All">All messages</option>
+                <option value="in">Received</option>
+                <option value="out">Sent</option>
+              </select>
+              <select id="msgChat" class="select" aria-label="Chat">
+                <option value="All">All chats</option>
+              </select>
+            </div>
+            <div id="messages" class="messages">
+              <div class="skeleton skeleton-line"></div>
+              <div class="skeleton skeleton-line"></div>
+            </div>
+
+            <div class="divider"></div>
+            <p class="eyebrow">Send a message</p>
+            <div class="composer">
+              <input id="sendNumber" class="input" type="tel" placeholder="Phone number, e.g. 923001234567" aria-label="Phone number">
+              <textarea id="sendText" class="textarea" rows="2" placeholder="Write the WhatsApp message" aria-label="Message text"></textarea>
+              <button id="sendBtn" class="btn btn-primary" type="button">Send message</button>
+            </div>
+            <p class="muted small">Sending by hand pauses the bot in that chat for 30 minutes, so it does not reply over you.</p>
           </div>
-          <div class="divider"></div>
-          <p class="muted small">To change settings (API key, model, business info), edit the <code>.env</code> file on the server and restart the bot.</p>
-        </div>
+        </section>
       </section>
 
-      <section class="card card-messages">
-        <div class="card-header">
-          <div>
-            <p class="eyebrow">Activity</p>
-            <h2>Recent messages</h2>
+      <section id="tab-bookings" class="tab-panel" role="tabpanel" hidden>
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <p class="eyebrow">Demos</p>
+              <h2>Pending demo bookings</h2>
+            </div>
+            <span id="bookingCountPill" class="pill soft">0</span>
           </div>
-          <span class="pill soft">live</span>
-        </div>
-        <div class="card-body">
-          <div id="messages" class="messages">
-            <div class="muted">No messages yet.</div>
+          <div class="card-body">
+            <p class="muted small">Bookings from WhatsApp that still need to be added to Demos. Add them on the website's WhatsApp Bot page - nothing is lost here.</p>
+            <div id="bookings" class="messages">
+              <div class="skeleton skeleton-line"></div>
+            </div>
           </div>
-        </div>
+        </section>
       </section>
 
-      <section class="card card-logs">
-        <div class="card-header">
-          <div>
-            <p class="eyebrow">Logs</p>
-            <h2>Bot activity</h2>
+      <section id="tab-logs" class="tab-panel" role="tabpanel" hidden>
+        <section class="card card-logs">
+          <div class="card-header">
+            <div>
+              <p class="eyebrow">Logs</p>
+              <h2>Bot activity</h2>
+            </div>
           </div>
-        </div>
-        <div class="card-body">
-          <div id="logs" class="logs">
-            <div class="muted">No logs yet.</div>
+          <div class="card-body">
+            <div class="toolbar">
+              <input id="logSearch" class="input" type="search" placeholder="Search logs" aria-label="Search logs">
+              <select id="logLevel" class="select" aria-label="Log level">
+                <option value="All">All levels</option>
+                <option value="error">Errors</option>
+                <option value="warn">Warnings</option>
+                <option value="info">Info</option>
+              </select>
+              <button id="copyLogs" class="btn" type="button">Copy</button>
+              <button id="downloadLogs" class="btn" type="button">Download</button>
+            </div>
+            <div id="logs" class="logs" aria-live="polite">
+              <div class="skeleton skeleton-line"></div>
+            </div>
           </div>
+        </section>
+      </section>
+
+      <section id="tab-settings" class="tab-panel" role="tabpanel" hidden>
+        <div class="settings-grid">
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <p class="eyebrow">Auto reply</p>
+                <h2>Bot answering</h2>
+              </div>
+              <span id="autoReplyBadge" class="badge ok">On</span>
+            </div>
+            <div class="card-body">
+              <p class="muted small">Pause when you want to answer chats yourself. Manual sending always works.</p>
+              <button id="autoReplyBtn" class="btn" type="button">Pause auto-reply</button>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <p class="eyebrow">Alerts & speed</p>
+                <h2>Runtime settings</h2>
+              </div>
+            </div>
+            <div class="card-body">
+              <label class="field">
+                <span class="field-label">Admin alert numbers</span>
+                <input id="notifyNumbers" class="input" type="text" placeholder="923001234567, 923009876543">
+                <span class="field-hint">Comma separated. These get a WhatsApp alert for every demo booking. Empty = use the server .env numbers.</span>
+              </label>
+              <label class="field">
+                <span class="field-label">Reply delay (ms)</span>
+                <input id="replyDelay" class="input" type="number" min="0" max="60000" step="100" placeholder="1500">
+                <span class="field-hint">A short natural pause before the bot replies. Empty = use the server .env value.</span>
+              </label>
+              <button id="saveSettings" class="btn btn-primary" type="button">Save settings</button>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <p class="eyebrow">Server</p>
+                <h2>Read-only configuration</h2>
+              </div>
+            </div>
+            <div class="card-body">
+              <div id="configReadOnly" class="config-list"></div>
+              <p class="muted small">Provider, model, groups and history depth come from the server <code>.env</code> and need a restart.</p>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <p class="eyebrow">Session</p>
+                <h2>WhatsApp connection</h2>
+              </div>
+            </div>
+            <div class="card-body">
+              <p class="muted small">Log out only if you want to disconnect this WhatsApp. Connect again creates a new session and a fresh QR code.</p>
+              <div id="dangerActions" class="qr-actions"></div>
+            </div>
+          </section>
         </div>
       </section>
     </main>
@@ -115,8 +287,8 @@
     </footer>
   </div>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-  <script src="/config.js"></script>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
   <script src="/app.js"></script>
 </body>
 </html>

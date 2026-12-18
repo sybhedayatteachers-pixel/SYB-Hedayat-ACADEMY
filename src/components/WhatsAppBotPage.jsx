@@ -24,9 +24,12 @@ import { usePermissions } from '../lib/permissions.js';
 import { downloadCsv } from '../lib/csvExport.js';
 
 const API_BASE = (import.meta.env.VITE_WHATSAPP_BOT_API || '/api/whatsapp').replace(/\/+$/, '');
+const API_TOKEN = String(import.meta.env.VITE_WHATSAPP_BOT_TOKEN || '').trim();
 
 function api(path) {
-  return `${API_BASE}${path}`;
+  const full = `${API_BASE}${path}`;
+  if (!API_TOKEN) return full;
+  return `${full}${full.includes('?') ? '&' : '?'}token=${encodeURIComponent(API_TOKEN)}`;
 }
 
 function statusTone(status) {
@@ -165,6 +168,7 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
 
   const tone = statusTone(data?.status);
   const connected = data?.status === 'connected';
+  const loggedOut = data?.status === 'logged_out';
 
   const handleLogout = async () => {
     if (!canControl) return;
@@ -178,6 +182,23 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
       await load(true);
     } catch (e) {
       onNotify?.(e?.message || 'Could not log out WhatsApp session.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleRelink = async () => {
+    if (!canControl) return;
+    if (!confirm('Connect WhatsApp again? A new QR code will appear - scan it with WhatsApp -> Linked Devices.')) return;
+    setBusy('relink');
+    try {
+      const res = await fetch(api('/api/relink'), { method: 'POST' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.ok === false) throw new Error(json.error || 'Could not start a new session');
+      onNotify?.('New session started. Scan the QR code to connect WhatsApp.');
+      await load(true);
+    } catch (e) {
+      onNotify?.(e?.message || 'Could not start a new WhatsApp session.');
     } finally {
       setBusy('');
     }
@@ -360,7 +381,7 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
                         <WifiOff size={28} />
                       </div>
                       <p className="mt-3 text-sm font-bold text-ink">Session logged out</p>
-                      <p className="mt-1 text-xs text-muted">Restart the bot service to generate a new QR code.</p>
+                      <p className="mt-1 text-xs text-muted">Tap Connect again to get a new QR code.</p>
                     </div>
                   ) : (
                     <div className="text-center">
@@ -392,8 +413,14 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
               <Button variant="secondary" size="sm" onClick={() => load()} disabled={!!busy}>
                 <RefreshCw size={14} /> Refresh status
               </Button>
-              {canControl && (
-                <Button variant="danger" size="sm" onClick={handleLogout} disabled={!!busy || !data || data.status === 'logged_out'}>
+              {canControl && loggedOut && (
+                <Button variant="primary" size="sm" onClick={handleRelink} disabled={!!busy}>
+                  {busy === 'relink' ? <LoaderCircle size={14} className="animate-spin" /> : <QrCode size={14} />}
+                  Connect again
+                </Button>
+              )}
+              {canControl && !loggedOut && (
+                <Button variant="danger" size="sm" onClick={handleLogout} disabled={!!busy || !data}>
                   {busy === 'logout' ? <LoaderCircle size={14} className="animate-spin" /> : <LogOut size={14} />}
                   Log out session
                 </Button>
@@ -456,6 +483,28 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
                 {busy === 'autoreply' ? <LoaderCircle size={14} className="animate-spin" /> : autoReplyEnabled ? <PauseCircle size={14} /> : <PlayCircle size={14} />}
                 {autoReplyEnabled ? 'Pause auto-reply' : 'Resume auto-reply'}
               </Button>
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader
+              title="Message Queue"
+              sub="Every WhatsApp message waits here and is answered - nothing is skipped, even in a big burst."
+              action={<Badge status={(data?.queue?.failed || 0) > 0 ? 'Pending' : 'Active'}>{(data?.queue?.queued || 0) + (data?.queue?.active || 0)} in line</Badge>}
+            />
+            <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-4 sm:p-5">
+              {[
+                ['Waiting', data?.queue?.queued, 'Messages in line'],
+                ['Answering', data?.queue?.active, 'Being replied now'],
+                ['Answered', data?.queue?.done, 'This session'],
+                ['Failed', data?.queue?.failed, 'Check the logs'],
+              ].map(([label, value, hint]) => (
+                <div key={label} className="rounded-xl border border-line bg-pale/50 p-3">
+                  <div className="text-[10px] font-bold uppercase tracking-widest text-muted">{label}</div>
+                  <div className="mt-1 text-xl font-bold text-ink">{value ?? 0}</div>
+                  <div className="text-[10px] text-muted">{hint}</div>
+                </div>
+              ))}
             </div>
           </Card>
 
@@ -532,9 +581,11 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
 
       <div className="grid gap-4 xl:grid-cols-2">
         <Card className="min-w-0">
-          <CardHeader title="Recent Messages" sub="Latest incoming and outgoing WhatsApp messages." action={<div className="flex flex-wrap items-center gap-2"><Badge status="Active">{recentMessages.length}</Badge><Button variant="secondary" size="sm" onClick={exportRecent} disabled={!recentMessages.length}><Download size={13} /> Export CSV</Button></div>} />
+          <CardHeader title="Recent Messages" sub="Latest incoming and outgoing WhatsApp messages." action={<div className="flex flex-wrap items-center gap-2"><Badge status="Active">{connected ? recentMessages.length : 0}</Badge><Button variant="secondary" size="sm" onClick={exportRecent} disabled={!connected || !recentMessages.length}><Download size={13} /> Export CSV</Button></div>} />
           <div className="max-h-[420px] overflow-y-auto p-3 sm:p-4">
-            {recentMessages.length === 0 ? (
+            {!connected ? (
+              <EmptyState icon={MessageCircle} title="Messages are hidden" sub="Connect WhatsApp to see recent messages. A logged-out session shows no history." />
+            ) : recentMessages.length === 0 ? (
               <EmptyState icon={MessageCircle} title="No messages yet" sub="New WhatsApp messages will appear here." />
             ) : (
               <div className="space-y-2">
