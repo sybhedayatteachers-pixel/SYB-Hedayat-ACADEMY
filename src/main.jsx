@@ -287,6 +287,7 @@ import {
   removeZoomMeeting,
   sendWhatsAppMessage,
   setZoomAccessTokenProvider,
+  updateZoomMeeting,
 } from './lib/zoom.js';
 import {
   AppShellSkeleton,
@@ -3066,15 +3067,37 @@ function App() {
       if (meeting.zoomId) await deleteZoomMeeting(meeting.zoomId);
       setData(clearLinks);
       setToast('Zoom meeting deleted');
+      return { ok: true, removedLocally: true };
     } catch (err) {
       setData(clearLinks);
       setToast(`Removed locally. Zoom said: ${err?.message || 'could not delete'}`);
+      return { ok: false, error: err?.message, removedLocally: true };
     }
   }
 
   function handlePatchZoomMeeting(meetingId, patch) {
     if (!guardEdit()) return;
     setData((prev) => patchZoomMeeting(prev, meetingId, patch));
+  }
+
+  async function handleUpdateZoomMeeting(meeting, patch = {}) {
+    if (!guardEdit() || !meeting) return { ok: false };
+    try {
+      if (meeting.zoomId) {
+        await updateZoomMeeting(meeting.zoomId, {
+          topic: patch.topic ?? meeting.topic,
+          startTime: pktDateTimeToIso(patch.date || meeting.date, patch.time || meeting.time),
+          duration: Number(patch.duration ?? meeting.duration) || 30,
+          timezone: 'Asia/Karachi',
+        });
+      }
+      setData((prev) => patchZoomMeeting(prev, meeting.id, patch));
+      setToast('Zoom meeting updated');
+      return { ok: true };
+    } catch (err) {
+      setToast(err?.message || 'Could not update the Zoom meeting.');
+      return { ok: false, error: err?.message };
+    }
   }
 
   function handleManualZoomAttendance(meeting) {
@@ -3618,6 +3641,7 @@ function App() {
           memberPermissions: member.permissions,
           zoomConfigured: Boolean(zoomStatus.configured),
           zoomAccount: zoomStatus.account?.email || '',
+          zoomMeetingSdkConfigured: Boolean(zoomStatus.meetingSdkConfigured),
         },
         mode: aiMode,
         signal: ctl.signal,
@@ -3801,6 +3825,7 @@ function App() {
                 memberPermissions: member.permissions,
                 zoomConfigured: Boolean(zoomStatus.configured),
                 zoomAccount: zoomStatus.account?.email || '',
+                zoomMeetingSdkConfigured: Boolean(zoomStatus.meetingSdkConfigured),
               },
               mode: aiMode,
               skipModels: triedModels,
@@ -4021,7 +4046,10 @@ function App() {
       };
     }
     if (
-      (fx?.type === 'create_zoom_meeting' || fx?.type === 'send_zoom_links') &&
+      (fx?.type === 'create_zoom_meeting' ||
+        fx?.type === 'send_zoom_links' ||
+        fx?.type === 'update_zoom_meeting' ||
+        fx?.type === 'delete_zoom_meeting') &&
       !hasMemberPermission(member, 'teachers', hasCloudAuth)
     ) {
       return {
@@ -4199,6 +4227,34 @@ function App() {
           : `Zoom links could not all be sent (${(res.failed || []).join('; ') || 'no WhatsApp number'}).`,
       };
     }
+    if (fx?.type === 'update_zoom_meeting') {
+      const meeting =
+        createdMeetings.find((m) => m.id === fx.payload?.meetingId) ||
+        findZoomMeeting(dataRef.current, fx.payload?.meetingId);
+      if (!meeting) return { ok: false, error: 'not found', text: 'Zoom meeting was not found.' };
+      const res = await handleUpdateZoomMeeting(meeting, fx.payload?.patch || {});
+      return res.ok
+        ? { ok: true, text: `Zoom meeting updated for ${meeting.studentName || meeting.topic}.` }
+        : {
+            ok: false,
+            error: res.error || 'unknown error',
+            text: `Zoom meeting was not updated: ${res.error || 'unknown error'}`,
+          };
+    }
+    if (fx?.type === 'delete_zoom_meeting') {
+      const meeting =
+        createdMeetings.find((m) => m.id === fx.payload?.meetingId) ||
+        findZoomMeeting(dataRef.current, fx.payload?.meetingId);
+      if (!meeting) return { ok: false, error: 'not found', text: 'Zoom meeting was not found.' };
+      const res = await handleDeleteZoomMeeting(meeting);
+      return res?.ok
+        ? { ok: true, text: `Zoom meeting deleted for ${meeting.studentName || meeting.topic}.` }
+        : {
+            ok: false,
+            error: res?.error || 'could not delete on Zoom',
+            text: `Zoom meeting was removed from the app, but Zoom said: ${res?.error || 'could not delete'}`,
+          };
+    }
     return { ok: true, text: '' };
   }
 
@@ -4294,6 +4350,7 @@ function App() {
           memberPermissions: member.permissions,
           zoomConfigured: Boolean(zoomStatus.configured),
           zoomAccount: zoomStatus.account?.email || '',
+          zoomMeetingSdkConfigured: Boolean(zoomStatus.meetingSdkConfigured),
         },
         canEdit,
         permissions,
@@ -5545,6 +5602,7 @@ function App() {
           {page === 'Zoom Meetings' && hasMemberPermission(member, 'teachers', hasCloudAuth) && (
             <ZoomPage
               data={data}
+              member={member}
               canEdit={canEdit}
               isAdmin={isAdmin}
               zoomStatus={zoomStatus}
@@ -5556,6 +5614,7 @@ function App() {
               onSyncMeeting={handleSyncZoomMeeting}
               onDeleteMeeting={handleDeleteZoomMeeting}
               onPatchMeeting={handlePatchZoomMeeting}
+              onUpdateMeeting={handleUpdateZoomMeeting}
               onManualAttendance={handleManualZoomAttendance}
               go={go}
               askPrompt={askPrompt}

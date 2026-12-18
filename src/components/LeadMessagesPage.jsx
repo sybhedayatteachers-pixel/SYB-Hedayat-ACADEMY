@@ -16,6 +16,7 @@ import { whatsappHref } from '../lib/constants.js';
 import {
   LEAD_MESSAGE_SECTIONS,
   LEAD_MESSAGE_DEFAULT_INCLUDE,
+  LEAD_MESSAGE_LANGUAGES,
   buildLeadMessageText,
   getNewLeads,
   leadSectionText,
@@ -79,6 +80,7 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
   const [selectedLeadId, setSelectedLeadId] = useState('');
   const [nameOverride, setNameOverride] = useState(null);
   const [include, setInclude] = useState({ ...LEAD_MESSAGE_DEFAULT_INCLUDE });
+  const [language, setLanguage] = useState('en');
   const [messageDraft, setMessageDraft] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
   const [previewTab, setPreviewTab] = useState('preview');
@@ -104,8 +106,8 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
   const includedCount = LEAD_MESSAGE_SECTIONS.filter((s) => include[s.key]).length;
 
   const builtMessage = useMemo(
-    () => buildLeadMessageText({ name: effectiveName, include }),
-    [effectiveName, include]
+    () => buildLeadMessageText({ name: effectiveName, include, language }),
+    [effectiveName, include, language]
   );
 
   useEffect(() => {
@@ -335,6 +337,36 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
         />
         <div className="space-y-4 p-4 sm:p-5">
           <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-widest text-muted">Message language</span>
+            <div
+              className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-line bg-pale p-1"
+              role="radiogroup"
+              aria-label="Language of the WhatsApp message"
+            >
+              {LEAD_MESSAGE_LANGUAGES.map((option) => (
+                <button
+                  key={option.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={language === option.key}
+                  onClick={() => setLanguage(option.key)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                    language === option.key ? 'bg-white text-brand shadow-xs' : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  {option.label}
+                  {option.native && option.native !== option.label && (
+                    <span className="ml-1.5 font-normal">{option.native}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+            <span className="text-[11px] leading-relaxed text-muted">
+              Only the message text changes language — the page stays in English.
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-[11px] font-bold uppercase tracking-widest text-muted">Quick presets</span>
             {PRESETS.map((preset) => {
               const activePreset =
@@ -426,7 +458,10 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
                 <span className="text-[11px] text-muted">Bold in the preview is sent as WhatsApp bold.</span>
               </div>
               <div className="rounded-2xl rounded-tr-md border border-line bg-white p-4 shadow-xs">
-                <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink sm:text-[13px]">
+                <div
+                  dir={language === 'ur' ? 'rtl' : 'ltr'}
+                  className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink sm:text-[13px]"
+                >
                   {renderWhatsAppText(messageDraft)}
                 </div>
               </div>
@@ -467,6 +502,7 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
             {previewTab === 'edit' ? (
               <textarea
                 rows={12}
+                dir={language === 'ur' ? 'rtl' : 'ltr'}
                 value={messageDraft}
                 onChange={(e) => setMessageDraft(e.target.value)}
                 aria-label="Edit the WhatsApp message before copying"
@@ -513,7 +549,7 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           {LEAD_MESSAGE_SECTIONS.map((section) => {
             const Icon = SECTION_ICONS[section.key];
-            const text = leadSectionText(section.key, { name: effectiveName });
+            const text = leadSectionText(section.key, { name: effectiveName, language });
             const checked = Boolean(include[section.key]);
             return (
               <Card key={section.key} className="flex flex-col">
@@ -550,7 +586,10 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
                   </span>
                 </div>
                 <div className="min-w-0 flex-1 px-4 py-3.5 sm:px-5">
-                  <div className="whitespace-pre-wrap break-words rounded-xl border border-line bg-pale/60 p-3.5 text-xs leading-relaxed text-ink">
+                  <div
+                    dir={language === 'ur' ? 'rtl' : 'ltr'}
+                    className="whitespace-pre-wrap break-words rounded-xl border border-line bg-pale/60 p-3.5 text-xs leading-relaxed text-ink"
+                  >
                     {renderWhatsAppText(text)}
                   </div>
                 </div>

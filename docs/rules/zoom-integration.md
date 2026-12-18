@@ -18,6 +18,15 @@
 - Deleting a meeting deletes it on Zoom and locally (if Zoom already deleted it, the local copy is still removed with a warning).
 - Join links are shared with the student and teacher through the academy WhatsApp bot (`/api/whatsapp/api/send`) or a `wa.me` link. Messages are plain text and include the topic, date, PKT time, join URL, meeting ID, and passcode.
 
+## 2b. In-Website Meetings (Zoom Meeting SDK)
+
+- Meeting cards offer **Join here** (and, when a start URL exists, **Host** on Zoom). Joining in the website uses the Zoom Meeting SDK Component View (`@zoom/meetingsdk/embedded`), lazy-loaded only when someone joins so it never slows the rest of the app.
+- The server generates the SDK JWT signature in `/api/zoom` (`meeting_signature`), using `ZOOM_MEETING_SDK_KEY` and `ZOOM_MEETING_SDK_SECRET`. These are server secrets only; the SDK secret is never sent to the browser.
+- Role `0` joins as a participant. Role `1` (host) also needs a Zoom Access Key (ZAK) from `GET /users/{userId}/token?type=zak`; if that fails, the room explains it and the user can join as a participant.
+- In-meeting chat, video and audio come from the SDK UI. Persistent Zoom Team Chat is a separate product and is not part of this integration.
+- The Meeting SDK app must be activated. If the SDK keys are missing, the Zoom page shows a clear setup card, and the normal Zoom join link keeps working.
+- Zoom's Component View is for desktop browsers; on phones, use the normal Zoom app join link.
+
 ## 3. Automatic Attendance
 
 - Attendance is auto-marked **only** for meetings created by this system, and only when **both** the assigned teacher and the student joined for at least **5 minutes** each.

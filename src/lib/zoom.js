@@ -53,6 +53,11 @@ export const getZoomMeeting = (meetingId) =>
 export const getZoomParticipants = (meetingId) =>
   zoomRequest('participants', { params: { meetingId } });
 export const getZoomPastMeetings = () => zoomRequest('past_meetings');
+export const getZoomMeetingSignature = ({ meetingNumber, role = 0 }) =>
+  zoomRequest('meeting_signature', {
+    method: 'POST',
+    body: { meetingNumber, role },
+  });
 
 export function pktDateTimeToIso(date, time) {
   const day = String(date || todayISO()).slice(0, 10);

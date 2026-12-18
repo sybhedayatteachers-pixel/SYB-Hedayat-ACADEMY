@@ -1,7 +1,9 @@
 // Self-test for the Zoom integration (no Zoom credentials needed).
 // Run: node scripts/zoom-selftest.mjs
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import {
+  createMeetingSdkSignature,
   handleZoomRequest,
   handleZoomWebhook,
 } from '../functions/api/zoom.js';
@@ -225,11 +227,56 @@ function testAgentActions() {
   assert.equal(res.ok, true, res.summary);
   assert.equal(res.sideEffects[0].type, 'create_zoom_meeting');
   assert.equal(res.sideEffects[0].payload.demoId, 'D1');
-  console.log('ok - agent create_zoom_meeting action + description');
+
+  const withMeeting = {
+    ...data,
+    zoomMeetings: [
+      {
+        id: 'ZM-1',
+        zoomId: '123456',
+        topic: 'Demo Class - Hira Ahmed',
+        kind: 'Demo',
+        demoId: 'D1',
+        studentName: 'Hira Ahmed',
+        teacher: 'Ustad Bilal',
+        joinUrl: 'https://zoom.us/j/123456',
+        date: '2026-12-12',
+        time: '17:00',
+      },
+    ],
+  };
+  const updated = executeAiAction(
+    { action: 'update_zoom_meeting', meetingId: 'ZM-1', patch: { time: '18:00' } },
+    withMeeting
+  );
+  assert.equal(updated.ok, true, updated.summary);
+  assert.equal(updated.sideEffect.type, 'update_zoom_meeting');
+  const deleted = executeAiAction({ action: 'delete_zoom_meeting', meetingId: 'ZM-1' }, withMeeting);
+  assert.equal(deleted.ok, true, deleted.summary);
+  assert.equal(deleted.sideEffect.type, 'delete_zoom_meeting');
+  console.log('ok - agent create/update/delete Zoom actions + descriptions');
+}
+
+async function testMeetingSdkSignature() {
+  const env = { ZOOM_MEETING_SDK_KEY: 'test-sdk-key', ZOOM_MEETING_SDK_SECRET: 'test-sdk-secret' };
+  const signature = await createMeetingSdkSignature(env, '123 456 789', 0);
+  const [header, payload, sig] = signature.split('.');
+  assert.equal(signature.split('.').length, 3);
+  const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  assert.equal(decoded.mn, '123456789');
+  assert.equal(decoded.role, 0);
+  assert.equal(decoded.sdkKey, 'test-sdk-key');
+  assert.equal(
+    sig,
+    createHmac('sha256', 'test-sdk-secret').update(`${header}.${payload}`).digest('base64url')
+  );
+  await assert.rejects(() => createMeetingSdkSignature({}, '123', 0));
+  console.log('ok - Meeting SDK JWT signature');
 }
 
 await testBackendStatus();
 await testWebhookValidation();
+await testMeetingSdkSignature();
 testClientHelpers();
 testAttendanceReconcile();
 testAgentActions();

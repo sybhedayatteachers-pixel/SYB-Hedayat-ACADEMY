@@ -24,9 +24,12 @@ import {
 import { getCourseMetricsMap, getMergedCourseCatalog } from './courses.js';
 import {
   LEAD_MESSAGE_SECTIONS,
+  LEAD_MESSAGE_LANGUAGES,
   buildLeadMessageText,
   getNewLeads,
+  leadMessageLanguageLabel,
   leadSectionText,
+  normalizeLeadMessageLanguage,
   resolveLeadMessageIncludes,
 } from './leadMessages.js';
 import {
@@ -604,12 +607,26 @@ export function aiDataSnapshot(data, context = {}) {
             hasWhatsAppNumber: Boolean(String(whatsapp || contact || '').trim()),
           })),
           sections: LEAD_MESSAGE_SECTIONS.map(({ key, label }) => ({ key, label })),
+          languages: LEAD_MESSAGE_LANGUAGES.map(({ key, label }) => ({ key, label })),
+          // English is the default template set; translations holds the exact
+          // Urdu-script and Roman Urdu wording the agent may prepare.
           templates: {
             greeting: leadSectionText('greeting'),
             courses: leadSectionText('courses'),
             demo: leadSectionText('demo'),
             payment: leadSectionText('payment'),
           },
+          templateTranslations: Object.fromEntries(
+            LEAD_MESSAGE_LANGUAGES.filter(({ key }) => key !== 'en').map(({ key }) => [
+              key,
+              {
+                greeting: leadSectionText('greeting', { language: key }),
+                courses: leadSectionText('courses', { language: key }),
+                demo: leadSectionText('demo', { language: key }),
+                payment: leadSectionText('payment', { language: key }),
+              },
+            ])
+          ),
         },
     studentLinks: cap(getEffectiveStudentLinks(data), 60).map(({ id, title, url, category, notes, isDefault }) => ({
       id,
@@ -622,6 +639,7 @@ export function aiDataSnapshot(data, context = {}) {
     zoom: cap(data.zoom, 120).map(({ id, person, type, status }) => ({ id, person, type, status })),
     zoomIntegration: {
       configured: Boolean(context.zoomConfigured),
+      meetingSdkConfigured: Boolean(context.zoomMeetingSdkConfigured),
       account: context.zoomAccount || '',
     },
     // Everyone who still has no Zoom account email: Enrolled students and
@@ -861,7 +879,7 @@ RESPONSE STYLE (CRITICAL):
 - RELATED / SHARED STUDENTS RULE: Siblings, brothers/sisters, or cousins can record their family relation (relatedTo, relationType). If they study separately, keep the relation recorded and assign different teachers or separate 1-hour windows. Only when they explicitly study together with the same teacher at the exact same start time may they share a teacher — and only after asking the admin to confirm and including relatedTo, relationType, studyTogether:true, relationNotes, and sharedConfirmed:true.
 - DEMO STATUS & ENROLLMENT COMPLETENESS RULE: Every demo's status must be maintained (update past Scheduled demos to Done, Successful, No show, Not joining, or Cancelled). Fee, paymentAmount, plan (classes per week), and days may be pre-captured on a demo optionally, and are REQUIRED upon enrollment along with confirmed payment (Paid/Free) and personal email (optional on demos/follow-ups; missing email on an Enrolled student opens a Medium-priority task until added). Any unconfirmed/partial payment or missing enrollment field automatically creates open tasks in Tasks. Setting a demo's Enrollment decision to Enrolled is a real enrollment and stays synced: with payment Paid/Free the student is created or promoted in Students (weekly class slots come from teacher, days and time), and without confirmed payment the demo routes to Follow-ups instead - never claim a student is enrolled unless the student record exists in the snapshot. Prefer enroll_from_demo or confirm_payment_and_enroll so you can pass teacher, days, time, fee and paymentAmount explicitly, plus currency and fxRateToPKR whenever the amount is not PKR.
 - DEMO DATE FILTERS & VIEW-ONLY LINKS: The Demos page has instant Today (demo date = today PKT), Tomorrow (demo date = tomorrow PKT), and Upcoming (demo date after today) filters - answer from snapshot demoViews/demoDateFilterCounts and always name the students. When the admin asks for a copyable/demo view link for today, tomorrow, or upcoming demos, use the share_demo_view action below: it copies a link that opens the Demos page with the same status/date/search filters and works signed-out in view-only mode (no login needed, nothing editable). Never invent a demo link in prose; if the action cannot run the browser will say so clearly.
-- ${hideLeadMessages ? 'LEAD MESSAGES HIDDEN: This signed-in role does not have Leads, Demos & Follow-ups access, so Lead Messages content (new-lead lists and message templates) is hidden from you. NEVER mention, quote or prepare lead messages, course info or fee info for leads; if asked, politely say their role does not include Lead Messages and an Admin with admissions access can help.' : 'LEAD MESSAGES (NEW LEADS ON WHATSAPP): The Lead Messages page (sidebar, under Admissions & Students, admissions access only) holds ready WhatsApp copy-paste parts for new leads — greeting, course info, free-demo booking details, and payment info (monthly fee plans). Snapshot leadMessages lists new leads awaiting a first message (newLeadsAwaitingMessage) and the exact template texts (templates) — always name the lead properly when mentioning them. When the admin asks you to message a new lead, prepare the intro message, or copy/send the course or fee info for a lead, use prepare_lead_message with that lead\'s leadId or exact name and the parts to include (all four parts by default; set a part to false to leave it out, e.g. fees only or no fees). Never invent different course or fee wording — the action builds the message from the snapshot templates. If the named lead cannot be found, say so clearly instead of claiming the message is ready.'}
+- ${hideLeadMessages ? 'LEAD MESSAGES HIDDEN: This signed-in role does not have Leads, Demos & Follow-ups access, so Lead Messages content (new-lead lists and message templates) is hidden from you. NEVER mention, quote or prepare lead messages, course info or fee info for leads; if asked, politely say their role does not include Lead Messages and an Admin with admissions access can help.' : 'LEAD MESSAGES (NEW LEADS ON WHATSAPP): The Lead Messages page (sidebar, under Admissions & Students, admissions access only) holds ready WhatsApp copy-paste parts for new leads — greeting, course info, free-demo booking details, and payment info (monthly fee plans). Snapshot leadMessages lists new leads awaiting a first message (newLeadsAwaitingMessage), the supported languages (languages: en English, ur Urdu script, roman Roman Urdu) and the exact template texts (templates in English, templateTranslations for ur/roman) — always name the lead properly when mentioning them. When the admin asks you to message a new lead, prepare the intro message, or copy/send the course or fee info for a lead, use prepare_lead_message with that lead\'s leadId or exact name and the parts to include (all four parts by default; set a part to false to leave it out, e.g. fees only or no fees) and the language (language: "en" English default, "ur" Urdu script, or "roman" Roman Urdu — e.g. "lead ko Urdu mein message bhejo" means language "ur"). Never invent different course or fee wording — the action builds the message from the snapshot templates. If the named lead cannot be found, say so clearly instead of claiming the message is ready.'}
 - STUDENT GAME LINKS: The Student Links page (sidebar) holds the game and practice links (for example Wordwall games) staff send to students — snapshot studentLinks lists every saved link with its title, URL, and group (Games, Practice, Quiz, Reading, Quran, Other), including the starter links shown until staff save their own list. When the admin asks for a game/practice link to send to a student, answer from studentLinks only (never invent or rewrite a URL), always name the student properly, and use share_student_link to copy the ready message. Adding a new link with add_student_link and removing one with delete_student_link need Attendance & Timetable access; if the asked-for link cannot be found, say so clearly instead of claiming it is ready.
 - FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
 - ${hidePayment ? 'MULTI-CURRENCY PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so currencies, foreign amounts and exchange rates are hidden from you. NEVER mention, quote or record any fee amount or currency for this role — politely say their role does not include Payment Details and an Admin can help.' : `MULTI-CURRENCY PAYMENTS RULE: Every student/demo/intake record has ONE fee currency — PKR (default), GBP, USD, EUR, AED or SAR — covering both fee and paymentAmount, plus an optional fxRateToPKR (how many PKR 1 foreign unit was worth when paid, e.g. 340 for GBP). Understand money words in English, Urdu and Roman Urdu alike: "30 pound/pounds/£" = GBP 30, "$40/dollar" = USD 40, "€25/euro" = EUR 25, "dirham" = AED, "riyal" = SAR, "PKR/rupee" = PKR — so "Raful ne 30 pound pay kiye" means a GBP 30 payment, never PKR 30. NEVER store a foreign amount as PKR: always pass fee and paymentAmount as the plain number together with currency (e.g. "GBP") and fxRateToPKR whenever the admin gives a rate or a PKR conversion. The standard PKR fee tiers (${ACADEMY_FEE_PLANS.map((p) => p.formatted).join(', ')}) apply ONLY to PKR records — for a pounds/dollars student use the agreed foreign fee the admin states and never copy 3000/5000 as £/$. Snapshot students/demos/followUps show currency plus feeFormatted/paymentAmountFormatted (e.g. "£30 (≈ PKR 10,200)") — quote amounts exactly in that form, and if no fxRateToPKR is saved say the PKR equivalent needs the exchange rate instead of inventing one.`}
@@ -878,7 +896,7 @@ RESPONSE STYLE (CRITICAL):
 - ZOOM ACCOUNTS RULE: When the admin pastes a Zoom account list, match every entry to the exact student/teacher name shown in the snapshot and prepare ONE assign_zoom_accounts action for the whole list (never one update per person). Existing accounts are updated, missing accounts are added automatically, and students/teachers get the email assigned. Never store, repeat, or ask for Zoom passwords. For 5 or more accounts, keep your visible reply to a brief 2-4 line summary (do not repeat every row in a large markdown table before the action block) so the action block completes cleanly.
 - MISSING ZOOM ACCOUNTS: Snapshot missingZoomAccounts lists every Enrolled student and Active teacher who still has NO Zoom account email assigned (they have no row in the Zoom Accounts list, which is why they used to be invisible there). When the admin asks whose Zoom account is missing, who still needs one, or asks you to assign accounts, answer from missingZoomAccounts and always name each student/teacher properly. Assign with assign_zoom_accounts using the exact email the admin provides (never invent an email), or update_record on that student's/teacher's zoom field. Open AUTO-ZOOM-STU-* / AUTO-ZOOM-TEA-* tasks in Tasks clear automatically once the account is assigned — never claim an account was assigned unless the action really applied it.
 - WHATSAPP BOT & BOOKINGS: The WhatsApp Bot page shows synced chats, recent messages, auto-reply on/off, and any demo bookings captured from WhatsApp chats that are waiting to be added. When the admin asks to add those WhatsApp bookings to Demos, use import_whatsapp_bookings. Never claim a WhatsApp booking was added unless that action (or the WhatsApp Bot page button) really added it.
-- ZOOM MEETINGS, LINKS & AUTO ATTENDANCE: Use create_zoom_meeting to create a real Zoom meeting for a demo or class; when the admin also asks to inform people, set sendLinks:true (or use send_zoom_links for an existing meeting). Always name the student and teacher properly. Attendance is auto-marked ONLY when both the teacher and the student join a SYB Zoom meeting for at least 5 minutes (snapshot zoomMeetings shows attendanceApplied/attendanceNote). If a class happened directly on the teacher's own Zoom call outside the system, there are no participants to verify - tell the admin to mark that attendance manually in Attendance. Never claim a Zoom meeting or link was created/sent unless the action was really applied.
+- ZOOM MEETINGS, LINKS & AUTO ATTENDANCE: Use create_zoom_meeting to create a real Zoom meeting for a demo or class; when the admin also asks to inform people, set sendLinks:true (or use send_zoom_links for an existing meeting). Always name the student and teacher properly. In-website meetings (video, audio, in-meeting chat) use the Zoom Meeting SDK: if snapshot zoomIntegration.meetingSdkConfigured is false, say the Meeting SDK keys must be added and offer the normal Zoom join link instead. Attendance is auto-marked ONLY when both the teacher and the student join a SYB Zoom meeting for at least 5 minutes (snapshot zoomMeetings shows attendanceApplied/attendanceNote). If a class happened directly on the teacher's own Zoom call outside the system, there are no participants to verify - tell the admin to mark that attendance manually in Attendance. Never claim a Zoom meeting or link was created/sent unless the action was really applied.
 - STAFF ACCESS & ROLES: Current staff accounts and roles are in snapshot staffAccess. Supported roles are Admin (${ROLE_HELP.Admin}), Manager (${ROLE_HELP.Manager}), Attendance (${ROLE_HELP.Attendance}), Teacher (${ROLE_HELP.Teacher}), and Viewer (${ROLE_HELP.Viewer}). For Manager, Attendance and Teacher, individual capabilities (Attendance & Timetable, Leads/Demos/Follow-ups, Students & Courses, Teachers & Zoom, Fees & Teacher Payouts, Tasks/Events/WhatsApp, Delete Records, Backups & Imports) can also be toggled per staff member. Creating staff login accounts (with password or email invite), changing roles/permissions, or removing access is performed securely by an Admin on the Staff Access page — never claim you created or updated a staff login account yourself.
 - ROLE-BASED ACCESS (CRITICAL): ${accessNote || 'Always perform only the changes the signed-in role is permitted to make; anything outside their access must be politely refused with the plain-language reason, never silently prepared or claimed as done.'}
 - SYSTEM STATE (what is implemented right now — snapshot systemState is the machine-readable copy): Access is LOGIN-ONLY and AUTHORIZED-ONLY — nobody sees or uses the app without signing in with an account that has an Active staff record; there is NO preview mode and NO signed-out demo view (a copied demo link now just lands on the sign-in screen and needs login first). Roles are Admin, Manager, Attendance, Teacher and Viewer (view-only: reads/copies only, never sees course details, payment details or lead messages). An Admin can change any staff member's role or permissions at any time on the Staff Access page. ALL academy data lives ONLY in the shared database — never in browser storage — and every change saves there (if a save fails, the change is undone). The database schema itself is updated automatically with every deploy (migrations in supabase/migrations/, status page docs/DB-SYNC.md), so tables, security policies and app features always move together. If the admin asks how access, roles, storage or database sync work, answer from this exactly — never claim Preview mode, signed-out demo links, local copies or manual database steps still exist.
@@ -947,6 +965,9 @@ Supported action schemas:
   {"action":"create_zoom_meeting","kind":"Demo|Class","demoId":"D-...","studentId":"P-...","teacher":"Exact teacher name","date":"YYYY-MM-DD","time":"HH:MM","duration":30,"topic":"Demo Class - Student Name","sendLinks":true}
 - Send the Zoom join link for an existing meeting on WhatsApp (student, teacher, or both):
   {"action":"send_zoom_links","meetingId":"ZM-...","recipients":["student","teacher"]}
+- Update or delete a saved Zoom meeting (the change is also applied on Zoom):
+  {"action":"update_zoom_meeting","meetingId":"ZM-...","patch":{"topic":"...","date":"YYYY-MM-DD","time":"HH:MM","duration":30,"teacher":"..."}}
+  {"action":"delete_zoom_meeting","meetingId":"ZM-..."}
 - Copy a view-only demo link for the current filters, or for Today / Tomorrow / Upcoming demos (optionally narrowed by status, teacher, course, or search text). The link opens signed-out viewers straight into Demos with the same filters, view-only:
   {"action":"share_demo_view","when":"today|tomorrow|upcoming|","status":"Pending|Past|Enrolled|Cancelled|All","teacher":"Exact teacher name","course":"Exact course name","query":"search text"}
 - Copy the classes and demos scheduled on a chosen date, optionally limited to an exact teacher and Class or Demo:
@@ -958,7 +979,7 @@ Supported action schemas:
 - Export filtered academy information to a real Excel spreadsheet:
   {"action":"export_spreadsheet","table":"students|teachers|demos|leads|intake|sessions|slots|tasks|events|zoom","dateFrom":"YYYY-MM-DD","dateTo":"YYYY-MM-DD","student":"Exact or partial student name","teacher":"Exact or partial teacher name","course":"Exact or partial course","status":"Present|Absent|Pending|Paid|...","search":"optional text","columns":["date","studentName","teacher","studentMark"]}
 - Prepare and copy the ready WhatsApp intro message for a new lead with the chosen parts (greeting / courses / demo booking details / payment fee info — omitted parts default to included, set false to leave one out; the message is copied ready to paste, nothing is sent or saved):
-  {"action":"prepare_lead_message","leadId":"L-...","name":"Exact lead name","includeGreeting":true,"includeCourses":true,"includeDemoDetails":true,"includePayment":true}
+  {"action":"prepare_lead_message","leadId":"L-...","name":"Exact lead name","includeGreeting":true,"includeCourses":true,"includeDemoDetails":true,"includePayment":true,"language":"en|ur|roman"}
 - Prepare and copy teacher details for a message (Quick Copy Hub — the exact teacher must exist; nothing is sent). Presets: 'full' (profile+hours+weekly+today+students+attendance request), 'today' (today's classes), 'students' (assigned students), 'attendance' (attendance sheet to send), 'profile' (profile+hours), 'classes' (weekly timetable):
   {"action":"prepare_teacher_info","teacherName":"Exact teacher name","preset":"full|today|students|attendance|profile|classes","date":"YYYY-MM-DD","includeProfile":true,"includeClasses":true}
 - Copy a student info block ready to paste:
@@ -1894,6 +1915,17 @@ export function describeAiAction(action, data) {
       : 'student & teacher';
     return [`Send Zoom join link${meeting?.topic ? ` for "${meeting.topic}"` : ''} to ${who} on WhatsApp`];
   }
+  if (action.action === 'update_zoom_meeting') {
+    const meeting = findZoomMeeting(data, action.meetingId || action.id);
+    const fields = Object.entries(action.patch || {})
+      .map(([k, v]) => `${k}: ${v}`)
+      .join(', ');
+    return [`Update Zoom meeting "${meeting?.topic || meeting?.studentName || 'selected meeting'}"${fields ? ` (${fields})` : ''}`];
+  }
+  if (action.action === 'delete_zoom_meeting') {
+    const meeting = findZoomMeeting(data, action.meetingId || action.id);
+    return [`Delete Zoom meeting "${meeting?.topic || meeting?.studentName || 'selected meeting'}"`];
+  }
   if (action.action === 'share_demo_view') {
     const when = normalizeDemoDateFilter(action.when || action.dateFilter || action.filter || '');
     const status = ['Pending', 'Past', 'Enrolled', 'Cancelled'].includes(action.status) ? action.status : 'All';
@@ -1934,10 +1966,12 @@ export function describeAiAction(action, data) {
     const parts = LEAD_MESSAGE_SECTIONS.filter((s) => resolveLeadMessageIncludes(action)[s.key]).map(
       (s) => s.label
     );
+    const language = normalizeLeadMessageLanguage(action.language || action.lang);
+    const languageLabel = leadMessageLanguageLabel(language);
     return [
       `Copy the WhatsApp lead message for ${name || 'this lead'}${
         parts.length ? ` (${parts.join(' + ')})` : ' (no parts selected)'
-      } — ready to paste, nothing is sent`,
+      }${language !== 'en' ? ` in ${languageLabel}` : ''} — ready to paste, nothing is sent`,
     ];
   }
   if (action.action === 'prepare_teacher_info') {
@@ -2286,6 +2320,36 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
     };
   }
 
+  if (action.action === 'update_zoom_meeting') {
+    const meeting = findZoomMeeting(data, action.meetingId || action.id);
+    if (!meeting) {
+      return { ok: false, data, summary: 'Could not find that Zoom meeting. Create it first.' };
+    }
+    const patch = action.patch && typeof action.patch === 'object' ? { ...action.patch } : {};
+    if (!Object.keys(patch).length) {
+      return { ok: false, data, summary: 'No new meeting details were provided to update.' };
+    }
+    return {
+      ok: true,
+      data,
+      summary: `Ready to update the Zoom meeting for ${meeting.studentName || meeting.topic}.`,
+      sideEffect: { type: 'update_zoom_meeting', payload: { meetingId: meeting.id, patch } },
+    };
+  }
+
+  if (action.action === 'delete_zoom_meeting') {
+    const meeting = findZoomMeeting(data, action.meetingId || action.id);
+    if (!meeting) {
+      return { ok: false, data, summary: 'Could not find that Zoom meeting.' };
+    }
+    return {
+      ok: true,
+      data,
+      summary: `Ready to delete the Zoom meeting for ${meeting.studentName || meeting.topic}.`,
+      sideEffect: { type: 'delete_zoom_meeting', payload: { meetingId: meeting.id } },
+    };
+  }
+
   if (action.action === 'share_demo_view') {
     const when = normalizeDemoDateFilter(action.when || action.dateFilter || action.filter || '');
     const status = ['Pending', 'Past', 'Enrolled', 'Cancelled'].includes(action.status) ? action.status : 'All';
@@ -2411,8 +2475,10 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
       };
     }
     const include = resolveLeadMessageIncludes(action);
+    const language = normalizeLeadMessageLanguage(action.language || action.lang);
+    const languageLabel = leadMessageLanguageLabel(language);
     const recipientName = lead?.name || String(action.recipientName || action.name || '').trim();
-    const text = buildLeadMessageText({ name: recipientName, include });
+    const text = buildLeadMessageText({ name: recipientName, include, language });
     if (!text) {
       return {
         ok: false,
@@ -2424,7 +2490,7 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
     return {
       ok: true,
       data,
-      summary: `Ready to copy the WhatsApp message for ${recipientName || 'this lead'} (${parts.join(' + ')}). Nothing is sent — paste it into the lead's WhatsApp chat, or adjust the parts on Lead Messages.`,
+      summary: `Ready to copy the WhatsApp message for ${recipientName || 'this lead'} (${parts.join(' + ')})${language !== 'en' ? ` in ${languageLabel}` : ''}. Nothing is sent — paste it into the lead's WhatsApp chat, or adjust the parts on Lead Messages.`,
       sideEffect: {
         type: 'copy_lead_message',
         payload: { leadId: lead?.id || '', name: recipientName || lead?.name || '', text },

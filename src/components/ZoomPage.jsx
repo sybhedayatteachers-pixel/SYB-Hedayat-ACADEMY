@@ -7,6 +7,7 @@ import {
   ExternalLink,
   LoaderCircle,
   MessageCircle,
+  Pencil,
   PlugZap,
   RefreshCw,
   Send,
@@ -32,6 +33,11 @@ import {
 } from '../lib/zoom.js';
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader } from './ui.jsx';
 import { KindTag } from './KindTag.jsx';
+
+// The Zoom Meeting SDK is large, so it loads only when someone actually joins.
+const ZoomRoom = React.lazy(() =>
+  import('./ZoomRoom.jsx').then((m) => ({ default: m.ZoomRoom }))
+);
 
 const inputCls =
   'h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink outline-0 transition focus:border-brand focus:ring-2 focus:ring-brand/15';
@@ -295,6 +301,42 @@ function ConnectionCard({
             )}
           </div>
         )}
+
+        {zoomStatus?.configured && (
+          <div className="rounded-xl border border-line bg-white p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-ink">
+                {zoomStatus.meetingSdkConfigured ? (
+                  <CheckCircle2 size={15} className="text-brand" />
+                ) : (
+                  <AlertTriangle size={15} className="text-gold" />
+                )}
+                In-website meetings{' '}
+                {zoomStatus.meetingSdkConfigured ? 'are ready' : 'need Meeting SDK keys'}
+              </div>
+              <Badge status={zoomStatus.meetingSdkConfigured ? 'Active' : 'Pending'}>
+                {zoomStatus.meetingSdkConfigured ? 'Ready' : 'Setup needed'}
+              </Badge>
+            </div>
+            {!zoomStatus.meetingSdkConfigured && (
+              <div className="mt-2 space-y-2 text-[11px] leading-relaxed text-muted">
+                <p>
+                  To join a Zoom class with video, audio and chat inside this website, add the
+                  Meeting SDK credentials from your Zoom <b>Meeting SDK</b> app as server secrets:
+                </p>
+                <p className="font-mono text-[10px] text-ink">
+                  ZOOM_MEETING_SDK_KEY · ZOOM_MEETING_SDK_SECRET
+                </p>
+                <p>
+                  In the Zoom app, open <b>Meeting SDK → App Credentials</b>, copy the SDK Key and
+                  SDK Secret, and add them in the server settings. The Meeting SDK app must be
+                  activated. Until then, “Join here” shows a clear setup message and the normal
+                  Zoom join link keeps working.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </Card>
   );
@@ -512,11 +554,22 @@ function MeetingCard({
   onSyncMeeting,
   onDeleteMeeting,
   onPatchMeeting,
+  onUpdateMeeting,
   onManualAttendance,
+  onJoinInWebsite,
   onNotify,
   confirming,
   setConfirming,
 }) {
+  const [editing, setEditing] = useState(false);
+  const [editForm, setEditForm] = useState({
+    topic: meeting.topic || '',
+    date: meeting.date || todayISO(),
+    time: meeting.time || '',
+    duration: meeting.duration || 30,
+    teacher: meeting.teacher || '',
+  });
+  const [savingEdit, setSavingEdit] = useState(false);
   const isPast = meeting.status === 'Ended' || (meeting.date && meeting.date < todayISO());
   const targets = meeting.joinUrl ? meetingShareTargets(data, meeting) : [];
   const participants = Array.isArray(meeting.participants) ? meeting.participants : [];
@@ -562,15 +615,33 @@ function MeetingCard({
               >
                 <Copy size={13} /> Link
               </Button>
+              <Button size="sm" variant="primary" onClick={() => onJoinInWebsite(meeting)}>
+                <Video size={13} /> Join here
+              </Button>
               <a
                 href={meeting.joinUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-brand bg-brand px-2.5 text-xs font-semibold text-white transition hover:bg-brand-2"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 text-xs font-semibold text-ink transition hover:border-brand/30"
               >
-                <Video size={13} /> Join
+                <Video size={13} /> Zoom
               </a>
             </>
+          )}
+          {meeting.startUrl && (
+            <a
+              href={meeting.startUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 text-xs font-semibold text-ink transition hover:border-brand/30"
+            >
+              <Video size={13} /> Host
+            </a>
+          )}
+          {canEdit && (
+            <Button size="sm" variant="ghost" onClick={() => setEditing((v) => !v)}>
+              <Pencil size={13} /> Edit
+            </Button>
           )}
           {canEdit && (
             <Button
@@ -596,6 +667,84 @@ function MeetingCard({
         <div className="mt-2 rounded-lg border border-line bg-pale/50 px-2.5 py-1.5 font-mono text-[10px] text-muted">
           {meeting.joinUrl}
           {meeting.password ? ` · Passcode: ${meeting.password}` : ''}
+        </div>
+      )}
+
+      {editing && (
+        <div className="mt-3 rounded-xl border border-brand/20 bg-mint/20 p-3">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label className={labelCls}>Meeting topic</label>
+              <input
+                className={inputCls}
+                value={editForm.topic}
+                onChange={(e) => setEditForm((p) => ({ ...p, topic: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Date</label>
+              <input
+                type="date"
+                className={inputCls}
+                value={editForm.date}
+                onChange={(e) => setEditForm((p) => ({ ...p, date: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Start time (PKT)</label>
+              <input
+                type="time"
+                className={inputCls}
+                value={editForm.time}
+                onChange={(e) => setEditForm((p) => ({ ...p, time: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Duration (minutes)</label>
+              <input
+                type="number"
+                min="5"
+                max="600"
+                className={inputCls}
+                value={editForm.duration}
+                onChange={(e) => setEditForm((p) => ({ ...p, duration: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Teacher</label>
+              <select
+                className={inputCls}
+                value={editForm.teacher}
+                onChange={(e) => setEditForm((p) => ({ ...p, teacher: e.target.value }))}
+              >
+                <option value="">Unassigned</option>
+                {(data.teachers || []).map((t) => (
+                  <option key={t.id || t.name} value={t.name}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={savingEdit}
+              onClick={async () => {
+                setSavingEdit(true);
+                const res = await onUpdateMeeting(meeting, editForm);
+                setSavingEdit(false);
+                if (res?.ok) setEditing(false);
+              }}
+            >
+              {savingEdit ? <LoaderCircle size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+              Save changes
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+          </div>
         </div>
       )}
 
@@ -710,6 +859,7 @@ function MeetingCard({
 
 export function ZoomPage({
   data,
+  member,
   canEdit,
   isAdmin,
   zoomStatus,
@@ -721,12 +871,14 @@ export function ZoomPage({
   onSyncMeeting,
   onDeleteMeeting,
   onPatchMeeting,
+  onUpdateMeeting,
   onManualAttendance,
   go,
   askPrompt,
   onNotify,
 }) {
   const [confirming, setConfirming] = useState('');
+  const [roomMeeting, setRoomMeeting] = useState(null);
   const [tab, setTab] = useState('upcoming');
   const meetings = zoomMeetings(data);
   const today = todayISO();
@@ -800,7 +952,9 @@ export function ZoomPage({
                 onSyncMeeting={onSyncMeeting}
                 onDeleteMeeting={onDeleteMeeting}
                 onPatchMeeting={onPatchMeeting}
+                onUpdateMeeting={onUpdateMeeting}
                 onManualAttendance={onManualAttendance}
+                onJoinInWebsite={setRoomMeeting}
                 onNotify={onNotify}
                 confirming={confirming === meeting.id}
                 setConfirming={setConfirming}
@@ -839,6 +993,25 @@ export function ZoomPage({
           </Button>
         </div>
       </Card>
+
+      {roomMeeting && (
+        <React.Suspense
+          fallback={
+            <div className="fixed inset-0 z-[80] grid place-items-center bg-[#0b1220] text-white">
+              <div className="text-center">
+                <LoaderCircle size={26} className="mx-auto animate-spin text-[#8ee3c1]" />
+                <p className="mt-2 text-xs text-white/70">Loading the meeting room…</p>
+              </div>
+            </div>
+          }
+        >
+          <ZoomRoom
+            meeting={roomMeeting}
+            member={member}
+            onClose={() => setRoomMeeting(null)}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 }

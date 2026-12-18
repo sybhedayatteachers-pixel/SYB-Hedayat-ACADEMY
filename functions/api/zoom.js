@@ -378,6 +378,9 @@ async function getStatus(env) {
     source: settings.source,
     userId: settings.userId,
     webhookConfigured: Boolean(clean(env.ZOOM_WEBHOOK_SECRET_TOKEN)),
+    meetingSdkConfigured: Boolean(
+      clean(env.ZOOM_MEETING_SDK_KEY) && clean(env.ZOOM_MEETING_SDK_SECRET)
+    ),
     canStoreCredentials: Boolean(
       supabaseBase(env) && clean(env.SUPABASE_SERVICE_ROLE_KEY)
     ),
@@ -517,6 +520,79 @@ async function handleCreateMeeting(request, env, body = null) {
   return jsonResponse({ ok: true, meeting, warnings });
 }
 
+function base64Url(bytes) {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function createMeetingSdkSignature(env, meetingNumber, role) {
+  const sdkKey = clean(env.ZOOM_MEETING_SDK_KEY);
+  const sdkSecret = clean(env.ZOOM_MEETING_SDK_SECRET);
+  if (!sdkKey || !sdkSecret) {
+    throw new ZoomError(
+      'In-website meetings are not set up yet. Add the Meeting SDK Key and Secret in the server settings.',
+      503
+    );
+  }
+  const mn = String(meetingNumber || '').replace(/\D/g, '');
+  if (!mn) throw new ZoomError('A Zoom meeting number is required.', 400);
+
+  const iat = Math.floor(Date.now() / 1000) - 30;
+  const exp = iat + 60 * 60 * 2;
+  const encoder = new TextEncoder();
+  const header = base64Url(
+    encoder.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
+  );
+  const payload = base64Url(
+    encoder.encode(
+      JSON.stringify({
+        appKey: sdkKey,
+        sdkKey,
+        mn,
+        role: Number(role) === 1 ? 1 : 0,
+        iat,
+        exp,
+        tokenExp: exp,
+      })
+    )
+  );
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(sdkSecret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(`${header}.${payload}`));
+  return `${header}.${payload}.${base64Url(new Uint8Array(signature))}`;
+}
+
+async function handleMeetingSignature(env, body = {}) {
+  const role = Number(body.role) === 1 ? 1 : 0;
+  const signature = await createMeetingSdkSignature(env, body.meetingNumber, role);
+  let zak = '';
+  let warning = '';
+  if (role === 1) {
+    try {
+      const settings = await resolveSettings(env);
+      const res = await zoomApi(env, `/users/${encodeURIComponent(settings.userId)}/token?type=zak`);
+      zak = res.data?.token || '';
+      if (!zak) warning = 'Zoom did not return a host token. Join as a participant instead.';
+    } catch (err) {
+      warning = `Could not get the host token: ${err?.message || 'unknown error'}. Join as a participant instead.`;
+    }
+  }
+  return jsonResponse({
+    ok: true,
+    signature,
+    sdkKey: clean(env.ZOOM_MEETING_SDK_KEY),
+    role,
+    zak,
+    warning,
+  });
+}
+
 async function handleZoomRequest({ request, env = {}, pathname = '/api/zoom' }) {
   try {
     if (request.method === 'OPTIONS') {
@@ -570,6 +646,7 @@ async function handleZoomRequest({ request, env = {}, pathname = '/api/zoom' }) 
       const zoomAuth = await requireZoomUser(request, env);
       if (!zoomAuth.ok) return jsonResponse({ ok: false, error: zoomAuth.error }, zoomAuth.status);
       if (action === 'create_meeting') return await handleCreateMeeting(request, env, body);
+      if (action === 'meeting_signature') return await handleMeetingSignature(env, body);
       if (action === 'update_meeting') {
         if (!body.meetingId) return jsonResponse({ ok: false, error: 'meetingId is required.' }, 400);
         await zoomApi(env, `/meetings/${encodeURIComponent(body.meetingId)}`, {
@@ -695,4 +772,4 @@ export const onRequestGet = (ctx) => handleZoomRequest(ctx);
 export const onRequestPost = (ctx) => handleZoomRequest(ctx);
 export const onRequestOptions = () => new Response(null, { status: 204, headers: CORS_HEADERS });
 
-export { handleZoomRequest, handleZoomWebhook };
+export { createMeetingSdkSignature, handleZoomRequest, handleZoomWebhook };

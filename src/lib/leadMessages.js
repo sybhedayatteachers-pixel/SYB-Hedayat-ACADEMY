@@ -4,6 +4,10 @@
 // everywhere a lead message is copied. Fee lines are derived from
 // ACADEMY_FEE_PLANS (the same tiers shown on Payment Details) so the two
 // screens can never drift apart.
+//
+// Every message part can be generated in three languages: English (default),
+// Urdu script, and Roman Urdu. The app's own labels stay English; only the
+// copied WhatsApp text changes language.
 
 import { ACADEMY_FEE_PLANS, ACADEMY_PAYMENT_DETAILS } from './constants.js';
 
@@ -41,18 +45,86 @@ export const LEAD_MESSAGE_DEFAULT_INCLUDE = {
   payment: true,
 };
 
+export const LEAD_MESSAGE_LANGUAGES = [
+  { key: 'en', label: 'English' },
+  { key: 'ur', label: 'Urdu', native: 'اردو', rtl: true },
+  { key: 'roman', label: 'Roman Urdu', native: 'Roman Urdu' },
+];
+
+export const LEAD_MESSAGE_DEFAULT_LANGUAGE = 'en';
+
+/** Accepts en/english, ur/urdu/ur-Latn style values and roman urdu aliases. */
+export function normalizeLeadMessageLanguage(value) {
+  const v = String(value || '').trim().toLowerCase();
+  if (!v) return LEAD_MESSAGE_DEFAULT_LANGUAGE;
+  if (['ur', 'urdu', 'ur-pk', 'ur-in', 'urdū', 'اردو'].includes(v)) return 'ur';
+  if (
+    [
+      'roman',
+      'roman urdu',
+      'roman-urdu',
+      'romanurdu',
+      'ur-roman',
+      'urdu roman',
+      'ur-latn',
+      'hinglish',
+      'transliteration',
+    ].includes(v)
+  ) {
+    return 'roman';
+  }
+  return 'en';
+}
+
+export function leadMessageLanguageLabel(value) {
+  const key = normalizeLeadMessageLanguage(value);
+  return LEAD_MESSAGE_LANGUAGES.find((language) => language.key === key)?.label || 'English';
+}
+
 const cleanName = (name) =>
   String(name || '')
     .replace(/[*_`~]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-export function leadGreetingText(name = '') {
+export function leadGreetingText(name = '', language = LEAD_MESSAGE_DEFAULT_LANGUAGE) {
   const clean = cleanName(name);
+  const lang = normalizeLeadMessageLanguage(language);
+  if (lang === 'ur') {
+    return `${clean ? `*السلام علیکم، ${clean}!*` : '*السلام علیکم!*'}\n\nہم *آن لائن قرآن کلاسز* فراہم کرتے ہیں۔`;
+  }
+  if (lang === 'roman') {
+    return `${clean ? `*Assalamu Alaikum, ${clean}!*` : '*Assalamu Alaikum!*'}\n\nHum *online Quran classes* dete hain.`;
+  }
   return `${clean ? `*Assalamu Alaikum, ${clean}!*` : '*Assalamu Alaikum!*'}\n\nWe provide *online Quran classes*.`;
 }
 
-export function leadCoursesText() {
+export function leadCoursesText(language = LEAD_MESSAGE_DEFAULT_LANGUAGE) {
+  const lang = normalizeLeadMessageLanguage(language);
+  if (lang === 'ur') {
+    return [
+      '*ہمارے کورسز:*',
+      '- منزل الحروف (نورانی قاعدہ – قرآن پڑھنے کی بنیاد)',
+      '- بیان القرآن (تلاوت اور مخارج)',
+      '- ترتیل القرآن (تجوید اور روانی)',
+      '- فہم القرآن (ترجمہ اور تفسیر)',
+      '- دراساتِ اسلامیہ (اسلامی تعلیمات)',
+      '- علم الحدیث (حدیث اور سیرت)',
+      '- لسان العرب (عربی زبان)',
+    ].join('\n');
+  }
+  if (lang === 'roman') {
+    return [
+      '*Hamare Courses:*',
+      '- Manzil-e-Huroof (Noorani Qaida – Quran parhne ki buniyad)',
+      '- Bayaan-ul-Quran (Tilawat aur makharij)',
+      '- Tarteel-ul-Quran (Tajweed aur fluency)',
+      '- Faham-ul-Quran (Tarjuma aur Tafseer)',
+      '- Dirasaat-ul-Islamiyaah (Islamic Studies)',
+      '- Ilm-ul-Hadees (Hadith aur Seerat)',
+      '- Lisaan-ul-Arab (Arabic Language)',
+    ].join('\n');
+  }
   return [
     '*Our Courses:*',
     '- Manzil-e-Huroof (Noorani Qaida – Quran reading basics)',
@@ -65,7 +137,48 @@ export function leadCoursesText() {
   ].join('\n');
 }
 
-export function leadDemoDetailsText() {
+export function leadDemoDetailsText(language = LEAD_MESSAGE_DEFAULT_LANGUAGE) {
+  const lang = normalizeLeadMessageLanguage(language);
+  if (lang === 'ur') {
+    return [
+      '- *پہلی ڈیمو کلاس مفت ہے*',
+      '- ڈیمو سے مطمئن ہونے کے بعد آپ ہمارے باقاعدہ طالب علم بن جائیں گے',
+      '- باقاعدہ کلاسز کی فیس ہوتی ہے',
+      '',
+      'مفت ڈیمو بک کرانے کے لیے براہ کرم یہ تفصیلات بتائیں:',
+      '',
+      '*نام:*',
+      '*عمر:*',
+      '*ترجیح (مرد/خاتون استاد، اردو/انگریزی میڈیم):*',
+      '*ڈیمو کی پسندیدہ تاریخ اور وقت:*',
+      '',
+      'ہم اساتذہ کی دستیابی دیکھ کر آپ کا ڈیمو شیڈول کریں گے۔',
+      '',
+      '*ڈیمو کلاس سے پہلے اپنے موبائل یا کمپیوٹر پر Zoom انسٹال کر لیں۔*',
+      '',
+      'آپ کے جواب کا انتظار رہے گا!',
+    ].join('\n');
+  }
+  if (lang === 'roman') {
+    return [
+      '- *Pehli demo class FREE hai*',
+      '- Demo se mutmain hone ke baad aap hamare regular student ban jayenge',
+      '- Regular classes ki fees hoti hai',
+      '',
+      'Free demo book karne ke liye yeh details batayein:',
+      '',
+      '*Naam:*',
+      '*Umar:*',
+      '*Pasand (Mard/Khatoon teacher, Urdu/English medium):*',
+      '*Demo ki pasandida date aur time:*',
+      '',
+      'Hum teachers ki availability dekh kar aap ka demo schedule karenge.',
+      '',
+      '*Demo class se pehle apne device par Zoom install kar lein.*',
+      '',
+      'Aap ke reply ka intezaar rahega!',
+    ].join('\n');
+  }
   return [
     '- *First demo class is FREE*',
     '- After you are satisfied with the demo, you will be enrolled as our regular student',
@@ -86,23 +199,40 @@ export function leadDemoDetailsText() {
   ].join('\n');
 }
 
-export function leadPaymentText() {
+const FEE_PLAN_HEADER = {
+  en: 'Monthly Fee Plans:',
+  ur: 'ماہانہ فیس پلانز:',
+  roman: 'Monthly Fee Plans:',
+};
+
+function feePlanLine(plan, lang) {
+  if (lang === 'ur') {
+    return `- ہفتے میں ${plan.daysPerWeek} دن: ${plan.formatted.replace('/month', ' / ماہ')}`;
+  }
+  if (lang === 'roman') {
+    return `- Hafte mein ${plan.daysPerWeek} din: ${plan.formatted.replace('/month', ' / mah')}`;
+  }
+  return `- ${plan.label}: ${plan.formatted}`;
+}
+
+export function leadPaymentText(language = LEAD_MESSAGE_DEFAULT_LANGUAGE) {
+  const lang = normalizeLeadMessageLanguage(language);
   return [
-    `${ACADEMY_PAYMENT_DETAILS.academyName} — Monthly Fee Plans:`,
-    ...ACADEMY_FEE_PLANS.map((plan) => `- ${plan.label}: ${plan.formatted}`),
+    `${ACADEMY_PAYMENT_DETAILS.academyName} — ${FEE_PLAN_HEADER[lang] || FEE_PLAN_HEADER.en}`,
+    ...ACADEMY_FEE_PLANS.map((plan) => feePlanLine(plan, lang)),
   ].join('\n');
 }
 
-export function leadSectionText(key, { name = '' } = {}) {
+export function leadSectionText(key, { name = '', language = LEAD_MESSAGE_DEFAULT_LANGUAGE } = {}) {
   switch (key) {
     case 'greeting':
-      return leadGreetingText(name);
+      return leadGreetingText(name, language);
     case 'courses':
-      return leadCoursesText();
+      return leadCoursesText(language);
     case 'demo':
-      return leadDemoDetailsText();
+      return leadDemoDetailsText(language);
     case 'payment':
-      return leadPaymentText();
+      return leadPaymentText(language);
     default:
       return '';
   }
@@ -144,12 +274,13 @@ export function resolveLeadMessageIncludes(source = {}) {
 /**
  * Builds the combined WhatsApp message. When `include` is given as a plain
  * page object, only its truthy keys are used (missing keys are off). When it
- * is omitted, every part is included.
+ * is omitted, every part is included. `language` accepts en (default), ur or
+ * roman (Roman Urdu); unknown values fall back to English.
  */
-export function buildLeadMessageText({ name = '', include } = {}) {
+export function buildLeadMessageText({ name = '', include, language = LEAD_MESSAGE_DEFAULT_LANGUAGE } = {}) {
   const parts = LEAD_MESSAGE_SECTIONS.filter((section) =>
     include ? Boolean(include[section.key]) : true
-  ).map((section) => leadSectionText(section.key, { name }));
+  ).map((section) => leadSectionText(section.key, { name, language }));
   return parts.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
