@@ -7,11 +7,10 @@
 > Section 5). The SYB Agent prompt is kept in sync with this page
 > (`systemState` in `src/lib/aiEngine.js`).
 
-Last verified: **2026-12-15** — live tables present (REST probe HTTP 200);
-new authorized-only RLS pending first auto-apply (see "Apply status").
-`0003_reviewed_attendance_lock.sql` added 2026-12-18 — **not applied/verified**
-(no `SUPABASE_ACCESS_TOKEN` in this environment); it applies automatically on
-the next authorized deploy.
+Last verified: **2026-12-18** — `npm run db:check` reports 4 tables, 5 RLS
+policies and 3 helper functions present; migrations `0001`–`0003` applied with
+`npm run db:apply`; the `reviewed_attendance_lock` trigger verified live
+(definition present and a test edit to a confirmed session was blocked).
 
 ---
 
@@ -29,13 +28,10 @@ the next authorized deploy.
 as the GitHub repo secret `SUPABASE_ACCESS_TOKEN`. Project ref is derived
 from `VITE_SUPABASE_URL`. All migrations are idempotent — re-running is safe.
 
-**Apply status:** ⏳ PENDING first run — token not yet configured in
-`.env.local`/CI secrets, so `0002_role_rls.sql` and
-`0003_reviewed_attendance_lock.sql` have not been applied to the live project
-yet. App + API gates already enforce the same rules; run `npm run db:apply`
-once the token is set and flip this line to ✅ with the date. The reviewed
-attendance trigger in `0003` is written and documented but **unverified
-against a live database** until then.
+**Apply status:** ✅ **2026-12-18** — all migrations (`0001`–`0003`) applied to
+the live project with `npm run db:apply`; `npm run db:check` confirms tables,
+helper functions and RLS policies; the reviewed-attendance trigger was verified
+with a live (rolled-back) edit test.
 
 ---
 
@@ -105,10 +101,10 @@ public anon reads).
   `enforce_reviewed_attendance_lock()` trigger on `academy_state` (blocks edits
   to a reviewed session's marks/Conducted/date/time/teacher unless it is
   reopened first). App + AI already enforce the same rule; the trigger covers
-  old clients, imports and direct API writes. **Not applied or verified here**
-  (no `SUPABASE_ACCESS_TOKEN`); `schema.sql`/`setup.sql` include it and it
-  applies automatically on the next authorized deploy. No table or policy
-  change.
+  old clients, imports and direct API writes. Applied to the live project on
+  2026-12-18 and verified (a test edit to a confirmed session was rejected with
+  `P0001`, rolled back). `schema.sql`/`setup.sql` include it. No table or
+  policy change.
 - **2026-12-17** — Multi-currency fees/payments: `currency` (PKR/GBP/USD/EUR/AED/SAR,
   default PKR) + optional manual `fxRateToPKR` fields on student/demo/intake
   records. Both fields live **inside the `academy_state` JSON payload** next to

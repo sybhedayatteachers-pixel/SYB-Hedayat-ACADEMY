@@ -41,7 +41,7 @@ Status legend: `[x]` fixed and tested · `[~]` mitigated / residual risk documen
 - [x] 25. Audit trail: who marked/confirmed/reopened and when (`attendanceLog` on the session, shown in RecordDetail).
 - [x] Two tabs / two admins editing the same class: each attendance edit carries a per-record `attendanceUpdatedAt` (plus the audit log), and the merge keeps the newest edit; a BroadcastChannel signal also makes another tab re-read the shared copy after a save.
 - [~] The whole academy is one JSON document, so very large data can hit request size limits (architectural, not attendance-specific).
-- [~] **BLOCKED** — Server-side lock: the `reviewed_attendance_lock` trigger is written in `supabase/migrations/0003_reviewed_attendance_lock.sql` (and mirrored in `schema.sql`/`setup.sql`, documented in `docs/DB-SYNC.md`), but it cannot be applied or verified without `SUPABASE_ACCESS_TOKEN`. App/AI/merge enforcement is active meanwhile.
+- [x] Server-side lock: `reviewed_attendance_lock` trigger (`supabase/migrations/0003_reviewed_attendance_lock.sql`, mirrored in `schema.sql`/`setup.sql`, documented in `docs/DB-SYNC.md`) applied to the live database on 2026-12-18 and verified with a rolled-back edit test (`P0001`, edit rejected).
 
 ## Templates / summaries / UI
 - [x] 26. Loaded sessions keep `slotId`/`end` links to the weekly class.
