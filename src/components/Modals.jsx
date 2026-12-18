@@ -55,9 +55,11 @@ import {
   validateSharedIntent,
 } from '../lib/syncEngine.js';
 import { getAllCourseTitles } from '../lib/courses.js';
-import { findDuplicatePhoneOwner } from '../lib/dailyWhatsApp.js';
+import { findDuplicatePhoneOwner, normalizePhoneDigits } from '../lib/dailyWhatsApp.js';
 import { Button, FeePlanBadge, FormSection, ModalShell, TimeTag } from './ui.jsx';
 import { usePermissions } from '../lib/permissions.js';
+
+const PHONE_FIELDS = ['phone', 'whatsapp', 'parentPhone', 'contact'];
 
 function aliasMatch(t, k, source) {
   const aliases = {
@@ -190,6 +192,15 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
   const [values, setValues] = useState(() =>
     modal.record ? { ...modal.record, _existing: modal.record.id } : {}
   );
+  // Contact + WhatsApp are one number for most people: the WhatsApp field only
+  // appears when the admin says it is different (the checkbox below the
+  // contact field), so the form never asks for the same number twice.
+  const hasContactPair =
+    (cfg.fields || []).some(([k]) => k === 'contact') && (cfg.fields || []).some(([k]) => k === 'whatsapp');
+  const [separateWhatsApp, setSeparateWhatsApp] = useState(() => {
+    const wa = normalizePhoneDigits(modal.record?.whatsapp);
+    return Boolean(wa) && wa !== normalizePhoneDigits(modal.record?.contact);
+  });
 
   const teacherList = useMemo(
     () => (data.teachers || []).map((t) => t.name).filter(Boolean).sort(),
@@ -241,6 +252,22 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
       }
       return next;
     });
+
+  const toggleSeparateWhatsApp = (on) => {
+    setSeparateWhatsApp(on);
+    if (!on) change('whatsapp', '');
+  };
+
+  const duplicatePhoneOwner = (key) =>
+    PHONE_FIELDS.includes(key) && values[key]
+      ? findDuplicatePhoneOwner(data, values[key], {
+          id: values._existing || values.id || '',
+          name: values.name || values.studentName || '',
+          sourceDemoId: values.sourceDemoId,
+          sourceLeadId: values.sourceLeadId,
+          demoId: values.demoId,
+        })
+      : null;
 
   // Typing "£30" or "30 pounds" in a money field picks the currency and
   // leaves just the plain number behind (on blur, so typing never jumps).
@@ -624,6 +651,10 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
     if (isBlocked || saving) return;
     setSaving(true);
     try {
+      // "WhatsApp number is different" unchecked means it is the contact
+      // number, so nothing is stored twice.
+      const payload = { ...values };
+      if (hasContactPair && !separateWhatsApp) delete payload.whatsapp;
       // Preserve existing per-day slot times: if the admin never touched the
       // per-day editor, save the seeded dayTimes (from existing slots) instead
       // of dropping them — syncEngine writes them back into the weekly slots.
@@ -633,10 +664,10 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
         Object.values(studentDayTimes).some(Boolean) &&
         (!values.dayTimes || !Object.values(values.dayTimes).some(Boolean))
       ) {
-        await onSave(table, { ...values, dayTimes: studentDayTimes });
+        await onSave(table, { ...payload, dayTimes: studentDayTimes });
         return;
       }
-      await onSave(table, values);
+      await onSave(table, payload);
     } finally {
       setSaving(false);
     }
@@ -687,11 +718,52 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
             desc={section.desc}
             tone={section.tone}
             icon={SECTION_ICONS[section.icon]}
-            count={section.fields.length}
+            count={section.fields.filter(([k]) => !(k === 'whatsapp' && hasContactPair && !separateWhatsApp)).length}
           >
         {section.fields.map(([key, label, type, requiredOrOptions]) => {
           const isRequired = requiredOrOptions === true;
           const fullSpan = type === 'textarea' || type === 'weekdays';
+
+          // Same number by default: one "WhatsApp number is different" option
+          // reveals the WhatsApp field, otherwise it stays hidden and the
+          // contact number is used for WhatsApp too.
+          if (key === 'whatsapp' && hasContactPair) {
+            const dup = duplicatePhoneOwner(key);
+            return (
+              <div key={key} className="block text-xs font-semibold text-ink">
+                <span>{label}</span>
+                <label className="mt-1.5 flex items-center gap-2 rounded-lg border border-line bg-pale/50 px-3 py-2.5 text-[11px] font-medium text-ink">
+                  <input
+                    type="checkbox"
+                    checked={separateWhatsApp}
+                    onChange={(e) => toggleSeparateWhatsApp(e.target.checked)}
+                    className="size-4 accent-brand"
+                  />
+                  <span>WhatsApp number is different</span>
+                </label>
+                {separateWhatsApp ? (
+                  <>
+                    <input
+                      type="text"
+                      value={values[key] || ''}
+                      onChange={(e) => change(key, e.target.value)}
+                      placeholder="e.g. +92 300 1234567"
+                      className={inputCls}
+                    />
+                    <span className={`mt-1 block text-[11px] font-normal ${dup ? 'font-semibold text-danger' : 'text-muted'}`}>
+                      {dup
+                        ? `This number already belongs to ${dup.name} (${dup.status || 'record'}) — please check for a duplicate`
+                        : 'WhatsApp number used for messages'}
+                    </span>
+                  </>
+                ) : (
+                  <span className="mt-1 block text-[11px] font-normal text-muted">
+                    Messages go to the contact number.
+                  </span>
+                )}
+              </div>
+            );
+          }
 
           return (
             <label key={key} className={`block text-xs font-semibold text-ink ${fullSpan ? 'sm:col-span-2' : ''}`}>
@@ -866,11 +938,15 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                   placeholder={
                     type === 'time'
                       ? 'HH:MM'
-                      : key === 'fee'
-                        ? (values.currency || 'PKR') === 'PKR'
-                          ? 'e.g. 3000 / 4000 / 5000 / 6000'
-                          : 'e.g. 30'
-                        : key === 'paymentAmount'
+                      : PHONE_FIELDS.includes(key)
+                        ? key === 'parentPhone'
+                          ? 'e.g. +92 300 1234567'
+                          : 'e.g. 0300 1234567'
+                        : key === 'fee'
+                          ? (values.currency || 'PKR') === 'PKR'
+                            ? 'e.g. 3000 / 4000 / 5000 / 6000'
+                            : 'e.g. 30'
+                          : key === 'paymentAmount'
                           ? (values.currency || 'PKR') === 'PKR'
                             ? 'e.g. 5000'
                             : 'e.g. 30'
@@ -883,19 +959,17 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
               )}
 
               {(() => {
-                const phoneKey = ['phone', 'whatsapp', 'parentPhone', 'contact'].includes(key);
-                const dup = phoneKey && values[key] ? findDuplicatePhoneOwner(data, values[key], {
-                  id: values._existing || values.id || '',
-                  name: values.name || values.studentName || '',
-                  sourceDemoId: values.sourceDemoId,
-                  sourceLeadId: values.sourceLeadId,
-                  demoId: values.demoId,
-                }) : null;
+                const phoneKey = PHONE_FIELDS.includes(key);
+                const dup = duplicatePhoneOwner(key);
                 const hint =
                   dup
                     ? `This number already belongs to ${dup.name} (${dup.status || 'record'}) — please check for a duplicate`
                     : phoneKey
-                    ? 'Enter the WhatsApp number — e.g. +92 300 1234567'
+                    ? key === 'whatsapp'
+                      ? 'Only needed when the WhatsApp number is different from the contact number'
+                      : key === 'parentPhone'
+                        ? 'Parent or guardian number'
+                        : 'Phone number for calls and messages'
                     : key === 'email' || key === 'personalEmail'
                       ? table === 'students'
                         ? 'Required for an enrolled student'

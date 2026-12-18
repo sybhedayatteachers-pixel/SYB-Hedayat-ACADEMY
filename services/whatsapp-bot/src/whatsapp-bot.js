@@ -819,11 +819,19 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
     async getAvatar(jid) {
       const key = String(jid || "").trim();
       if (!key || !currentSock) return "";
+      // While reconnecting, profilePictureUrl can fail - do not cache that as
+      // "no picture", or the inbox would stay blank for the whole TTL.
+      if ((botState?.getStatus?.() ?? "connected") !== "connected") return "";
       const hit = avatarCache.get(key);
       if (hit && Date.now() - hit.at < AVATAR_TTL_MS) return hit.url;
       let url = "";
       try {
-        url = await currentSock.profilePictureUrl(key, "image");
+        // profilePictureUrl can hang forever for unknown numbers - never let
+        // one avatar request block the inbox.
+        url = await Promise.race([
+          currentSock.profilePictureUrl(key, "image").catch(() => ""),
+          new Promise((resolve) => setTimeout(() => resolve(""), 8000)),
+        ]);
       } catch {
         url = "";
       }

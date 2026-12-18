@@ -49,6 +49,7 @@ import {
   Card,
   CopyChip,
   EmptyState,
+  FeeInfoModal,
   FeePlanBadge,
   FormSection,
   ModalShell,
@@ -724,6 +725,8 @@ export function FollowUpsPage({
   const [addOpen, setAddOpen] = useState(false);
   const [notJoiningItem, setNotJoiningItem] = useState(null);
   const [notJoiningReason, setNotJoiningReason] = useState('');
+  // The fee-plan badge opens a read-only Fee info modal (payment, plan check).
+  const [feeInfoItem, setFeeInfoItem] = useState(null);
 
   const today = todayISO();
   const pipeline = useMemo(() => getFollowUpPipeline(data, today), [data, today]);
@@ -952,7 +955,7 @@ export function FollowUpsPage({
                           {item.fee ? fmtFee(item.fee, item) : 'Not set'}
                         </b>
                       </span>
-                      <FeePlanBadge record={item} />
+                      <FeePlanBadge record={item} onClick={canFinance ? setFeeInfoItem : undefined} />
                       <span>
                         Teacher:{' '}
                         <b className="font-semibold text-ink">
@@ -1122,6 +1125,10 @@ export function FollowUpsPage({
           onSave={(form) => onAddFollowUp?.(form)}
           onClose={() => setAddOpen(false)}
         />
+      )}
+
+      {feeInfoItem && (
+        <FeeInfoModal record={feeInfoItem} onClose={() => setFeeInfoItem(null)} />
       )}
 
       {notJoiningItem && (

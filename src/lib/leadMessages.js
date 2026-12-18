@@ -2,14 +2,21 @@
 // Single source for the Lead Messages page and the SYB Agent so the greeting,
 // course list, free-demo ask, and monthly fee plans always read identically
 // everywhere a lead message is copied. Fee lines are derived from
-// ACADEMY_FEE_PLANS (the same tiers shown on Payment Details) so the two
-// screens can never drift apart.
+// ACADEMY_FEE_PLANS / FOREIGN_FEE_PLANS (the same tiers shown on Payment
+// Details and used by the fee-plan check) so the screens can never drift
+// apart, and pick the price list for the lead's country (UK leads get £).
 //
 // Every message part can be generated in three languages: English (default),
 // Urdu script, and Roman Urdu. The app's own labels stay English; only the
 // copied WhatsApp text changes language.
 
-import { ACADEMY_FEE_PLANS, ACADEMY_PAYMENT_DETAILS } from './constants.js';
+import {
+  ACADEMY_PAYMENT_DETAILS,
+  feePlanCountryLabel,
+  feePlanCurrencyForCountry,
+  getFeePlansForCurrency,
+  normalizeCurrency,
+} from './constants.js';
 
 export const LEAD_MESSAGE_SECTIONS = [
   {
@@ -215,15 +222,32 @@ function feePlanLine(plan, lang) {
   return `- ${plan.label}: ${plan.formatted}`;
 }
 
-export function leadPaymentText(language = LEAD_MESSAGE_DEFAULT_LANGUAGE) {
+// Which monthly plan list a lead message shows: an explicit currency wins,
+// then the lead's country (United Kingdom -> £ plans), then the PKR plans.
+export function resolveLeadFeePlans({ country = '', currency = '' } = {}) {
+  const explicit = normalizeCurrency(currency);
+  const code = explicit || feePlanCurrencyForCountry(country) || 'PKR';
+  return {
+    currency: code,
+    country: feePlanCountryLabel(code),
+    plans: getFeePlansForCurrency(code),
+  };
+}
+
+export function leadPaymentText(language = LEAD_MESSAGE_DEFAULT_LANGUAGE, options = {}) {
   const lang = normalizeLeadMessageLanguage(language);
+  const { currency, country, plans } = resolveLeadFeePlans(options);
+  const countrySuffix = country && currency !== 'PKR' && lang !== 'ur' ? ` (${country})` : '';
   return [
-    `${ACADEMY_PAYMENT_DETAILS.academyName} — ${FEE_PLAN_HEADER[lang] || FEE_PLAN_HEADER.en}`,
-    ...ACADEMY_FEE_PLANS.map((plan) => feePlanLine(plan, lang)),
+    `${ACADEMY_PAYMENT_DETAILS.academyName} — ${FEE_PLAN_HEADER[lang] || FEE_PLAN_HEADER.en}${countrySuffix}`,
+    ...plans.map((plan) => feePlanLine(plan, lang)),
   ].join('\n');
 }
 
-export function leadSectionText(key, { name = '', language = LEAD_MESSAGE_DEFAULT_LANGUAGE } = {}) {
+export function leadSectionText(
+  key,
+  { name = '', language = LEAD_MESSAGE_DEFAULT_LANGUAGE, country = '', currency = '' } = {}
+) {
   switch (key) {
     case 'greeting':
       return leadGreetingText(name, language);
@@ -232,7 +256,7 @@ export function leadSectionText(key, { name = '', language = LEAD_MESSAGE_DEFAUL
     case 'demo':
       return leadDemoDetailsText(language);
     case 'payment':
-      return leadPaymentText(language);
+      return leadPaymentText(language, { country, currency });
     default:
       return '';
   }
@@ -275,12 +299,19 @@ export function resolveLeadMessageIncludes(source = {}) {
  * Builds the combined WhatsApp message. When `include` is given as a plain
  * page object, only its truthy keys are used (missing keys are off). When it
  * is omitted, every part is included. `language` accepts en (default), ur or
- * roman (Roman Urdu); unknown values fall back to English.
+ * roman (Roman Urdu); unknown values fall back to English. `country`/`currency`
+ * pick the fee plan list of the payment part (UK leads get the £ plans).
  */
-export function buildLeadMessageText({ name = '', include, language = LEAD_MESSAGE_DEFAULT_LANGUAGE } = {}) {
+export function buildLeadMessageText({
+  name = '',
+  include,
+  language = LEAD_MESSAGE_DEFAULT_LANGUAGE,
+  country = '',
+  currency = '',
+} = {}) {
   const parts = LEAD_MESSAGE_SECTIONS.filter((section) =>
     include ? Boolean(include[section.key]) : true
-  ).map((section) => leadSectionText(section.key, { name, language }));
+  ).map((section) => leadSectionText(section.key, { name, language, country, currency }));
   return parts.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 

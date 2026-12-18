@@ -5,9 +5,11 @@ import {
   WEEKDAYS,
   feeForPlan,
   fmtMoney,
+  formatFeePlanGapTotals,
   genId,
   getFeePlanCheck,
   getRecordCurrency,
+  groupFeePlanGaps,
   normalize,
   normalizeCurrency,
   pad2,
@@ -7047,13 +7049,13 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
       if (feePlanGaps.length > 0) {
         const discounted = feePlanGaps.filter(({ check }) => check.gap > 0);
         const first = (discounted[0] || feePlanGaps[0]);
-        const totalGap = discounted.reduce((sum, { check }) => sum + check.gap, 0);
+        const totalGapLabel = formatFeePlanGapTotals(groupFeePlanGaps(discounted));
         push({
           id: 'dash-fee-plan-gap',
           severity: discounted.some(({ check }) => check.status === 'heavy-discount') ? 'warning' : 'info',
           badge: 'Fee Check',
           title: `${feePlanGaps.length} student${feePlanGaps.length === 1 ? '' : 's'} paying a different fee than the standard plan`,
-          detail: `${first.student.name}: ${first.check.label} (${first.check.planLabel})${totalGap ? ` · total monthly gap PKR ${totalGap.toLocaleString('en-PK')}` : ''}.`,
+          detail: `${first.student.name}: ${first.check.label} (${first.check.planLabel})${totalGapLabel ? ` · total monthly gap ${totalGapLabel}` : ''}.`,
           fixLabel: 'Review Fees',
           action: { type: 'go', page: 'Students' },
           secondaryAction: { label: `Open ${first.student.name}`, action: { type: 'edit_record', table: 'students', record: first.student } },
@@ -7307,9 +7309,10 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
           severity: first.check.status === 'heavy-discount' ? 'warning' : 'info',
           badge: 'Fee Check',
           title: `${feePlanGaps.length} student${feePlanGaps.length === 1 ? '' : 's'} paying a different fee than the standard plan`,
-          detail: `${first.student.name}: ${first.check.planLabel} = PKR ${first.check.standardFee}, saved fee ${
-            first.check.feePkr != null ? `PKR ${first.check.feePkr}` : `${first.check.currency} ${first.check.feeNum}`
-          } (${first.check.label}). Review the agreed discount.`,
+          detail: `${first.student.name}: ${first.check.planLabel} = ${first.check.standardFeeFormatted}, saved fee ${fmtMoney(
+            first.student.fee || first.student.paymentAmount,
+            first.student
+          )} (${first.check.label}). ${first.check.gap > 0 ? 'Review the agreed discount.' : 'Review the agreed fee.'}`,
           fixLabel: 'Review Student',
           action: { type: 'edit_record', table: 'students', record: first.student },
           secondaryAction: { label: 'Open Students', action: { type: 'go', page: 'Students' } },

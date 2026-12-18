@@ -12,7 +12,7 @@ import {
   Sparkles,
   UserPlus,
 } from 'lucide-react';
-import { whatsappHref } from '../lib/constants.js';
+import { FEE_PLAN_COUNTRIES, whatsappHref } from '../lib/constants.js';
 import {
   LEAD_MESSAGE_SECTIONS,
   LEAD_MESSAGE_DEFAULT_INCLUDE,
@@ -20,6 +20,7 @@ import {
   buildLeadMessageText,
   getNewLeads,
   leadSectionText,
+  resolveLeadFeePlans,
 } from '../lib/leadMessages.js';
 import { Badge, Button, Card, CardHeader, CopyChip, PageHeader } from './ui.jsx';
 
@@ -81,6 +82,7 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
   const [nameOverride, setNameOverride] = useState(null);
   const [include, setInclude] = useState({ ...LEAD_MESSAGE_DEFAULT_INCLUDE });
   const [language, setLanguage] = useState('en');
+  const [feeCountry, setFeeCountry] = useState('auto');
   const [messageDraft, setMessageDraft] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
   const [previewTab, setPreviewTab] = useState('preview');
@@ -104,10 +106,16 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
   const leadPhone = String(selectedLead?.whatsapp || selectedLead?.contact || '').trim();
   const effectiveName = nameOverride !== null ? nameOverride : selectedLead?.name || '';
   const includedCount = LEAD_MESSAGE_SECTIONS.filter((s) => include[s.key]).length;
+  const leadCountry = String(selectedLead?.country || '').trim();
+  const effectiveCountry = feeCountry === 'auto' ? leadCountry : feeCountry;
+  const feePlanSource = useMemo(
+    () => resolveLeadFeePlans({ country: effectiveCountry }),
+    [effectiveCountry]
+  );
 
   const builtMessage = useMemo(
-    () => buildLeadMessageText({ name: effectiveName, include, language }),
-    [effectiveName, include, language]
+    () => buildLeadMessageText({ name: effectiveName, include, language, country: effectiveCountry }),
+    [effectiveName, include, language, effectiveCountry]
   );
 
   useEffect(() => {
@@ -293,7 +301,7 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
                   {selectedLead.status && <Badge status={selectedLead.status}>{selectedLead.status}</Badge>}
                 </div>
                 <p className="break-words text-xs leading-relaxed text-muted">
-                  {[selectedLead.course, selectedLead.source, selectedLead.age ? `Age ${selectedLead.age}` : '']
+                  {[selectedLead.course, selectedLead.source, selectedLead.country, selectedLead.age ? `Age ${selectedLead.age}` : '']
                     .filter(Boolean)
                     .join(' · ') || 'No course or source saved yet.'}
                 </p>
@@ -363,6 +371,30 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
             </div>
             <span className="text-[11px] leading-relaxed text-muted">
               Only the message text changes language — the page stays in English.
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-widest text-muted">Fee plans for</span>
+            <select
+              value={feeCountry}
+              onChange={(e) => setFeeCountry(e.target.value)}
+              aria-label="Country whose monthly fee plans are in the message"
+              className="h-9 max-w-full rounded-lg border border-line bg-pale/50 px-3 text-xs text-ink outline-0 focus:border-brand-2 focus:bg-white focus:ring-2 focus:ring-mint"
+            >
+              <option value="auto">
+                Follow the lead{leadCountry ? ` (${leadCountry})` : ' (Pakistan by default)'}
+              </option>
+              {FEE_PLAN_COUNTRIES.map((entry) => (
+                <option key={entry.currency} value={entry.country}>
+                  {entry.country} ({entry.currency})
+                </option>
+              ))}
+            </select>
+            <span className="text-[11px] leading-relaxed text-muted">
+              {feePlanSource.currency === 'PKR'
+                ? 'The PKR monthly plans are shown.'
+                : `The ${feePlanSource.country} plans in ${feePlanSource.currency} are shown.`}
             </span>
           </div>
 
@@ -549,7 +581,11 @@ export function LeadMessagesPage({ data, onNotify, askPrompt, go }) {
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           {LEAD_MESSAGE_SECTIONS.map((section) => {
             const Icon = SECTION_ICONS[section.key];
-            const text = leadSectionText(section.key, { name: effectiveName, language });
+            const text = leadSectionText(section.key, {
+              name: effectiveName,
+              language,
+              country: effectiveCountry,
+            });
             const checked = Boolean(include[section.key]);
             return (
               <Card key={section.key} className="flex flex-col">

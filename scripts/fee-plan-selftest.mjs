@@ -1,9 +1,15 @@
 // Self-test for the fee-plan check / discounted-student watch (no credentials).
 // Run: node scripts/fee-plan-selftest.mjs
 import assert from 'node:assert/strict';
-import { getFeePlanCheck, planDaysFromRecord } from '../src/lib/constants.js';
+import {
+  FOREIGN_FEE_PLANS,
+  getFeePlanCheck,
+  getFeePlansForCurrency,
+  planDaysFromRecord,
+} from '../src/lib/constants.js';
+import { leadPaymentText } from '../src/lib/leadMessages.js';
 import { getPagePendingIssues } from '../src/lib/syncEngine.js';
-import { aiDataSnapshot } from '../src/lib/aiEngine.js';
+import { aiDataSnapshot, describeAiAction, executeAiAction } from '../src/lib/aiEngine.js';
 
 const baseData = () => ({
   intake: [],
@@ -62,13 +68,60 @@ assert.equal(check.standardFee, 6000);
 assert.equal(check.daysMismatch, 3);
 assert.equal(check.status, 'heavy-discount');
 
-// --- foreign currency: never compared without a saved rate ---
-check = getFeePlanCheck({ plan: '3 days a week', fee: '30', currency: 'GBP' });
+// --- foreign currency without saved tiers: compared only with a saved rate ---
+check = getFeePlanCheck({ plan: '3 days a week', fee: '30', currency: 'USD' });
 assert.equal(check.status, 'foreign');
 assert.equal(check.gap, null);
-check = getFeePlanCheck({ plan: '3 days a week', fee: '30', currency: 'GBP', fxRateToPKR: '340' });
-assert.equal(check.feePkr, 10200);
+check = getFeePlanCheck({ plan: '3 days a week', fee: '30', currency: 'USD', fxRateToPKR: '278' });
+assert.equal(check.feePkr, 8340);
 assert.equal(check.status, 'above');
+
+// --- foreign tiers (UK pounds): compared in their own currency ---
+assert.deepEqual(FOREIGN_FEE_PLANS.GBP.map((p) => p.daysPerWeek), [2, 3, 4, 5, 6]);
+assert.equal(FOREIGN_FEE_PLANS.GBP[0].formatted, '£20/month');
+assert.equal(getFeePlansForCurrency('GBP').length, 5);
+assert.equal(getFeePlansForCurrency('PKR').length, 4);
+
+check = getFeePlanCheck({ plan: '2 days a week', fee: '20', currency: 'GBP' });
+assert.equal(check.status, 'exact');
+assert.equal(check.standardFee, 20);
+assert.equal(check.standardFeeFormatted, '£20');
+assert.equal(check.foreignPlan, true);
+
+// The screenshot case: £20.12 paid on the 2-day UK plan = £0.12 above.
+check = getFeePlanCheck({ plan: '2 days a week', fee: '20.12', currency: 'GBP' });
+assert.equal(check.status, 'above');
+assert.equal(check.gapFormatted, '£0.12');
+assert.equal(check.label, '£0.12 above plan');
+
+check = getFeePlanCheck({ plan: '3 days a week', fee: '15', currency: 'GBP' });
+assert.equal(check.status, 'heavy-discount');
+assert.equal(check.gap, 15);
+assert.equal(check.gapPct, 50);
+
+check = getFeePlanCheck({ plan: '6 days a week', fee: '60', currency: 'GBP' });
+assert.equal(check.status, 'exact');
+
+// More class days than the plan: compare against the bigger UK tier.
+check = getFeePlanCheck({
+  plan: '2 days a week',
+  days: 'Monday, Tuesday, Wednesday, Thursday, Friday',
+  fee: '20',
+  currency: 'GBP',
+});
+assert.equal(check.compareDays, 5);
+assert.equal(check.standardFee, 50);
+assert.equal(check.status, 'heavy-discount');
+
+// --- lead payment text follows the country ---
+const ukPayment = leadPaymentText('en', { country: 'United Kingdom' });
+assert.ok(ukPayment.includes('£20/month'), 'UK lead gets £ plans');
+assert.ok(ukPayment.includes('£60/month'), 'UK lead gets the 6-day £ plan');
+assert.ok(!ukPayment.includes('3,000 PKR'), 'UK lead never gets PKR tiers');
+assert.ok(leadPaymentText('en', { country: 'UK' }).includes('£20/month'), 'UK alias works');
+assert.ok(leadPaymentText('en', { country: 'Pakistan' }).includes('3,000 PKR/month'));
+assert.ok(leadPaymentText('en').includes('3,000 PKR/month'), 'no country = PKR plans');
+assert.ok(leadPaymentText('roman', { country: 'United Kingdom' }).includes('£20 / mah'));
 
 // --- no fee means no check ---
 assert.equal(getFeePlanCheck({ plan: '3 days a week' }), null);
@@ -95,4 +148,49 @@ assert.equal(snapshot.feePlanWatch.discountedCount, 1);
 assert.equal(snapshot.feePlanWatch.totalMonthlyGapPkr, 3000);
 assert.equal(snapshot.students[0].feePlanCheck.status, 'heavy-discount');
 
-console.log('ok - fee plan check, page banner and AI snapshot');
+// --- foreign students in the snapshot: £ compared in £, never added to PKR ---
+const foreignData = baseData();
+foreignData.students = [
+  {
+    id: 'P2',
+    name: 'Zaid Ali',
+    plan: '2 days a week',
+    days: 'Monday, Tuesday',
+    fee: '20.12',
+    currency: 'GBP',
+    payment: 'Paid',
+    status: 'Enrolled',
+  },
+];
+const foreignSnapshot = aiDataSnapshot(foreignData, {});
+assert.equal(foreignSnapshot.feePlanWatch.students[0].currency, 'GBP');
+assert.equal(foreignSnapshot.feePlanWatch.students[0].gapFormatted, '£0.12');
+assert.equal(foreignSnapshot.feePlanWatch.foreignPlans[0].currency, 'GBP');
+assert.equal(foreignSnapshot.feePlanWatch.totalMonthlyGapPkr, 0, '£ gaps are never added to PKR');
+assert.equal(foreignSnapshot.feePlanWatch.gapTotalsByCurrency.PKR, undefined);
+assert.ok(
+  getPagePendingIssues(foreignData, 'Students', '2026-12-18').some((issue) => issue.id === 'stu-fee-plan-gap'),
+  'foreign fee plan banner issue'
+);
+
+// --- SYB Agent prepare_lead_message follows the lead's country ---
+const leadData = baseData();
+leadData.leads = [{ id: 'L1', name: 'Hamza Khan', country: 'United Kingdom' }];
+const leadExec = executeAiAction(
+  {
+    action: 'prepare_lead_message',
+    leadId: 'L1',
+    includeGreeting: false,
+    includeCourses: false,
+    includeDemoDetails: false,
+    includePayment: true,
+  },
+  leadData
+);
+assert.equal(leadExec.ok, true, leadExec.summary);
+assert.ok(leadExec.sideEffect.payload.text.includes('£20/month'));
+assert.equal(leadExec.sideEffect.payload.currency, 'GBP');
+const leadDesc = describeAiAction({ action: 'prepare_lead_message', leadId: 'L1' }, leadData).join(' ');
+assert.match(leadDesc, /GBP/);
+
+console.log('ok - fee plan check, foreign tiers, lead messages, page banner and AI snapshot');

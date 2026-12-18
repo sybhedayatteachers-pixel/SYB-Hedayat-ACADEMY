@@ -247,6 +247,81 @@ export function moneySummaryParts(record = {}) {
   return parts;
 }
 
+// Foreign monthly fee tiers per currency: the academy's agreed monthly prices
+// for students abroad (currently the UK in pounds). They are the single source
+// for the fee-plan comparison, the Lead Messages payment section and the SYB
+// Agent. Only currencies listed here have published tiers - every other
+// foreign fee is compared only when a manual exchange rate is saved, and no
+// price is ever invented.
+const FOREIGN_FEE_TIERS = {
+  GBP: [
+    { daysPerWeek: 2, fee: '20' },
+    { daysPerWeek: 3, fee: '30' },
+    { daysPerWeek: 4, fee: '40' },
+    { daysPerWeek: 5, fee: '50' },
+    { daysPerWeek: 6, fee: '60' },
+  ],
+};
+
+export const FOREIGN_FEE_PLANS = Object.fromEntries(
+  Object.entries(FOREIGN_FEE_TIERS).map(([currency, tiers]) => [
+    currency,
+    tiers.map((tier) => ({
+      ...tier,
+      currency,
+      label: `${tier.daysPerWeek} days a week`,
+      formatted: `${fmtMoney(tier.fee, currency)}/month`,
+    })),
+  ])
+);
+
+export function getForeignFeePlans(currency) {
+  return FOREIGN_FEE_PLANS[normalizeCurrency(currency)] || [];
+}
+
+export function getForeignFeePlan(currency, daysPerWeek) {
+  return getForeignFeePlans(currency).find((plan) => plan.daysPerWeek === Number(daysPerWeek)) || null;
+}
+
+// Countries with published fee plans and the currency their students pay in,
+// so a lead/demo country ("United Kingdom", "UK", "England") picks the right
+// price list. Add a country here together with its FOREIGN_FEE_PLANS tiers.
+export const FEE_PLAN_COUNTRIES = [
+  { country: 'Pakistan', currency: 'PKR', dial: '92', aliases: ['pakistan', 'pk'] },
+  {
+    country: 'United Kingdom',
+    currency: 'GBP',
+    dial: '44',
+    aliases: ['united kingdom', 'uk', 'england', 'britain', 'great britain', 'scotland', 'wales', 'northern ireland', 'london'],
+  },
+];
+
+export function feePlanCountryEntry(country) {
+  const wanted = normalize(country);
+  if (!wanted) return null;
+  return (
+    FEE_PLAN_COUNTRIES.find(
+      (entry) => normalize(entry.country) === wanted || entry.aliases.some((alias) => normalize(alias) === wanted)
+    ) || null
+  );
+}
+
+export function feePlanCurrencyForCountry(country) {
+  return feePlanCountryEntry(country)?.currency || null;
+}
+
+export function feePlanCountryLabel(currency) {
+  const code = normalizeCurrency(currency);
+  return FEE_PLAN_COUNTRIES.find((entry) => entry.currency === code)?.country || '';
+}
+
+// All monthly fee plans for one currency: the PKR tiers or the foreign tiers.
+export function getFeePlansForCurrency(currency) {
+  const code = normalizeCurrency(currency) || DEFAULT_CURRENCY;
+  if (code === 'PKR') return ACADEMY_FEE_PLANS.map((plan) => ({ ...plan, currency: 'PKR' }));
+  return getForeignFeePlans(code);
+}
+
 // The payment screenshot / receipt link saved on a record. `paymentProof` is
 // the stored field (the form's "Payment link" option); `paymentLink` is read as
 // an alias so older or imported data keeps working. Only a real http(s) link is
@@ -294,6 +369,7 @@ function countScheduledDays(record = {}) {
 }
 
 export function getFeePlanCheck(record = {}) {
+  const currency = getRecordCurrency(record);
   const feeNum =
     parseMoneyAmount(record.fee).numeric ?? parseMoneyAmount(record.paymentAmount).numeric;
   if (feeNum == null) return null;
@@ -303,52 +379,65 @@ export function getFeePlanCheck(record = {}) {
   // bigger day count: 5 class days on a 2-day fee is exactly the "fees low,
   // days high" case that must be pointed out.
   const compareDays = Math.max(planDays || 0, scheduledDays || 0);
-  const standard = ACADEMY_FEE_PLANS.find((p) => p.daysPerWeek === compareDays);
+  const daysMismatch = scheduledDays && planDays ? scheduledDays - planDays : 0;
+  const rate = getRecordFxRate(record);
+  // Foreign currencies with published tiers (e.g. GBP) are compared in their
+  // own currency, so a UK student's £20.12 is checked against the £20 plan
+  // without needing an exchange rate.
+  const foreignPlan = currency !== 'PKR' ? getForeignFeePlan(currency, compareDays) : null;
+  const standard =
+    foreignPlan || ACADEMY_FEE_PLANS.find((plan) => plan.daysPerWeek === compareDays);
   if (!standard) return null;
   const standardFee = Number(standard.fee);
-  const daysMismatch = scheduledDays && planDays ? scheduledDays - planDays : 0;
-  const currency = getRecordCurrency(record);
+  const standardCurrency = foreignPlan ? currency : 'PKR';
 
   const base = {
     planDays,
     compareDays,
     planLabel: standard.label,
     standardFee,
+    standardFeeFormatted: fmtMoney(standardFee, standardCurrency),
     feeNum,
     scheduledDays,
     daysMismatch,
     currency,
     converted: false,
+    foreignPlan: Boolean(foreignPlan),
   };
 
-  if (currency !== 'PKR') {
-    const rate = getRecordFxRate(record);
+  if (currency !== 'PKR' && !foreignPlan) {
     if (!rate) {
       return {
         ...base,
         status: 'foreign',
         label: 'Foreign fee',
-        detail: 'No exchange rate saved, so it cannot be compared with the PKR plan.',
+        detail: `No ${currency} plan is saved for ${compareDays} days a week and no exchange rate is saved, so it cannot be compared yet.`,
         feePkr: null,
         gap: null,
         gapPct: null,
+        gapFormatted: '',
       };
     }
     base.converted = true;
   }
 
   const feePkr =
-    currency === 'PKR' ? Math.round(feeNum) : Math.round(feeNum * getRecordFxRate(record));
-  const gap = standardFee - feePkr; // positive = paying less than the plan
+    currency === 'PKR' ? Math.round(feeNum) : rate ? Math.round(feeNum * rate) : null;
+  // Compare in the record's own currency when a foreign tier exists,
+  // otherwise in PKR (a foreign fee only via its saved exchange rate).
+  const compareCurrency = foreignPlan ? currency : 'PKR';
+  const feeForCompare = foreignPlan ? feeNum : currency === 'PKR' ? feeNum : feeNum * rate;
+  const gap = standardFee - feeForCompare; // positive = paying less than the plan
   const gapPct = Math.round((Math.abs(gap) / standardFee) * 100);
   const status = gap > 0 ? (gapPct >= 25 ? 'heavy-discount' : 'discount') : gap < 0 ? 'above' : 'exact';
+  const gapFormatted = fmtMoney(Math.abs(gap), compareCurrency);
   const label =
     status === 'exact'
       ? 'Matches plan'
       : status === 'above'
-        ? `PKR ${groupMoneyNumber(Math.abs(gap))} above plan`
-        : `PKR ${groupMoneyNumber(gap)} below plan (${gapPct}%)`;
-  return { ...base, status, label, feePkr, gap, gapPct };
+        ? `${gapFormatted} above plan`
+        : `${gapFormatted} below plan (${gapPct}%)`;
+  return { ...base, status, label, feePkr, gap, gapPct, gapFormatted };
 }
 
 // Short plain-text version for hover previews and AI summaries.
@@ -357,7 +446,9 @@ export function feePlanCheckText(record = {}) {
   if (!check) return '';
   const parts = [check.label];
   if (check.status !== 'foreign') {
-    parts.push(`standard for ${check.planLabel} = PKR ${groupMoneyNumber(check.standardFee)}`);
+    parts.push(`standard for ${check.planLabel} = ${check.standardFeeFormatted}`);
+  } else {
+    parts.push(check.detail);
   }
   if (check.daysMismatch > 0) {
     parts.push(`${check.scheduledDays} class days set but plan says ${check.planDays}`);
@@ -365,6 +456,25 @@ export function feePlanCheckText(record = {}) {
     parts.push(`${check.scheduledDays} class days set, plan says ${check.planDays}`);
   }
   return parts.join(' · ');
+}
+
+// Adds up discounted fee-plan gaps per currency so £ and PKR are never mixed
+// in one total (a £5 gap is not "PKR 5").
+export function groupFeePlanGaps(items = []) {
+  const totals = {};
+  for (const item of items) {
+    const check = item?.check || item;
+    if (!check || check.gap == null || check.gap <= 0) continue;
+    const code = check.currency || DEFAULT_CURRENCY;
+    totals[code] = (totals[code] || 0) + check.gap;
+  }
+  return totals;
+}
+
+export function formatFeePlanGapTotals(totals = {}) {
+  return Object.entries(totals)
+    .map(([currency, amount]) => fmtMoney(amount, currency))
+    .join(' + ');
 }
 
 export function buildPaymentShareText({
@@ -672,6 +782,7 @@ export const TABLES = {
       ['contact', 'Contact number', 'text'],
       ['whatsapp', 'WhatsApp number', 'text'],
       ['email', 'Email', 'email'],
+      ['country', 'Country', 'text'],
       ['source', 'Source', 'text'],
       ['demoId', 'Linked Demo', 'text'],
       ['status', 'Lead status', 'select', 'New|Contacted|Demo Booked|Converted|Not Interested'],
@@ -868,7 +979,7 @@ export const FORM_SECTIONS = {
   ],
   leads: [
     { key: 'person', title: 'Lead details', desc: 'Name and basic information.', tone: 'brand', icon: 'user', fields: ['name', 'gender', 'age'] },
-    { key: 'contact', title: 'Contact', desc: 'How to reach this lead.', tone: 'sky', icon: 'phone', fields: ['contact', 'whatsapp', 'email'] },
+    { key: 'contact', title: 'Contact', desc: 'How to reach this lead.', tone: 'sky', icon: 'phone', fields: ['contact', 'whatsapp', 'email', 'country'] },
     { key: 'interest', title: 'Interest & status', desc: 'Course, source, status and assigned teacher.', tone: 'indigo', icon: 'book', fields: ['course', 'source', 'status', 'teacher', 'created', 'demoId'] },
     { key: 'notes', title: 'Notes', desc: 'Anything else about this lead.', tone: 'slate', icon: 'note', fields: ['notes'] },
   ],

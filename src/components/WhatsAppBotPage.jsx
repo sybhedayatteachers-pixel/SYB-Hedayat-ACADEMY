@@ -113,7 +113,7 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
   const [bookings, setBookings] = useState([]);
   const [testNumber, setTestNumber] = useState('');
   const [testMessage, setTestMessage] = useState('');
-  const [tab, setTab] = useState('overview');
+  const [tab, setTab] = useState('messages');
   const [logFilter, setLogFilter] = useState('All');
   const [msgFilter, setMsgFilter] = useState('All');
   const autoTabbedRef = useRef(false);
@@ -648,6 +648,44 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
           </Card>
 
           <Card className={tab === 'messages' ? '' : 'hidden'}>
+            <CardHeader title="Recent Messages" sub="Latest incoming and outgoing WhatsApp messages." action={<div className="flex flex-wrap items-center gap-2"><Badge status="Active">{connected ? recentMessages.length : 0}</Badge><Button variant="secondary" size="sm" onClick={exportRecent} disabled={!connected || !recentMessages.length}><Download size={13} /> Export CSV</Button></div>} />
+            <div className="border-b border-line px-4 py-2">
+              <div className="flex flex-wrap gap-1.5">
+                {['All', 'Received', 'Sent'].map((f) => (
+                  <button key={f} type="button" onClick={() => setMsgFilter(f)} className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${msgFilter === f ? 'bg-brand text-white' : 'bg-pale text-muted hover:bg-mint hover:text-brand'}`}>{f}</button>
+                ))}
+              </div>
+            </div>
+            <div className="max-h-[520px] overflow-y-auto bg-[#efeae2] p-3 sm:p-4">
+              {!connected ? (
+                <EmptyState icon={MessageCircle} title="Messages are hidden" sub="Connect WhatsApp to see recent messages. A logged-out session shows no history." />
+              ) : visibleMessages.length === 0 ? (
+                <EmptyState icon={MessageCircle} title="No messages" sub={recentMessages.length ? 'No messages match this filter.' : 'New WhatsApp messages will appear here.'} />
+              ) : (
+                <div className="space-y-1.5">
+                  {visibleMessages.map((m, idx) => {
+                    const out = m.direction === 'out';
+                    return (
+                      <div key={`${m.ts}-${idx}`} className={`flex ${out ? 'justify-end' : 'justify-start'}`}>
+                        <div className={`max-w-[88%] rounded-lg px-3 py-2 shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${out ? 'rounded-tr-none bg-[#d9fdd3]' : 'rounded-tl-none bg-white'}`}>
+                          <div className="mb-0.5 flex flex-wrap items-baseline gap-2">
+                            <button type="button" onClick={() => go?.('WhatsApp Inbox')} className="break-words text-[11px] font-bold text-[#128c7e] hover:underline">{chatTitle(m) || 'WhatsApp chat'}</button>
+                            {m.chatNumber && <span className="text-[10px] text-[#667781]">{formatPhone(m.chatNumber)}</span>}
+                          </div>
+                          <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-[#1f2c24]"><WhatsAppText text={m.text || `[${m.type || 'message'}]`} /></p>
+                          <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-[#667781]">
+                            {fmtTs(m.ts)} {out && <CheckCheck size={12} className={m.status === 'read' ? 'text-sky-500' : ''} />}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </Card>
+
+          <Card className={tab === 'messages' ? '' : 'hidden'}>
             <CardHeader
               title="Send Test Message"
               sub="Send a quick WhatsApp message from the connected number."
@@ -686,44 +724,6 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
       </div>
 
       <div className="grid gap-4">
-        <Card className={`min-w-0 ${tab === 'messages' ? '' : 'hidden'}`}>
-          <CardHeader title="Recent Messages" sub="Latest incoming and outgoing WhatsApp messages." action={<div className="flex flex-wrap items-center gap-2"><Badge status="Active">{connected ? recentMessages.length : 0}</Badge><Button variant="secondary" size="sm" onClick={exportRecent} disabled={!connected || !recentMessages.length}><Download size={13} /> Export CSV</Button></div>} />
-          <div className="border-b border-line px-4 py-2">
-            <div className="flex flex-wrap gap-1.5">
-              {['All', 'Received', 'Sent'].map((f) => (
-                <button key={f} type="button" onClick={() => setMsgFilter(f)} className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${msgFilter === f ? 'bg-brand text-white' : 'bg-pale text-muted hover:bg-mint hover:text-brand'}`}>{f}</button>
-              ))}
-            </div>
-          </div>
-          <div className="max-h-[520px] overflow-y-auto bg-[#efeae2] p-3 sm:p-4">
-            {!connected ? (
-              <EmptyState icon={MessageCircle} title="Messages are hidden" sub="Connect WhatsApp to see recent messages. A logged-out session shows no history." />
-            ) : visibleMessages.length === 0 ? (
-              <EmptyState icon={MessageCircle} title="No messages" sub={recentMessages.length ? 'No messages match this filter.' : 'New WhatsApp messages will appear here.'} />
-            ) : (
-              <div className="space-y-1.5">
-                {visibleMessages.map((m, idx) => {
-                  const out = m.direction === 'out';
-                  return (
-                    <div key={`${m.ts}-${idx}`} className={`flex ${out ? 'justify-end' : 'justify-start'}`}>
-                      <div className={`max-w-[88%] rounded-lg px-3 py-2 shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${out ? 'rounded-tr-none bg-[#d9fdd3]' : 'rounded-tl-none bg-white'}`}>
-                        <div className="mb-0.5 flex flex-wrap items-baseline gap-2">
-                          <button type="button" onClick={() => go?.('WhatsApp Inbox')} className="break-words text-[11px] font-bold text-[#128c7e] hover:underline">{chatTitle(m) || 'WhatsApp chat'}</button>
-                          {m.chatNumber && <span className="text-[10px] text-[#667781]">{formatPhone(m.chatNumber)}</span>}
-                        </div>
-                        <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-[#1f2c24]"><WhatsAppText text={m.text || `[${m.type || 'message'}]`} /></p>
-                        <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-[#667781]">
-                          {fmtTs(m.ts)} {out && <CheckCheck size={12} className={m.status === 'read' ? 'text-sky-500' : ''} />}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </Card>
-
         <Card className={`min-w-0 ${tab === 'activity' ? '' : 'hidden'}`}>
           <CardHeader
             title="Activity Log"

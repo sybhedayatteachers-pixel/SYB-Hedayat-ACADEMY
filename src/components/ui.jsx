@@ -1,6 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, AlertTriangle, Check, Copy, Info, LoaderCircle, Undo2, X } from 'lucide-react';
-import { gmtClock, getFeePlanCheck, fmtMoney, fmtMoneyWithPkr, pktClock, statusBadgeClass } from '../lib/constants.js';
+import { ArrowDown, ArrowUp, ArrowUpDown, AlertTriangle, Check, Copy, ExternalLink, Eye, Info, LoaderCircle, Undo2, X } from 'lucide-react';
+import {
+  gmtClock,
+  getFeePlanCheck,
+  getPaymentLink,
+  fmtMoney,
+  fmtMoneyWithPkr,
+  parseMoneyAmount,
+  pktClock,
+  prettyDate,
+  statusBadgeClass,
+} from '../lib/constants.js';
 
 export function Button({
   variant = 'secondary',
@@ -143,30 +153,25 @@ export const FEE_CHECK_TONES = {
   foreign: 'border-violet-300 bg-violet-50 text-violet-700',
 };
 
-export function FeePlanBadge({ record, showExact = false, className = '' }) {
+export function FeePlanBadge({ record, showExact = false, className = '', onClick }) {
   const check = getFeePlanCheck(record);
   if (!check) return null;
-  // Exact fees stay quiet in lists, but a "2-day fee with 5 class days" case
-  // must still be visible because that is a hidden discount.
-  if (check.status === 'exact' && !showExact && !(check.daysMismatch > 0)) return null;
+  // Exact PKR fees stay quiet in lists, but a "2-day fee with 5 class days"
+  // case must still be visible because that is a hidden discount, and a
+  // foreign fee always shows so its currency stays visible at a glance.
+  if (check.status === 'exact' && !showExact && !(check.daysMismatch > 0) && check.currency === 'PKR') {
+    return null;
+  }
   const title = [
     `Plan: ${record.plan || `${check.planDays} days a week`}`,
-    `Standard PKR ${check.standardFee} for ${check.compareDays} days a week`,
+    `Standard ${check.standardFeeFormatted} for ${check.compareDays} days a week`,
     `Saved fee: ${fmtMoney(record.fee || record.paymentAmount, record)}`,
-    check.status !== 'foreign'
-      ? `Difference: ${
-          check.gap === 0
-            ? 'matches the plan fee'
-            : check.gap > 0
-              ? `PKR ${check.gap} below the plan fee`
-              : `PKR ${Math.abs(check.gap)} above the plan fee`
-        }`
-      : check.detail,
+    check.status !== 'foreign' ? `Difference: ${check.label}` : check.detail,
     check.scheduledDays ? `${check.scheduledDays} class day${check.scheduledDays === 1 ? '' : 's'} set` : '',
   ]
     .filter(Boolean)
     .join(' · ');
-  return (
+  const badge = (
     <span
       title={title}
       className={`inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold leading-snug ${
@@ -175,6 +180,11 @@ export function FeePlanBadge({ record, showExact = false, className = '' }) {
     >
       <span className="opacity-80">{check.compareDays}d</span>
       <span className="min-w-0 break-words">{check.label}</span>
+      {check.currency !== 'PKR' && (
+        <span className="rounded bg-white/70 px-1" title={`Fee is in ${check.currency}`}>
+          {check.currency}
+        </span>
+      )}
       {check.daysMismatch > 0 && (
         <span className="rounded bg-white/70 px-1" title={`${check.scheduledDays} class days are set but the plan is ${check.planDays} days a week`}>
           +{check.daysMismatch}d
@@ -182,6 +192,25 @@ export function FeePlanBadge({ record, showExact = false, className = '' }) {
       )}
     </span>
   );
+  // In lists the badge opens the Fee info modal (clicking a row would open the
+  // whole record instead, so the badge stops the click from bubbling).
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClick(record);
+        }}
+        title={`${title} · Open fee info`}
+        aria-label={`Fee info: ${title}`}
+        className="inline-flex max-w-full rounded-md text-left transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+      >
+        {badge}
+      </button>
+    );
+  }
+  return badge;
 }
 
 export function FeePlanCheckCard({ record, className = '' }) {
@@ -189,7 +218,10 @@ export function FeePlanCheckCard({ record, className = '' }) {
   if (!check) return null;
   const rows = [
     ['Plan', record.plan || (check.planDays ? `${check.planDays} days a week` : 'Not set')],
-    ['Standard fee', `PKR ${check.standardFee.toLocaleString('en-PK')} for ${check.planLabel}`],
+    [
+      'Standard fee',
+      `${check.standardFeeFormatted} for ${check.planLabel}${check.foreignPlan ? ` (${check.currency} plan)` : ''}`,
+    ],
     ['Saved fee', fmtMoneyWithPkr(record.fee || record.paymentAmount, record)],
   ];
   if (check.status === 'foreign') {
@@ -197,12 +229,15 @@ export function FeePlanCheckCard({ record, className = '' }) {
   } else {
     rows.push([
       'Difference',
-      check.gap === 0
+      check.status === 'exact'
         ? 'Matches the standard plan fee'
-        : check.gap > 0
-          ? `PKR ${check.gap.toLocaleString('en-PK')} below the plan fee (${check.gapPct}% discount)`
-          : `PKR ${Math.abs(check.gap).toLocaleString('en-PK')} above the plan fee`,
+        : check.status === 'above'
+          ? `${check.gapFormatted} above the plan fee`
+          : `${check.gapFormatted} below the plan fee (${check.gapPct}% discount)`,
     ]);
+  }
+  if (check.feePkr != null && check.currency !== 'PKR') {
+    rows.push(['PKR equivalent', `${fmtMoney(check.feePkr, 'PKR')} at the saved exchange rate`]);
   }
   if (check.scheduledDays) {
     rows.push([
@@ -233,6 +268,96 @@ export function FeePlanCheckCard({ record, className = '' }) {
         </p>
       )}
     </div>
+  );
+}
+
+// Full fee breakdown for one record, opened from the fee-plan badge in lists:
+// payment status, agreed fee, paid amount, remaining balance, plan comparison
+// and the saved payment screenshot link. Keeping it in a modal means the tiny
+// table badge never has to squeeze all of this into one cell.
+export function FeeInfoModal({ record, onClose, onOpenRecord }) {
+  if (!record) return null;
+  const check = getFeePlanCheck(record);
+  const paymentLink = getPaymentLink(record);
+  const name =
+    record.name || record.studentName || record.title || record.person || record.id || 'Record';
+  const feeNum = parseMoneyAmount(record.fee).numeric;
+  const paidNum = parseMoneyAmount(record.paymentAmount).numeric;
+  const balance =
+    feeNum != null && paidNum != null ? Math.round((feeNum - paidNum) * 100) / 100 : null;
+  const days = Array.isArray(record.days) ? record.days.join(', ') : record.days;
+  const rows = [
+    ['Monthly fee', record.fee ? fmtMoneyWithPkr(record.fee, record) : 'Not set'],
+    ['Amount paid', record.paymentAmount ? fmtMoneyWithPkr(record.paymentAmount, record) : 'Not recorded'],
+    ...(balance != null && balance > 0 ? [['Balance due', fmtMoneyWithPkr(balance, record)]] : []),
+    ...(balance != null && balance < 0
+      ? [['Overpaid', fmtMoneyWithPkr(Math.abs(balance), record)]]
+      : []),
+    ['Plan', record.plan || 'Not selected'],
+    ['Class days', days || 'Not set'],
+    ['Payment date', record.paymentDate ? prettyDate(record.paymentDate) : 'Not recorded'],
+    ['Follow-up', record.followup ? prettyDate(record.followup) : 'Not set'],
+  ];
+  return (
+    <ModalShell
+      eyebrow="FEES"
+      title={`Fee info — ${name}`}
+      sub="Saved fee, paid amount and plan comparison for this record."
+      onClose={onClose}
+      maxWidth="max-w-[480px]"
+      footer={
+        <>
+          {onOpenRecord && (
+            <Button variant="secondary" onClick={onOpenRecord}>
+              <ExternalLink size={13} /> Open full record
+            </Button>
+          )}
+          <Button variant="primary" onClick={onClose}>
+            Close
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge status={record.payment || 'Pending'}>{record.payment || 'Pending'}</Badge>
+          {record.fee ? (
+            <b className="min-w-0 break-words text-sm font-bold text-ink">
+              {fmtMoneyWithPkr(record.fee, record)}
+            </b>
+          ) : null}
+          {record.plan ? (
+            <span className="break-words text-[11px] font-medium text-muted">{record.plan}</span>
+          ) : null}
+        </div>
+        <dl className="grid grid-cols-1 gap-2 rounded-xl border border-line bg-pale/40 p-3 text-xs sm:grid-cols-2">
+          {rows.map(([label, value]) => (
+            <div key={label} className="flex min-w-0 flex-wrap gap-1">
+              <dt className="font-semibold text-muted">{label}:</dt>
+              <dd className="min-w-0 break-words font-medium text-ink">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {check && <FeePlanCheckCard record={record} />}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand/20 bg-mint/40 p-3">
+          <span className="min-w-0 break-words text-xs font-semibold text-ink">
+            Payment screenshot
+          </span>
+          {paymentLink ? (
+            <a
+              href={paymentLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-brand/25 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-brand transition hover:bg-brand hover:text-white"
+            >
+              <Eye size={13} /> Open screenshot
+            </a>
+          ) : (
+            <span className="text-[11px] text-muted">No screenshot link saved.</span>
+          )}
+        </div>
+      </div>
+    </ModalShell>
   );
 }
 

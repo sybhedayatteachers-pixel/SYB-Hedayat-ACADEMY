@@ -40,6 +40,7 @@
   - `3 days a week` = `4,000 PKR/month` (`4000`)
   - `4 days a week` = `5,000 PKR/month` (`5000`)
   - `5 days a week` = `6,000 PKR/month` (`6000`)
+- **Foreign Fee Tiers (per currency)**: `FOREIGN_FEE_PLANS` in `constants.js` holds the agreed monthly prices for students abroad. `GBP (United Kingdom)`: `2 days = £20`, `3 = £30`, `4 = £40`, `5 = £50`, `6 = £60`. `FEE_PLAN_COUNTRIES` maps a country (United Kingdom incl. UK/England aliases) to its currency. `getFeePlanCheck` compares a foreign student in their own currency against these tiers (no exchange rate needed) and only falls back to a saved `fxRateToPKR` for currencies without tiers; gap totals are always grouped per currency (never £ + PKR). Lead Messages pick the plan list for the lead's country (UK leads get £, others PKR). Foreign tiers never auto-fill a record's fee - the agreed amount is still entered by the admin.
 - **Centralized HBL Bank Account & QR Code**:
   - QR Code image: `/hbl-qr.png` (cropped from the academy's HBL Share Details QR)
   - Bank: `HBL (Habib Bank Limited)`

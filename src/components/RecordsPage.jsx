@@ -56,6 +56,7 @@ import {
   CopyChip,
   EmptyState,
   FEE_CHECK_TONES,
+  FeeInfoModal,
   FeePlanBadge,
   ModalShell,
   PageHeader,
@@ -467,6 +468,9 @@ export function RecordsPage({
   );
   const [selectedIds, setSelectedIds] = useState([]);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  // Payment cell → Fee info modal (fee, paid amount, plan check, screenshot).
+  const [feeInfoRow, setFeeInfoRow] = useState(null);
+  const openFeeInfo = canViewFinance ? setFeeInfoRow : undefined;
   const [internalDemoDateFilter, setInternalDemoDateFilter] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
   const activeDemoDateFilter = onDemoDateFilterChange ? demoDateFilter : internalDemoDateFilter;
@@ -757,7 +761,7 @@ export function RecordsPage({
           <Badge status={row.payment || 'Pending'}>
             {row.payment || 'Pending'}
           </Badge>
-          <FeePlanBadge record={row} />
+          <FeePlanBadge record={row} onClick={openFeeInfo} />
           <PaymentLinkButton record={row} />
         </div>,
         <div key="ros" className="flex flex-wrap items-center gap-1.5">
@@ -796,7 +800,7 @@ export function RecordsPage({
           {moneySummaryParts(row).map((part) => (
             <span key={part} className="text-xs font-medium text-muted">{part}</span>
           ))}
-          <FeePlanBadge record={row} />
+          <FeePlanBadge record={row} onClick={openFeeInfo} />
           <PaymentLinkButton record={row} />
         </div>,
         <Badge key="st" status={row.status}>
@@ -981,11 +985,18 @@ export function RecordsPage({
   // so a discounted student never hides inside the table.
   const feePlanWatch = useMemo(() => {
     if (table !== 'students') return [];
+    const currencyRank = (check) => (check.currency === 'PKR' ? 0 : 1);
     return (data.students || [])
       .filter((stu) => stu.status !== 'Withdrawn')
       .map((stu) => ({ stu, check: getFeePlanCheck(stu) }))
       .filter(({ check }) => check && (['discount', 'heavy-discount', 'above'].includes(check.status) || check.daysMismatch > 0))
-      .sort((a, b) => (b.check.gap || 0) - (a.check.gap || 0) || (b.check.daysMismatch || 0) - (a.check.daysMismatch || 0));
+      .sort(
+        (a, b) =>
+          currencyRank(a.check) - currencyRank(b.check) ||
+          String(a.check.currency).localeCompare(String(b.check.currency)) ||
+          (b.check.gap || 0) - (a.check.gap || 0) ||
+          (b.check.daysMismatch || 0) - (a.check.daysMismatch || 0)
+      );
   }, [table, data.students]);
 
   // Zoom Accounts: everyone who still needs a Zoom account email. These
@@ -1151,7 +1162,7 @@ export function RecordsPage({
             <Wallet size={15} className="shrink-0 text-amber-600" />
             <b className="font-display text-[13px] font-bold">Fee plan watch ({feePlanWatch.length})</b>
             <span className="text-[11px] font-medium text-amber-800/80">
-              Red = big discount · Amber = small discount · Blue = above plan
+              Red = big discount · Amber = small discount · Blue = above plan · Foreign fees are compared in their own currency (£, $)
             </span>
             <Button
               size="sm"
@@ -1172,7 +1183,7 @@ export function RecordsPage({
                 key={stu.id}
                 type="button"
                 onClick={() => setSelected(stu)}
-                title={`${stu.name} · ${check.planLabel} · saved fee ${stu.fee || stu.paymentAmount || 'not set'}`}
+                title={`${stu.name} · ${check.planLabel} · saved fee ${moneySummaryParts(stu).join(' · ') || 'not set'} · standard ${check.standardFeeFormatted}`}
                 className={`inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border px-2 py-1 text-left text-[11px] font-semibold transition hover:brightness-95 ${
                   FEE_CHECK_TONES[check.status] || FEE_CHECK_TONES.exact
                 }`}
@@ -1181,6 +1192,9 @@ export function RecordsPage({
                 <span className="opacity-80">
                   {check.compareDays}d · {check.label}
                 </span>
+                {check.currency !== 'PKR' && (
+                  <span className="rounded bg-white/70 px-1 text-[10px]">{check.currency}</span>
+                )}
                 {check.daysMismatch > 0 && (
                   <span className="rounded bg-white/70 px-1 text-[10px]">+{check.daysMismatch}d</span>
                 )}
@@ -1709,14 +1723,14 @@ export function RecordsPage({
                           <div className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
                             <span className="font-semibold text-ink/70">Plan: </span>
                             {row.plan}
-                            {table === 'demos' && <FeePlanBadge record={row} />}
+                            {table === 'demos' && <FeePlanBadge record={row} onClick={openFeeInfo} />}
                           </div>
                         ) : null}
                         {table === 'students' && (row.payment || row.fee || row.paymentAmount) ? (
                           <div className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
                             <span className="font-semibold text-ink/70">Payment: </span>
                             {[row.payment || '', ...moneySummaryParts(row)].filter(Boolean).join(' · ')}
-                            <FeePlanBadge record={row} />
+                            <FeePlanBadge record={row} onClick={openFeeInfo} />
                             <PaymentLinkButton record={row} />
                           </div>
                         ) : null}
@@ -1724,7 +1738,7 @@ export function RecordsPage({
                           <div className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
                             <span className="font-semibold text-ink/70">Payment: </span>
                             {row.payment || 'Pending'}
-                            <FeePlanBadge record={row} />
+                            <FeePlanBadge record={row} onClick={openFeeInfo} />
                             <PaymentLinkButton record={row} />
                           </div>
                         ) : null}
@@ -2076,6 +2090,22 @@ export function RecordsPage({
               from all linked views (schedule, attendance, tasks). If this was a mistake, press Undo in the toast.
             </p>
           </ModalShell>
+        )}
+
+        {feeInfoRow && (
+          <FeeInfoModal
+            record={feeInfoRow}
+            onClose={() => setFeeInfoRow(null)}
+            onOpenRecord={
+              readOnly
+                ? undefined
+                : () => {
+                    const row = feeInfoRow;
+                    setFeeInfoRow(null);
+                    setSelected(row);
+                  }
+            }
+          />
         )}
 
         {selectedRow && (

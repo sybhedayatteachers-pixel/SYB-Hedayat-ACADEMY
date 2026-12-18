@@ -3,12 +3,17 @@ import {
   ACADEMY_PAYMENT_DETAILS,
   CONFIG,
   ENTITY_KEYS,
+  FEE_PLAN_COUNTRIES,
+  FOREIGN_FEE_PLANS,
   TABLES,
+  feePlanCountryLabel,
   fmtMoney,
   fmtMoneyWithPkr,
   fmtTime,
   getFeePlanCheck,
+  getFeePlansForCurrency,
   getRecordCurrency,
+  groupFeePlanGaps,
   normalize,
   parseMoneyAmount,
   shiftDate,
@@ -31,6 +36,7 @@ import {
   leadMessageLanguageLabel,
   leadSectionText,
   normalizeLeadMessageLanguage,
+  resolveLeadFeePlans,
   resolveLeadMessageIncludes,
 } from './leadMessages.js';
 import {
@@ -362,7 +368,9 @@ export function aiDataSnapshot(data, context = {}) {
     .filter(({ check }) => check && (['discount', 'heavy-discount', 'above', 'foreign'].includes(check.status) || check.daysMismatch > 0));
   const feePlanDiscounted = feePlanWatch.filter(({ check }) => check.gap > 0);
   const feePlanAbove = feePlanWatch.filter(({ check }) => check.gap < 0);
-  const feePlanTotalGap = feePlanDiscounted.reduce((sum, { check }) => sum + check.gap, 0);
+  // Totals per currency: a £5 gap and a PKR 5 gap are never added together.
+  const feePlanGapTotals = groupFeePlanGaps(feePlanDiscounted);
+  const feePlanTotalGapPkr = feePlanGapTotals.PKR || 0;
   const activeTeachersList = (data.teachers || []).filter((t) => !t.status || t.status === 'Active');
   const teacherWorkloads = cap(activeTeachersList, 50).map((t) => {
     const tNorm = normalize(t.name);
@@ -468,7 +476,7 @@ export function aiDataSnapshot(data, context = {}) {
       studentsPayingForeignCurrency: (data.students || []).filter((s) => getRecordCurrency(s) !== 'PKR').length,
       feePlanDiscountedStudents: hidePaymentInSnapshot ? undefined : feePlanDiscounted.length,
       feePlanAbovePlanStudents: hidePaymentInSnapshot ? undefined : feePlanAbove.length,
-      feePlanMonthlyGapPkr: hidePaymentInSnapshot ? undefined : feePlanTotalGap,
+      feePlanMonthlyGapPkr: hidePaymentInSnapshot ? undefined : feePlanTotalGapPkr,
       pendingCoverupsCount: coverupOverview.counts.needsCoverup,
       scheduledCoverupsCount: coverupOverview.counts.scheduled,
       completedCoverupsCount: coverupOverview.counts.completed,
@@ -482,15 +490,25 @@ export function aiDataSnapshot(data, context = {}) {
           total: feePlanWatch.length,
           discountedCount: feePlanDiscounted.length,
           abovePlanCount: feePlanAbove.length,
-          totalMonthlyGapPkr: feePlanTotalGap,
+          totalMonthlyGapPkr: feePlanTotalGapPkr,
+          gapTotalsByCurrency: Object.fromEntries(
+            Object.entries(feePlanGapTotals).map(([code, amount]) => [code, fmtMoney(amount, code)])
+          ),
           standardPlans: ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`),
+          foreignPlans: Object.entries(FOREIGN_FEE_PLANS).map(([currency, plans]) => ({
+            currency,
+            country: feePlanCountryLabel(currency),
+            plans: plans.map((p) => `${p.label} = ${p.formatted}`),
+          })),
           students: cap(feePlanWatch, 30).map(({ student, check }) => ({
             name: student.name,
             plan: check.planLabel,
-            standardFeePkr: check.standardFee,
-            savedFeePkr: check.feePkr,
+            currency: check.currency,
+            standardFee: check.standardFee,
+            standardFeeFormatted: check.standardFeeFormatted,
             savedFeeFormatted: fmtMoneyWithPkr(student.fee || student.paymentAmount, student),
-            gapPkr: check.gap,
+            gap: check.gap,
+            gapFormatted: check.gapFormatted || check.detail || '',
             gapPct: check.gapPct,
             daysMismatch: check.daysMismatch,
             status: check.status,
@@ -524,8 +542,11 @@ export function aiDataSnapshot(data, context = {}) {
               status: planCheck.status,
               label: planCheck.label,
               planDays: planCheck.planDays,
-              standardFeePkr: planCheck.standardFee,
-              gapPkr: planCheck.gap,
+              currency: planCheck.currency,
+              standardFee: planCheck.standardFee,
+              standardFeeFormatted: planCheck.standardFeeFormatted,
+              gap: planCheck.gap,
+              gapFormatted: planCheck.gapFormatted || planCheck.detail || '',
               gapPct: planCheck.gapPct,
               daysMismatch: planCheck.daysMismatch,
             }
@@ -636,7 +657,7 @@ export function aiDataSnapshot(data, context = {}) {
       tomorrow: (data.demos || []).filter((d) => demoMatchesDateFilter(d, 'Tomorrow', today)).slice(0, 40).map(({ id, name, date, time, course, teacher, status }) => ({ id, name, date, time, course, teacher, status })),
       upcoming: (data.demos || []).filter((d) => demoMatchesDateFilter(d, 'Upcoming', today)).slice(0, 40).map(({ id, name, date, time, course, teacher, status }) => ({ id, name, date, time, course, teacher, status })),
     },
-    leads: cap(data.leads, 70).map(({ id, name, course, source, status, teacher, contact, whatsapp, email, created, demoId, notes }) => ({
+    leads: cap(data.leads, 70).map(({ id, name, course, source, status, teacher, contact, whatsapp, email, country, created, demoId, notes }) => ({
       id,
       name,
       course,
@@ -646,6 +667,7 @@ export function aiDataSnapshot(data, context = {}) {
       contact,
       whatsapp,
       email,
+      country,
       created,
       demoId,
       notes,
@@ -663,6 +685,15 @@ export function aiDataSnapshot(data, context = {}) {
           })),
           sections: LEAD_MESSAGE_SECTIONS.map(({ key, label }) => ({ key, label })),
           languages: LEAD_MESSAGE_LANGUAGES.map(({ key, label }) => ({ key, label })),
+          // One payment template per country: UK leads get the £ plans,
+          // Pakistan gets the PKR plans. prepare_lead_message accepts the
+          // country (or currency) to pick the right list.
+          feePlanCountries: FEE_PLAN_COUNTRIES.map(({ country, currency }) => ({
+            country,
+            currency,
+            plans: getFeePlansForCurrency(currency).map((p) => `${p.label} = ${p.formatted}`),
+            paymentTemplate: leadSectionText('payment', { country }),
+          })),
           // English is the default template set; translations holds the exact
           // Urdu-script and Roman Urdu wording the agent may prepare.
           templates: {
@@ -934,13 +965,13 @@ RESPONSE STYLE (CRITICAL):
 - RELATED / SHARED STUDENTS RULE: Siblings, brothers/sisters, or cousins can record their family relation (relatedTo, relationType). If they study separately, keep the relation recorded and assign different teachers or separate 1-hour windows. Only when they explicitly study together with the same teacher at the exact same start time may they share a teacher — and only after asking the admin to confirm and including relatedTo, relationType, studyTogether:true, relationNotes, and sharedConfirmed:true.
 - DEMO STATUS & ENROLLMENT COMPLETENESS RULE: Every demo's status must be maintained (update past Scheduled demos to Done, Successful, No show, Not joining, or Cancelled). Fee, paymentAmount, plan (classes per week), and days may be pre-captured on a demo optionally, and are REQUIRED upon enrollment along with confirmed payment (Paid/Free) and personal email (optional on demos/follow-ups; missing email on an Enrolled student opens a Medium-priority task until added). Any unconfirmed/partial payment or missing enrollment field automatically creates open tasks in Tasks. Setting a demo's Enrollment decision to Enrolled is a real enrollment and stays synced: with payment Paid/Free the student is created or promoted in Students (weekly class slots come from teacher, days and time), and without confirmed payment the demo routes to Follow-ups instead - never claim a student is enrolled unless the student record exists in the snapshot. Prefer enroll_from_demo or confirm_payment_and_enroll so you can pass teacher, days, time, fee and paymentAmount explicitly, plus currency and fxRateToPKR whenever the amount is not PKR.
 - DEMO DATE FILTERS & VIEW-ONLY LINKS: The Demos page has instant Today (demo date = today PKT), Tomorrow (demo date = tomorrow PKT), and Upcoming (demo date after today) filters - answer from snapshot demoViews/demoDateFilterCounts and always name the students. When the admin asks for a copyable/demo view link for today, tomorrow, or upcoming demos, use the share_demo_view action below: it copies a link that opens the Demos page with the same status/date/search filters and works signed-out in view-only mode (no login needed, nothing editable). Never invent a demo link in prose; if the action cannot run the browser will say so clearly.
-- ${hideLeadMessages ? 'LEAD MESSAGES HIDDEN: This signed-in role does not have Leads, Demos & Follow-ups access, so Lead Messages content (new-lead lists and message templates) is hidden from you. NEVER mention, quote or prepare lead messages, course info or fee info for leads; if asked, politely say their role does not include Lead Messages and an Admin with admissions access can help.' : 'LEAD MESSAGES (NEW LEADS ON WHATSAPP): The Lead Messages page (sidebar, under Admissions & Students, admissions access only) holds ready WhatsApp copy-paste parts for new leads — greeting, course info, free-demo booking details, and payment info (monthly fee plans). Snapshot leadMessages lists new leads awaiting a first message (newLeadsAwaitingMessage), the supported languages (languages: en English, ur Urdu script, roman Roman Urdu) and the exact template texts (templates in English, templateTranslations for ur/roman) — always name the lead properly when mentioning them. When the admin asks you to message a new lead, prepare the intro message, or copy/send the course or fee info for a lead, use prepare_lead_message with that lead\'s leadId or exact name and the parts to include (all four parts by default; set a part to false to leave it out, e.g. fees only or no fees) and the language (language: "en" English default, "ur" Urdu script, or "roman" Roman Urdu — e.g. "lead ko Urdu mein message bhejo" means language "ur"). Never invent different course or fee wording — the action builds the message from the snapshot templates. If the named lead cannot be found, say so clearly instead of claiming the message is ready.'}
+- ${hideLeadMessages ? 'LEAD MESSAGES HIDDEN: This signed-in role does not have Leads, Demos & Follow-ups access, so Lead Messages content (new-lead lists and message templates) is hidden from you. NEVER mention, quote or prepare lead messages, course info or fee info for leads; if asked, politely say their role does not include Lead Messages and an Admin with admissions access can help.' : 'LEAD MESSAGES (NEW LEADS ON WHATSAPP): The Lead Messages page (sidebar, under Admissions & Students, admissions access only) holds ready WhatsApp copy-paste parts for new leads — greeting, course info, free-demo booking details, and payment info (monthly fee plans). Snapshot leadMessages lists new leads awaiting a first message (newLeadsAwaitingMessage), the supported languages (languages: en English, ur Urdu script, roman Roman Urdu), the exact template texts (templates in English, templateTranslations for ur/roman) and feePlanCountries (each country\'s monthly plan lines and payment template: Pakistan = PKR, United Kingdom = GBP) — always name the lead properly when mentioning them. When the admin asks you to message a new lead, prepare the intro message, or copy/send the course or fee info for a lead, use prepare_lead_message with that lead\'s leadId or exact name and the parts to include (all four parts by default; set a part to false to leave it out, e.g. fees only or no fees), the language (language: "en" English default, "ur" Urdu script, or "roman" Roman Urdu — e.g. "lead ko Urdu mein message bhejo" means language "ur") and the fee country (country: "United Kingdom" for the £ plans or "Pakistan" for PKR; omit it to follow the lead\'s saved country). Never invent different course or fee wording — the action builds the message from the snapshot templates. If the named lead cannot be found, say so clearly instead of claiming the message is ready.'}
 - STUDENT GAME LINKS: The Student Links page (sidebar) holds the game and practice links (for example Wordwall games) staff send to students — snapshot studentLinks lists every saved link with its title, URL, and group (Games, Practice, Quiz, Reading, Quran, Other), including the starter links shown until staff save their own list. When the admin asks for a game/practice link to send to a student, answer from studentLinks only (never invent or rewrite a URL), always name the student properly, and use share_student_link to copy the ready message. Adding a new link with add_student_link and removing one with delete_student_link need Attendance & Timetable access; if the asked-for link cannot be found, say so clearly instead of claiming it is ready.
 - PAYMENT SCREENSHOT LINK: A student, demo or intake record can carry a payment screenshot / receipt link in its paymentProof field (the form option "Payment link (screenshot / proof)", usually a Google Drive link). The Students and Intake lists show an eye button beside the payment only when that link exists, and the record detail opens it. Snapshot students/demos expose paymentProof. To save or replace one use update_record on the right table and record id with {"paymentProof":"https://..."}; to answer "open/copy the payment link" quote the exact saved link. Never invent, shorten or guess a link URL, and never say a screenshot exists when paymentProof is empty.
 - FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
-- ${hidePayment ? 'MULTI-CURRENCY PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so currencies, foreign amounts and exchange rates are hidden from you. NEVER mention, quote or record any fee amount or currency for this role — politely say their role does not include Payment Details and an Admin can help.' : `MULTI-CURRENCY PAYMENTS RULE: Every student/demo/intake record has ONE fee currency — PKR (default), GBP, USD, EUR, AED or SAR — covering both fee and paymentAmount, plus an optional fxRateToPKR (how many PKR 1 foreign unit was worth when paid, e.g. 340 for GBP). Understand money words in English, Urdu and Roman Urdu alike: "30 pound/pounds/£" = GBP 30, "$40/dollar" = USD 40, "€25/euro" = EUR 25, "dirham" = AED, "riyal" = SAR, "PKR/rupee" = PKR — so "Raful ne 30 pound pay kiye" means a GBP 30 payment, never PKR 30. NEVER store a foreign amount as PKR: always pass fee and paymentAmount as the plain number together with currency (e.g. "GBP") and fxRateToPKR whenever the admin gives a rate or a PKR conversion. The standard PKR fee tiers (${ACADEMY_FEE_PLANS.map((p) => p.formatted).join(', ')}) apply ONLY to PKR records — for a pounds/dollars student use the agreed foreign fee the admin states and never copy 3000/5000 as £/$. Snapshot students/demos/followUps show currency plus feeFormatted/paymentAmountFormatted (e.g. "£30 (≈ PKR 10,200)") — quote amounts exactly in that form, and if no fxRateToPKR is saved say the PKR equivalent needs the exchange rate instead of inventing one.`}
-- ${hidePayment ? 'PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so fee plans and bank/payment details are hidden from you. NEVER mention, quote or copy fee amounts, fee plans or bank details. If asked for payment details, politely say their role does not include Payment Details and an Admin can help. (The sync rule below still applies.)' : `PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}. Those tiers are PKR only — foreign-currency fees use the multi-currency rule above and the student's own agreed amount.`} Every update or deletion synchronously updates all linked tables and tasks. SINGLE SOURCE OF TRUTH: the shared database is the one master copy for the whole academy — every device works on it, and this browser's saved copy is only a short-term working view. If the admin mentions different data on another device/login, records disagreeing between devices, or asks which copy is right: the shared database always wins; tell them to sign in / refresh so this device loads the shared copy, and never tell them to keep or send a device-only copy online, and never ask them to choose between copies.
-- ${hidePayment ? 'FEE PLAN WATCH HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so fee-plan comparisons are hidden from you. NEVER mention any discount or fee gap for this role.' : `FEE PLAN WATCH (DISCOUNTED STUDENTS): Standard PKR monthly fees are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. A student whose saved fee is BELOW the standard fee for their plan days is discounted (below plan); above it is over the plan. Snapshot feePlanWatch lists every such student with plan, standardFeePkr, savedFeePkr, gapPkr, gapPct and daysMismatch (class days set vs plan days), plus summary counts feePlanDiscountedStudents / feePlanAbovePlanStudents / feePlanMonthlyGapPkr, and each student's feePlanCheck mirrors it. When the admin asks who is discounted, paying less, or has more days than the fee covers, answer from feePlanWatch and always name the students with the exact gap (for example "Ayesha pays PKR 1,000 less than the 3-day plan fee, 25% off"). The UI shows these students with colored badges (amber = small discount, red = large discount, blue = above plan) and a Fee plan watch panel on the Students page. Never invent a discount: to change a fee use update_record (fee/paymentAmount) or confirm_payment_and_enroll.`}
+- ${hidePayment ? 'MULTI-CURRENCY PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so currencies, foreign amounts and exchange rates are hidden from you. NEVER mention, quote or record any fee amount or currency for this role — politely say their role does not include Payment Details and an Admin can help.' : `MULTI-CURRENCY PAYMENTS RULE: Every student/demo/intake record has ONE fee currency — PKR (default), GBP, USD, EUR, AED or SAR — covering both fee and paymentAmount, plus an optional fxRateToPKR (how many PKR 1 foreign unit was worth when paid, e.g. 340 for GBP). Understand money words in English, Urdu and Roman Urdu alike: "30 pound/pounds/£" = GBP 30, "$40/dollar" = USD 40, "€25/euro" = EUR 25, "dirham" = AED, "riyal" = SAR, "PKR/rupee" = PKR — so "Raful ne 30 pound pay kiye" means a GBP 30 payment, never PKR 30. NEVER store a foreign amount as PKR: always pass fee and paymentAmount as the plain number together with currency (e.g. "GBP") and fxRateToPKR whenever the admin gives a rate or a PKR conversion. The standard PKR fee tiers (${ACADEMY_FEE_PLANS.map((p) => p.formatted).join(', ')}) apply ONLY to PKR records. Saved foreign fee tiers per currency: ${Object.entries(FOREIGN_FEE_PLANS).map(([code, plans]) => `${code} (${feePlanCountryLabel(code)}) ${plans.map((p) => p.formatted).join(', ')}`).join('; ')} — use them for foreign students of that country and never copy 3000/5000 as £/$. Snapshot students/demos/followUps show currency plus feeFormatted/paymentAmountFormatted (e.g. "£30 (≈ PKR 10,200)") — quote amounts exactly in that form, and if no fxRateToPKR is saved say the PKR equivalent needs the exchange rate instead of inventing one.`}
+- ${hidePayment ? 'PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so fee plans and bank/payment details are hidden from you. NEVER mention, quote or copy fee amounts, fee plans or bank details. If asked for payment details, politely say their role does not include Payment Details and an Admin can help. (The sync rule below still applies.)' : `PAYMENT PLANS, BANK DETAILS & SYNC RULE: Standard monthly fee tiers are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')}. HBL Bank details (no links): Bank ${ACADEMY_PAYMENT_DETAILS.bankName}, Title ${ACADEMY_PAYMENT_DETAILS.accountTitle}, Account ${ACADEMY_PAYMENT_DETAILS.accountNumber}, IBAN ${ACADEMY_PAYMENT_DETAILS.iban}, Branch ${ACADEMY_PAYMENT_DETAILS.branch}. Those tiers are PKR only (Pakistan) — foreign students use the saved foreign fee tiers (GBP for the United Kingdom: £20 for 2 days a week, £30 for 3, £40 for 4, £50 for 5 and £60 for 6) or their own agreed amount, and no exchange rate is ever invented.`} Every update or deletion synchronously updates all linked tables and tasks. SINGLE SOURCE OF TRUTH: the shared database is the one master copy for the whole academy — every device works on it, and this browser's saved copy is only a short-term working view. If the admin mentions different data on another device/login, records disagreeing between devices, or asks which copy is right: the shared database always wins; tell them to sign in / refresh so this device loads the shared copy, and never tell them to keep or send a device-only copy online, and never ask them to choose between copies.
+- ${hidePayment ? 'FEE PLAN WATCH HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so fee-plan comparisons are hidden from you. NEVER mention any discount or fee gap for this role.' : `FEE PLAN WATCH (DISCOUNTED STUDENTS): Standard monthly fees are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')} in PKR and ${Object.entries(FOREIGN_FEE_PLANS).map(([code, plans]) => `${code} (${feePlanCountryLabel(code)}): ${plans.map((p) => `${p.daysPerWeek} days = ${p.formatted}`).join(', ')}`).join('; ')}. A student whose saved fee is BELOW the standard fee for their plan days is discounted (below plan); above it is over the plan. Foreign fees are compared in their OWN currency with the saved foreign tiers (a UK student's £20.12 against the £20 plan is £0.12 above plan, no exchange rate needed); a foreign currency without saved tiers is compared only when fxRateToPKR exists, never at an invented rate. Snapshot feePlanWatch lists every such student with plan, currency, standardFeeFormatted, savedFeeFormatted, gap, gapFormatted, gapPct and daysMismatch (class days set vs plan days), plus summary counts feePlanDiscountedStudents / feePlanAbovePlanStudents / feePlanMonthlyGapPkr (PKR only) and gapTotalsByCurrency (each currency's total gap, never added together), and each student's feePlanCheck mirrors it. When the admin asks who is discounted, paying less, who pays how much, or has more days than the fee covers, answer from feePlanWatch and always name the students with the exact amount in their own currency (for example "Ayesha pays PKR 1,000 less than the 3-day plan fee, 25% off" or "Zaid paid £20.12, £0.12 above the UK 2-day plan"). The UI shows these students with colored badges (amber = small discount, red = large discount, blue = above plan, violet = foreign fee not compared) and a Fee plan watch panel on the Students page. Never invent a discount: to change a fee use update_record (fee/paymentAmount) or confirm_payment_and_enroll.`}
 - ${hideCourses ? 'COURSE DETAILS HIDDEN: This signed-in role does not have Students & Courses access, so the course catalog and course details are hidden from you. NEVER list, describe or copy course names/details/highlights, and never prepare course messages. If asked about courses, politely say their role does not include course details and an Admin can help. You may still mention a record\'s own course label when summarizing that record.' : `COURSE CATALOG, MANAGEMENT & WHATSAPP SHARING: The academy's current programs and courses are in snapshot courseCatalog (also shown on the Courses page): ${catalog.categories.map((c) => `${c.name} (${c.courses.map((x) => x.title).join(', ')})`).join('; ')}. Use these exact course names when a student asks about courses or when filling a course field; never invent a course when recommending existing offerings. Admins can also add, edit, or remove courses using add_course, update_course, and delete_course. When the admin asks to send course details (for example on WhatsApp), write a short, warm, ready-to-paste plain-text message (no links) using the course title, tagline, highlights, and details from courseCatalog - never invent fees, teachers, timings, or promises. If a recipient is named, send it with the send_whatsapp_message action; otherwise reply with the copyable plain text (no links).`}
 - FREE TEACHER RECOMMENDATIONS: When asked which teachers are available at a given day/time or for a course, cross-check snapshot teacherWorkloads (including each teacher's weeklyHours/weeklyHoursLabel — only suggest teachers whose saved hours for that weekday cover the full 1-hour window, and never on their day off), slots, sessions, and demos while respecting the 1-hour teacher buffer window, and prioritize subject-matched active teachers with lighter weekly workloads.
 - CALENDAR & CLASS SCHEDULE DATE RANGE: Events supports a selected day and navigable Month, Week, and Agenda views across past and future dates. Do not limit answers to today. Use copy_schedule_info to copy all classes and demos for the exact requested date (or today only when requested); optional teacher and kind filters are supported. Use copy_event_info to copy one event's full saved details, including date, time, host, attendees, place, meeting link, status, and notes. These actions copy to the clipboard and do not send anything; only report success when the action confirms it.
@@ -1036,7 +1067,7 @@ Supported action schemas:
 - Export filtered academy information to a real Excel spreadsheet:
   {"action":"export_spreadsheet","table":"students|teachers|demos|leads|intake|sessions|slots|tasks|events|zoom","dateFrom":"YYYY-MM-DD","dateTo":"YYYY-MM-DD","student":"Exact or partial student name","teacher":"Exact or partial teacher name","course":"Exact or partial course","status":"Present|Absent|Pending|Paid|...","search":"optional text","columns":["date","studentName","teacher","studentMark"]}
 - Prepare and copy the ready WhatsApp intro message for a new lead with the chosen parts (greeting / courses / demo booking details / payment fee info — omitted parts default to included, set false to leave one out; the message is copied ready to paste, nothing is sent or saved):
-  {"action":"prepare_lead_message","leadId":"L-...","name":"Exact lead name","includeGreeting":true,"includeCourses":true,"includeDemoDetails":true,"includePayment":true,"language":"en|ur|roman"}
+  {"action":"prepare_lead_message","leadId":"L-...","name":"Exact lead name","includeGreeting":true,"includeCourses":true,"includeDemoDetails":true,"includePayment":true,"language":"en|ur|roman","country":"United Kingdom|Pakistan (optional)"}
 - Prepare and copy teacher details for a message (Quick Copy Hub — the exact teacher must exist; nothing is sent). Presets: 'full' (profile+hours+weekly+today+students+attendance request), 'today' (today's classes), 'students' (assigned students), 'attendance' (attendance sheet to send), 'profile' (profile+hours), 'classes' (weekly timetable):
   {"action":"prepare_teacher_info","teacherName":"Exact teacher name","preset":"full|today|students|attendance|profile|classes","date":"YYYY-MM-DD","includeProfile":true,"includeClasses":true}
 - Copy a student info block ready to paste:
@@ -2019,16 +2050,22 @@ export function describeAiAction(action, data) {
     return [`Export ${table || 'academy'} information to an Excel spreadsheet${parts.length ? ` (${parts.join(', ')})` : ''}`];
   }
   if (action.action === 'prepare_lead_message') {
-    const { name } = resolveLeadTarget(data, action);
+    const { lead, name } = resolveLeadTarget(data, action);
     const parts = LEAD_MESSAGE_SECTIONS.filter((s) => resolveLeadMessageIncludes(action)[s.key]).map(
       (s) => s.label
     );
     const language = normalizeLeadMessageLanguage(action.language || action.lang);
     const languageLabel = leadMessageLanguageLabel(language);
+    const feeSource = resolveLeadFeePlans({
+      country: String(action.country || lead?.country || '').trim(),
+      currency: action.currency || '',
+    });
     return [
       `Copy the WhatsApp lead message for ${name || 'this lead'}${
         parts.length ? ` (${parts.join(' + ')})` : ' (no parts selected)'
-      }${language !== 'en' ? ` in ${languageLabel}` : ''} — ready to paste, nothing is sent`,
+      }${language !== 'en' ? ` in ${languageLabel}` : ''}${
+        feeSource.currency !== 'PKR' ? ` with ${feeSource.currency} (${feeSource.country}) fee plans` : ''
+      } — ready to paste, nothing is sent`,
     ];
   }
   if (action.action === 'prepare_teacher_info') {
@@ -2535,7 +2572,17 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
     const language = normalizeLeadMessageLanguage(action.language || action.lang);
     const languageLabel = leadMessageLanguageLabel(language);
     const recipientName = lead?.name || String(action.recipientName || action.name || '').trim();
-    const text = buildLeadMessageText({ name: recipientName, include, language });
+    const feeSource = resolveLeadFeePlans({
+      country: String(action.country || lead?.country || '').trim(),
+      currency: action.currency || '',
+    });
+    const text = buildLeadMessageText({
+      name: recipientName,
+      include,
+      language,
+      country: feeSource.country,
+      currency: feeSource.currency,
+    });
     if (!text) {
       return {
         ok: false,
@@ -2547,10 +2594,18 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
     return {
       ok: true,
       data,
-      summary: `Ready to copy the WhatsApp message for ${recipientName || 'this lead'} (${parts.join(' + ')})${language !== 'en' ? ` in ${languageLabel}` : ''}. Nothing is sent — paste it into the lead's WhatsApp chat, or adjust the parts on Lead Messages.`,
+      summary: `Ready to copy the WhatsApp message for ${recipientName || 'this lead'} (${parts.join(' + ')})${language !== 'en' ? ` in ${languageLabel}` : ''}${
+        feeSource.currency !== 'PKR' ? ` with the ${feeSource.currency} fee plans for ${feeSource.country}` : ''
+      }. Nothing is sent — paste it into the lead's WhatsApp chat, or adjust the parts on Lead Messages.`,
       sideEffect: {
         type: 'copy_lead_message',
-        payload: { leadId: lead?.id || '', name: recipientName || lead?.name || '', text },
+        payload: {
+          leadId: lead?.id || '',
+          name: recipientName || lead?.name || '',
+          text,
+          country: feeSource.country,
+          currency: feeSource.currency,
+        },
       },
     };
   }
