@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createMessageQueue } from "../src/message-queue.js";
-import { cleanReplyText, extractBookingBlock, splitReplyMessages } from "../src/reply-format.js";
+import {
+  cleanReplyText,
+  extractBookingBlock,
+  looksLikeDemoConfirmation,
+  redactSensitive,
+  splitReplyMessages,
+} from "../src/reply-format.js";
 import { buildAssistantInstructions } from "../src/academy-knowledge.js";
 import { businessHoursNote, isWithinBusinessHours } from "../src/business-hours.js";
 import { statusLabel } from "../src/message-status.js";
@@ -104,6 +110,24 @@ test("splitReplyMessages sends the intro as separate messages", () => {
   assert.deepEqual(splitReplyMessages("Class is 3-4 days a week"), ["Class is 3-4 days a week"]);
   assert.deepEqual(splitReplyMessages("one --- two"), ["one --- two"]);
   assert.deepEqual(splitReplyMessages("---\n---"), []);
+});
+
+test("credentials are never sent to a WhatsApp chat", () => {
+  assert.equal(redactSensitive("password: hunter2"), "password: [hidden]");
+  assert.equal(redactSensitive("API key = abc123"), "API key = [hidden]");
+  assert.equal(redactSensitive("Service Role: sb_secret_abcdefghijk"), "Service Role: [hidden]");
+  assert.equal(redactSensitive("Your token is ready"), "Your token is ready");
+  assert.equal(redactSensitive("admin@syb.com password: 123"), "[hidden - credentials are never shared on WhatsApp]");
+  assert.equal(redactSensitive("Assalamu Alaikum, fee 3000 PKR hai"), "Assalamu Alaikum, fee 3000 PKR hai");
+  assert.match(cleanReplyText("Login password: secret123"), /\[hidden\]/);
+});
+
+test("a demo confirmation without a booking block is detected", () => {
+  assert.equal(looksLikeDemoConfirmation("Aapka demo 20 Dec ko 5 pm par book kar diya hai."), true);
+  assert.equal(looksLikeDemoConfirmation("Demo confirm ho gaya, 2026-12-20 ko milte hain"), true);
+  assert.equal(looksLikeDemoConfirmation("Demo ke liye 5 pm theek hai?"), false);
+  assert.equal(looksLikeDemoConfirmation("Hamari demo class free hai."), false);
+  assert.equal(looksLikeDemoConfirmation("Fee 3000 PKR hai"), false);
 });
 
 test("extractBookingBlock splits the visible reply and parses the booking", () => {

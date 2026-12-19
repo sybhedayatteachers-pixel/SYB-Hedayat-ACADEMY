@@ -1245,14 +1245,15 @@ export function recurringFor(date, data) {
 
   return data.slots.filter((slot) => {
     if (slot.status !== 'Active' || slot.weekday !== weekday) return false;
-    // A weekly class never runs before the student joined.
-    if ((slot.from || '') > date) return false;
-    if (slot.until && slot.until < date) return false;
     const stu = findStudentFor(data.students || [], slot.studentId || slot.studentName);
-    if (stu) {
-      if (['Paused', 'Withdrawn', 'Follow-up'].includes(stu.status)) return false;
-      if (!slot.from && stu.joined && stu.joined > date) return false;
-    }
+    // A weekly class never runs before the student joined, even when the slot
+    // itself was saved with an earlier start date.
+    const joined = stu?.joined || '';
+    const effectiveFrom =
+      slot.from && joined ? (slot.from > joined ? slot.from : joined) : slot.from || joined || '';
+    if (effectiveFrom > date) return false;
+    if (slot.until && slot.until < date) return false;
+    if (stu && ['Paused', 'Withdrawn', 'Follow-up'].includes(stu.status)) return false;
     const tea = findTeacherFor(data.teachers || [], slot.teacher);
     if (tea && tea.status && tea.status !== 'Active') return false;
     return true;
@@ -3273,6 +3274,31 @@ export function upsertRecord(data, table, record) {
         return { ok: false, error: 'Class duration must be a positive number of minutes.' };
       }
       clean.duration = Math.min(600, Math.round(duration));
+    }
+
+    // Enrollment/attendance tracking starts exactly on the student's joining
+    // date: never create or move a class before it. Editing an old legacy row
+    // in place is still allowed so it can be repaired.
+    const joinedStudent = findStudentFor(
+      next.students,
+      clean.student || clean.name || oldRecord?.student || oldRecord?.name
+    );
+    const effectiveDate = clean.date ?? oldRecord?.date ?? '';
+    const effectiveType = clean.type ?? oldRecord?.type ?? 'Class';
+    if (
+      joinedStudent?.joined &&
+      effectiveDate &&
+      effectiveDate < joinedStudent.joined &&
+      effectiveType !== 'Demo'
+    ) {
+      const dateChanged =
+        !oldRecord || String(clean.date ?? oldRecord.date ?? '') !== String(oldRecord.date ?? '');
+      if (dateChanged) {
+        return {
+          ok: false,
+          error: `This class is before ${joinedStudent.name}'s joining date (${joinedStudent.joined}). Attendance starts on the joining date.`,
+        };
+      }
     }
 
     // Attendance can only be recorded once the class has started. Notes,
@@ -6444,7 +6470,9 @@ export function getStudentAttendanceCalendar(student, data, yearInput, monthInde
         ? []
         : weeklySlots.filter((sl) => {
             if (sl.weekday !== weekday) return false;
-            const effFrom = sl.from || student?.joined || '';
+            const joined = student?.joined || '';
+            const effFrom =
+              sl.from && joined ? (sl.from > joined ? sl.from : joined) : sl.from || joined || '';
             const effUntil = sl.until || '';
             if (effFrom && effFrom > dateStr) return false;
             if (effUntil && effUntil < dateStr) return false;

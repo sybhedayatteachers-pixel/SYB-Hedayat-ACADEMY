@@ -275,7 +275,7 @@ export function FeePlanCheckCard({ record, className = '' }) {
 // payment status, agreed fee, paid amount, remaining balance, plan comparison
 // and the saved payment screenshot link. Keeping it in a modal means the tiny
 // table badge never has to squeeze all of this into one cell.
-export function FeeInfoModal({ record, onClose, onOpenRecord }) {
+export function FeeInfoModal({ record, onClose, onOpenRecord, onOpenScreenshot }) {
   if (!record) return null;
   const check = getFeePlanCheck(record);
   const paymentLink = getPaymentLink(record);
@@ -344,19 +344,122 @@ export function FeeInfoModal({ record, onClose, onOpenRecord }) {
             Payment screenshot
           </span>
           {paymentLink ? (
-            <a
-              href={paymentLink}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-brand/25 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-brand transition hover:bg-brand hover:text-white"
-            >
-              <Eye size={13} /> Open screenshot
-            </a>
+            onOpenScreenshot ? (
+              <button
+                type="button"
+                onClick={() => onOpenScreenshot(paymentLink)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-brand/25 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-brand transition hover:bg-brand hover:text-white"
+              >
+                <Eye size={13} /> View screenshot
+              </button>
+            ) : (
+              <a
+                href={paymentLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-brand/25 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-brand transition hover:bg-brand hover:text-white"
+              >
+                <Eye size={13} /> Open screenshot
+              </a>
+            )
           ) : (
             <span className="text-[11px] text-muted">No screenshot link saved.</span>
           )}
         </div>
       </div>
+    </ModalShell>
+  );
+}
+
+// Payment screenshots are saved as links (often Google Drive). A Drive file
+// link opens a viewer page that cannot be embedded, so it is turned into the
+// embeddable /preview URL; every other link is embedded as-is and always keeps
+// an "Open original" fallback in case the site refuses to be framed.
+export function paymentProofPreviewUrl(url) {
+  const raw = String(url || '').trim();
+  if (!/^https?:\/\//i.test(raw)) return raw;
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.replace(/^www\./i, '');
+    if (host === 'drive.google.com' || (host === 'docs.google.com' && /\/file\/d\//.test(parsed.pathname))) {
+      const id = parsed.pathname.match(/\/file\/d\/([^/]+)/)?.[1] || parsed.searchParams.get('id');
+      if (id) return `https://drive.google.com/file/d/${id}/preview`;
+    }
+    return raw;
+  } catch {
+    return raw;
+  }
+}
+
+const IMAGE_LINK_RE = /\.(png|jpe?g|gif|webp|avif|svg)(?:$|[?#])/i;
+
+// Shows a saved payment screenshot inside the app instead of opening a new
+// browser tab: images render directly, everything else (Drive, PDFs, pages)
+// loads in an embedded preview with the original link one click away.
+export function PaymentProofModal({ url, title = 'Payment screenshot', onClose }) {
+  const [loaded, setLoaded] = useState(false);
+  const raw = String(url || '').trim();
+  const preview = paymentProofPreviewUrl(raw);
+  const isImage = /^data:image\//i.test(raw) || IMAGE_LINK_RE.test(raw);
+  let host = '';
+  try {
+    host = new URL(raw).hostname.replace(/^www\./i, '');
+  } catch {
+    host = '';
+  }
+  return (
+    <ModalShell
+      eyebrow="PAYMENT PROOF"
+      title={title}
+      sub={host ? `Saved screenshot · ${host}` : 'Saved payment screenshot'}
+      onClose={onClose}
+      maxWidth="max-w-[760px]"
+      footer={
+        <>
+          {/^https?:\/\//i.test(raw) && (
+            <a
+              href={raw}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-line bg-white px-3.5 py-2 text-xs font-semibold text-ink transition hover:border-brand/30 hover:bg-pale"
+            >
+              <ExternalLink size={13} /> Open original
+            </a>
+          )}
+          <Button variant="primary" onClick={onClose}>
+            Close
+          </Button>
+        </>
+      }
+    >
+      <div className="relative min-h-[280px] overflow-hidden rounded-xl border border-line bg-pale/50">
+        {!loaded && (
+          <div className="absolute inset-0 space-y-2 p-4" aria-hidden="true">
+            <div className="h-3 w-2/5 animate-pulse rounded bg-line/70" />
+            <div className="h-40 animate-pulse rounded-lg bg-line/50" />
+            <div className="h-3 w-1/3 animate-pulse rounded bg-line/70" />
+          </div>
+        )}
+        {isImage ? (
+          <img
+            src={raw}
+            alt={title}
+            onLoad={() => setLoaded(true)}
+            onError={() => setLoaded(true)}
+            className="relative mx-auto max-h-[65vh] w-full object-contain"
+          />
+        ) : (
+          <iframe
+            src={preview}
+            title={title}
+            onLoad={() => setLoaded(true)}
+            className="relative h-[60vh] min-h-[280px] w-full bg-white"
+          />
+        )}
+      </div>
+      <p className="mt-2 text-[11px] leading-relaxed text-muted">
+        If the preview stays blank, the site may not allow embedding - use Open original.
+      </p>
     </ModalShell>
   );
 }

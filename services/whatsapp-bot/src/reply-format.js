@@ -1,9 +1,48 @@
 const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{1F1E6}-\u{1F1FF}]/gu;
 
 /**
+ * Last line of defence against leaking credentials: the academy's logins,
+ * keys and tokens must never reach a WhatsApp chat, even if an admin once
+ * pasted them into the conversation. The prompt forbids it; this removes any
+ * that still slip through.
+ */
+export function redactSensitive(raw) {
+  let text = String(raw || "");
+  text = text.replace(/((?:password|passcode|pwd)\s*[:=]\s*)\S+/gi, "$1[hidden]");
+  text = text.replace(/((?:api[\s_-]?key|secret|token|service[\s_-]?role(?:[\s_-]?key)?|access[\s_-]?key)\s*[:=]\s*)\S+/gi, "$1[hidden]");
+  text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,}){2}\b/g, "[hidden-token]");
+  text = text.replace(/\b(sb_secret_|sbp_|sk-)[A-Za-z0-9_-]{10,}/g, "$1[hidden]");
+  // A line that mixes an email address with a password/login word is a credential line.
+  text = text
+    .split("\n")
+    .map((line) => (
+      /\S+@\S+\.\S+/.test(line) && /(pass(word)?|pwd|login|credential)/i.test(line)
+        ? "[hidden - credentials are never shared on WhatsApp]"
+        : line
+    ))
+    .join("\n");
+  return text;
+}
+
+/**
+ * True when a reply reads like a demo was confirmed (demo + booking words +
+ * a date/time, not a question). Used as a safety net: if no booking block was
+ * attached, the admin is still alerted instead of the lead being left hanging.
+ */
+export function looksLikeDemoConfirmation(raw) {
+  const text = String(raw || "").toLowerCase();
+  if (!text.includes("demo")) return false;
+  if (/\?\s*$/.test(text.trim())) return false;
+  const committed = /(book(ed)?|confirm(ed)?|schedul(ed|e)|done|final)/.test(text);
+  const hasTime = /\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/.test(text) || /\b\d{1,2}:\d{2}\b/.test(text) || /\b\d{4}-\d{2}-\d{2}\b/.test(text);
+  return committed && hasTime;
+}
+
+/**
  * Cleans an AI reply for WhatsApp: drops markdown headings, converts markdown
- * bold/code to WhatsApp style, removes every emoji, and collapses extra blank
- * lines. Keeping this pure makes it testable without the WhatsApp socket.
+ * bold/code to WhatsApp style, removes every emoji, collapses extra blank
+ * lines, and redacts credentials. Keeping this pure makes it testable without
+ * the WhatsApp socket.
  */
 export function cleanReplyText(raw) {
   let text = String(raw || "");
@@ -15,11 +54,12 @@ export function cleanReplyText(raw) {
   text = text.replace(/`([^`\n]+)`/g, "$1");
   // No emojis anywhere in bot replies.
   text = text.replace(EMOJI_RE, "");
-  return text
+  const cleaned = text
     .replace(/[ \t]{2,}/g, " ")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+  return redactSensitive(cleaned);
 }
 
 /**

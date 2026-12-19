@@ -346,6 +346,56 @@ export function createAcademySync(config, logger = console) {
   }
 
   /**
+   * Opens a High-priority task in the academy Tasks list when a WhatsApp demo
+   * could not be saved (missing name/date, teacher conflict, past date), so the
+   * admin sees it even if no WhatsApp alert number is configured.
+   */
+  async function createBookingReviewTask(input = {}) {
+    try {
+      const { data: raw } = await loadState();
+      if (!raw) return { ok: false };
+      const data = ensureArrays(raw);
+      const name = clean(input.name);
+      const phone = clean(input.phone).replace(/[^0-9]/g, "");
+      const reason = clean(input.reason || "Needs review");
+      const title = `WhatsApp demo needs review: ${name || (phone ? `+${phone}` : "new lead")}`;
+      const existing = (data.tasks || []).find(
+        (t) => clean(t.title) === title && !["Done", "Cancelled"].includes(String(t.status || ""))
+      );
+      if (existing) return { ok: true, task: existing };
+      const task = {
+        id: genId("T"),
+        title,
+        category: "Demo Follow-up",
+        priority: "High",
+        status: "To Do",
+        dueDate: todayIso(),
+        dueTime: "",
+        assignee: "",
+        linkedTable: "demos",
+        linkedId: "",
+        linkedName: name,
+        notes: [reason, phone ? `WhatsApp: ${phone}` : "", clean(input.details)]
+          .filter(Boolean)
+          .join(" | ")
+          .slice(0, 1000),
+        checklist: [],
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      };
+      data.tasks.unshift(task);
+      await saveState(data);
+      cache = data;
+      cacheAt = Date.now();
+      logger.info?.(`[SYB] Booking review task ${task.id} opened for ${name || phone || "a lead"}`);
+      return { ok: true, task };
+    } catch (err) {
+      logger.warn?.(`[SYB] createBookingReviewTask failed: ${err.message}`);
+      return { ok: false };
+    }
+  }
+
+  /**
    * Public academy facts for the prompt. Deliberately contains NO counts of
    * students/teachers/demos or any other internal number - the bot must never
    * leak how big the academy is or what anyone pays.
@@ -368,6 +418,7 @@ export function createAcademySync(config, logger = console) {
     loadState,
     saveState,
     createLeadAndDemo,
+    createBookingReviewTask,
     findPersonByPhone,
     getSummaryForPrompt,
   };

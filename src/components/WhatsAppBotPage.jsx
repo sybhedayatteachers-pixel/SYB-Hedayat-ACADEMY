@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader } from './ui.jsx';
 import { WhatsAppText } from './WhatsAppText.jsx';
+import { confirmAction } from './ConfirmDialog.jsx';
 import { usePermissions } from '../lib/permissions.js';
 import { downloadCsv } from '../lib/csvExport.js';
 
@@ -208,7 +209,13 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
 
   const handleLogout = async () => {
     if (!canControl) return;
-    if (!confirm('Log out the WhatsApp session? You will need to scan a new QR code.')) return;
+    const ok = await confirmAction({
+      title: 'Log out WhatsApp?',
+      message: 'You will need to scan a new QR code to connect again.',
+      confirmLabel: 'Log out',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setBusy('logout');
     try {
       const res = await fetch(api('/api/logout'), { method: 'POST' });
@@ -225,7 +232,13 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
 
   const handleRelink = async () => {
     if (!canControl) return;
-    if (!confirm('Connect WhatsApp again? A new QR code will appear - scan it with WhatsApp -> Linked Devices.')) return;
+    const ok = await confirmAction({
+      title: 'Connect WhatsApp again?',
+      message: 'A new QR code will appear - scan it with WhatsApp -> Linked Devices.',
+      confirmLabel: 'Connect again',
+      tone: 'warning',
+    });
+    if (!ok) return;
     setBusy('relink');
     try {
       const res = await fetch(api('/api/relink'), { method: 'POST' });

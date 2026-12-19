@@ -26,13 +26,128 @@
   async function apiFetch(path, options = {}, retried = false) {
     const res = await fetch(api(path), options);
     if (res.status === 401 && !retried) {
-      const entered = window.prompt("This dashboard is protected. Enter the access token:");
-      if (entered && entered.trim()) {
-        setToken(entered.trim());
+      const entered = await openDialog({
+        title: "Dashboard access",
+        message: "This dashboard is protected. Enter the access token to continue.",
+        confirmLabel: "Continue",
+        withInput: true,
+        inputPlaceholder: "Access token",
+        tone: "info",
+      });
+      if (entered) {
+        setToken(entered);
         return apiFetch(path, options, true);
       }
     }
     return res;
+  }
+
+  // ---------------- in-app dialogs ----------------
+  // Native window.confirm/alert/prompt are blocked in embedded frames and
+  // ignore the dashboard theme - use our own modal instead.
+  function openDialog(options = {}) {
+    const {
+      title = "Are you sure?",
+      message = "",
+      confirmLabel = "Confirm",
+      cancelLabel = "Cancel",
+      tone = "default",
+      withInput = false,
+      inputValue = "",
+      inputPlaceholder = "",
+    } = options;
+    return new Promise((resolve) => {
+      const backdrop = document.createElement("div");
+      backdrop.className = "dialog-backdrop";
+
+      const dialog = document.createElement("div");
+      dialog.className = "dialog";
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.setAttribute("aria-label", title);
+
+      const head = document.createElement("div");
+      head.className = "dialog-head";
+      const icon = document.createElement("span");
+      icon.className = "dialog-icon " + tone;
+      icon.setAttribute("aria-hidden", "true");
+      const copy = document.createElement("div");
+      copy.className = "dialog-copy";
+      const titleEl = document.createElement("h3");
+      titleEl.className = "dialog-title";
+      titleEl.textContent = title;
+      const msgEl = document.createElement("p");
+      msgEl.className = "dialog-message";
+      msgEl.textContent = message;
+      copy.append(titleEl, msgEl);
+      head.append(icon, copy);
+
+      let inputEl = null;
+      if (withInput) {
+        inputEl = document.createElement("input");
+        inputEl.className = "input dialog-input";
+        inputEl.type = "text";
+        inputEl.value = inputValue;
+        inputEl.placeholder = inputPlaceholder;
+        inputEl.setAttribute("aria-label", inputPlaceholder || title);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "dialog-actions";
+      let cancelBtn = null;
+      if (cancelLabel !== null) {
+        cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "btn dialog-cancel";
+        cancelBtn.textContent = cancelLabel;
+      }
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "btn dialog-confirm " + (tone === "danger" ? "btn-danger-ghost" : "btn-primary");
+      confirmBtn.textContent = confirmLabel;
+      if (cancelBtn) actions.append(cancelBtn, confirmBtn);
+      else actions.append(confirmBtn);
+
+      dialog.append(head);
+      if (inputEl) dialog.append(inputEl);
+      dialog.append(actions);
+      backdrop.append(dialog);
+      document.body.append(backdrop);
+
+      const close = (result) => {
+        document.removeEventListener("keydown", onKey, true);
+        backdrop.remove();
+        document.body.classList.remove("dialog-open");
+        resolve(result);
+      };
+      const cancel = () => close(withInput ? null : false);
+      const confirm = () => close(withInput ? inputEl.value.trim() : true);
+      const onKey = (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          cancel();
+          return;
+        }
+        if (event.key === "Enter" && event.target !== confirmBtn && event.target !== cancelBtn) {
+          event.preventDefault();
+          confirm();
+        }
+      };
+
+      backdrop.addEventListener("mousedown", (event) => {
+        if (event.target === backdrop) cancel();
+      });
+      if (cancelBtn) cancelBtn.addEventListener("click", cancel);
+      confirmBtn.addEventListener("click", confirm);
+      document.addEventListener("keydown", onKey, true);
+      document.body.classList.add("dialog-open");
+      if (inputEl) {
+        inputEl.focus();
+        inputEl.select();
+      } else {
+        confirmBtn.focus();
+      }
+    });
   }
 
   function escapeHtml(value) {
@@ -380,7 +495,13 @@
   }
 
   async function doLogout() {
-    if (!confirm("Log out the WhatsApp session? You will need to scan a new QR code.")) return;
+    const ok = await openDialog({
+      title: "Log out WhatsApp?",
+      message: "You will need to scan a new QR code to connect again.",
+      confirmLabel: "Log out",
+      tone: "danger",
+    });
+    if (!ok) return;
     try {
       await postJson("/api/logout");
       toast("WhatsApp session logged out.");
@@ -389,7 +510,13 @@
   }
 
   async function doRelink() {
-    if (!confirm("Connect WhatsApp again? A new QR code will appear - scan it with WhatsApp → Linked Devices.")) return;
+    const ok = await openDialog({
+      title: "Connect WhatsApp again?",
+      message: "A new QR code will appear - scan it with WhatsApp → Linked Devices.",
+      confirmLabel: "Connect again",
+      tone: "warning",
+    });
+    if (!ok) return;
     try {
       await postJson("/api/relink");
       toast("New session started. Scan the QR code.");

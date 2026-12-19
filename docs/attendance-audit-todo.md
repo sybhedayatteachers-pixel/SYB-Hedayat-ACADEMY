@@ -77,6 +77,13 @@ The re-audit still found real holes in the time guard:
 - [x] Cancelling a confirmed coverup is blocked (covered by the lock and tested).
 - [~] Inherent limits: "has the class started" uses the device clock; a class with no time is due all day; a bare `9:00` means 9 AM; Zoom auto-attendance marks only when participants actually joined.
 
+## Joining-date audit (2026-12-19)
+
+- [x] Weekly templates use `max(slot start, student joining date)`, so a slot saved before enrollment does not create classes before the student joined.
+- [x] The student attendance calendar uses the same effective start date.
+- [x] Creating or moving a regular/coverup session before the joining date is blocked with a clear message; legacy pre-joining rows can still be repaired in place.
+- [~] Legacy pre-joining rows already in the database stay visible (and count in summaries) until repaired; they are not silently hidden.
+
 ## Verification
 - [x] `node scripts/attendance-lock-selftest.mjs` covers every fixed item.
 - [x] `node scripts/cloud-flush-selftest.mjs` (keepalive request + failed-save decision).

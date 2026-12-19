@@ -98,9 +98,16 @@ export function QuickCopyHubPage({ data, onNotify, askPrompt, embedded = false }
                 Date
                 <input type="date" value={date} onChange={(e)=>setDate(e.target.value||today)} className="border-0 bg-transparent text-xs font-semibold text-ink outline-0" />
               </label>
-              <select value={preset} onChange={(e)=>setPreset(e.target.value)} className="h-9 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0">
-                {QUICK_COPY_PRESETS.map((p)=><option key={p.key} value={p.key}>{p.label} — {p.desc}</option>)}
+              <select
+                value={preset}
+                onChange={(e)=>setPreset(e.target.value)}
+                title={QUICK_COPY_PRESETS.find((p)=>p.key===preset)?.desc || ''}
+                aria-label="Copy preset"
+                className="h-9 w-full min-w-0 max-w-full rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0 sm:w-auto"
+              >
+                {QUICK_COPY_PRESETS.map((p)=><option key={p.key} value={p.key}>{p.label}</option>)}
               </select>
+              <span className="hidden text-[11px] text-muted sm:inline">{QUICK_COPY_PRESETS.find((p)=>p.key===preset)?.desc}</span>
               <span className="text-[11px] text-muted">{teachers.length} active teachers</span>
             </div>
           </Card>

@@ -625,6 +625,61 @@ function testReviewedStudentCannotBeReassigned() {
   console.log('ok - a confirmed class cannot be reassigned to another student');
 }
 
+function testJoiningDateRespected() {
+  const joined = '2026-01-10';
+  const before = '2026-01-05';
+  const after = '2026-01-12';
+  const weekday = weekdayOf(before);
+  const student = { id: 'ST1', name: 'Ayesha Khan', status: 'Enrolled', teacher: 'Sumaira', joined };
+  const slot = {
+    id: 'W1',
+    studentId: 'ST1',
+    studentName: 'Ayesha Khan',
+    teacher: 'Sumaira',
+    weekday,
+    time: '10:00',
+    status: 'Active',
+    from: '2025-12-01', // saved before the student joined
+  };
+  const data = { ...baseData(), students: [student], slots: [slot], sessions: [] };
+
+  assert.equal(getDaySessions(before, data).filter((s) => s.template).length, 0);
+  assert.equal(getDaySessions(after, data).filter((s) => s.template).length, 1);
+
+  const calendar = getStudentAttendanceCalendar(student, data, 2026, 0);
+  assert.equal(calendar.days.find((d) => d.date === before).isActive, false);
+  assert.equal(calendar.days.find((d) => d.date === after).isActive, true);
+
+  const createBefore = upsertRecord(data, 'sessions', {
+    student: 'ST1',
+    name: 'Ayesha Khan',
+    type: 'Class',
+    date: before,
+    time: '10:00',
+  });
+  assert.equal(createBefore.ok, false);
+  assert.match(createBefore.error, /joining date/i);
+
+  const createAfter = upsertRecord(data, 'sessions', {
+    student: 'ST1',
+    name: 'Ayesha Khan',
+    type: 'Class',
+    date: after,
+    time: '10:00',
+  });
+  assert.equal(createAfter.ok, true);
+
+  // Legacy row before joining: repairing its marks in place is allowed.
+  const legacy = session({ id: 'LEG', student: 'ST1', name: 'Ayesha Khan', date: before, reviewed: false, conducted: false, studentMark: '', teacherMark: '' });
+  const repaired = upsertRecord(
+    { ...data, sessions: [legacy] },
+    'sessions',
+    { ...legacy, _existing: 'LEG', studentMark: 'Present' }
+  );
+  assert.equal(repaired.ok, true);
+  console.log('ok - attendance starts on the student joining date');
+}
+
 function testTimeGuardHoles() {
   const data = { ...baseData(), sessions: [] };
   const futureTemplate = {
@@ -698,6 +753,7 @@ const tests = [
   testSameDateLedgerPairing,
   testUnrelatedEditsKeepTheirBooking,
   testReviewedStudentCannotBeReassigned,
+  testJoiningDateRespected,
   testTimeGuardHoles,
   testCoverupEligibilityToday,
 ];

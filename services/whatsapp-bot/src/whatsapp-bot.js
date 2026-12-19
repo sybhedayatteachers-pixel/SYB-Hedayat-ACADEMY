@@ -14,7 +14,7 @@ import { generateAiReply } from "./ai-client.js";
 import { extractMessageText, shouldReplyToMessage, unwrapMessageContent } from "./message-filter.js";
 import { buildAssistantInstructions } from "./academy-knowledge.js";
 import { createMessageQueue } from "./message-queue.js";
-import { cleanReplyText, extractBookingBlock, splitReplyMessages } from "./reply-format.js";
+import { cleanReplyText, extractBookingBlock, looksLikeDemoConfirmation, splitReplyMessages } from "./reply-format.js";
 import { statusLabel } from "./message-status.js";
 import { businessHoursNote } from "./business-hours.js";
 
@@ -379,7 +379,23 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
       source: "WhatsApp Bot",
     };
     if (!record.name || !record.date) {
-      log("error", "[BOOKING] Ignored booking block without name/date");
+      // Never stay silent: keep the request and tell the admin to review it.
+      log("error", "[BOOKING] Booking block without name/date - the admin must review it");
+      if (store) store.addPendingBooking({ ...record, syncIssue: "missing_name_or_date" });
+      await notifyAdmins(sock, [
+        "Incomplete demo request on WhatsApp",
+        `- Name: ${record.name || "Not given"}`,
+        record.course ? `- Course: ${record.course}` : "",
+        record.date ? `- Requested: ${record.date}${record.time ? ` at ${record.time} PKT` : ""}` : "- Date/time: not given",
+        phone ? `- WhatsApp: ${phone}` : "",
+        "- Nothing was added to Demos. Open the chat and get the missing details.",
+      ]);
+      await academySync?.createBookingReviewTask?.({
+        name: record.name,
+        phone,
+        reason: "The WhatsApp demo request was incomplete (missing name or date).",
+        details: [record.course, record.date, record.time].filter(Boolean).join(" "),
+      });
       return;
     }
     const demoLine = `- ${record.name}${record.course ? ` - ${record.course}` : ""} on ${record.date}${record.time ? ` at ${record.time} PKT` : ""}${record.plan ? ` (${record.plan})` : ""}`;
@@ -428,6 +444,15 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
             : issue && issue !== "not_configured"
               ? `- Needs review (${issue}).`
               : "";
+
+    if (issue && issue !== "not_configured" && issue !== "duplicate_demo") {
+      await academySync?.createBookingReviewTask?.({
+        name: record.name,
+        phone,
+        reason: `WhatsApp demo needs review (${issue}).`,
+        details: [record.course, record.date, record.time].filter(Boolean).join(" "),
+      });
+    }
 
     await notifyAdmins(sock, [
       "New demo booking on WhatsApp",
@@ -548,6 +573,24 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
           }
         }
         await setPresence("paused");
+
+        // Safety net: the reply reads like a confirmed demo but no booking was
+        // attached - the admin must still know about it.
+        if (!booking && looksLikeDemoConfirmation(visible)) {
+          log("error", "[BOOKING] Reply confirmed a demo but no booking block was attached");
+          await notifyAdmins(sock, [
+            "Demo confirmed on WhatsApp but NOT saved",
+            `- Chat: ${remoteJid}`,
+            "- The assistant's reply looks like a demo confirmation, but no demo was created.",
+            "- Please open the chat and add the demo by hand.",
+          ]);
+          await academySync?.createBookingReviewTask?.({
+            name: "",
+            phone: jidToNumber(queueJid),
+            reason: "The bot confirmed a demo but no booking block was saved.",
+            details: String(visible || "").slice(0, 300),
+          });
+        }
         if (booking) {
           await handleBooking(sock, booking, queueJid);
         }

@@ -31,6 +31,7 @@ import { Badge, Button, Card, CardHeader, EmptyState, ListSkeleton, PageHeader }
 import { usePermissions } from '../lib/permissions.js';
 import { downloadCsv } from '../lib/csvExport.js';
 import { WhatsAppText } from './WhatsAppText.jsx';
+import { confirmAction } from './ConfirmDialog.jsx';
 import { buildPaymentShareText } from '../lib/constants.js';
 import { leadCoursesText, leadDemoDetailsText, leadGreetingText, leadPaymentText } from '../lib/leadMessages.js';
 
@@ -448,7 +449,13 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
 
   const logout = async () => {
     if (!canControl) return;
-    if (!confirm('Log out this WhatsApp session? You will need to scan the QR code again.')) return;
+    const ok = await confirmAction({
+      title: 'Log out WhatsApp?',
+      message: 'You will need to scan the QR code again to connect.',
+      confirmLabel: 'Log out',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setBusy('logout');
     try {
       const res = await fetch(api('/api/logout'), { method: 'POST' });
@@ -464,9 +471,15 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
     finally { setBusy(''); }
   };
 
-  const relink = async (confirmText = 'Import chats again? You will need to scan the QR code again. After that, older WhatsApp chats will sync.') => {
+  const relink = async (options = {}) => {
     if (!canControl) return;
-    if (!confirm(confirmText)) return;
+    const ok = await confirmAction({
+      title: options.title || 'Import chats again?',
+      message: options.message || 'You will need to scan the QR code again. After that, older WhatsApp chats will sync.',
+      confirmLabel: options.confirmLabel || 'Import chats',
+      tone: 'warning',
+    });
+    if (!ok) return;
     setBusy('relink');
     try {
       const res = await fetch(api('/api/relink'), { method: 'POST' });
@@ -637,7 +650,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                 <div className="mt-3">
                   <div className="flex flex-wrap items-center gap-2">
                     {loggedOut && (
-                      <Button variant="primary" size="sm" onClick={() => relink('Connect WhatsApp again? A new QR code will appear - scan it with WhatsApp -> Linked Devices.')} disabled={busy === 'relink'}>
+                      <Button variant="primary" size="sm" onClick={() => relink({ title: 'Connect WhatsApp again?', message: 'A new QR code will appear - scan it with WhatsApp -> Linked Devices.', confirmLabel: 'Connect again' })} disabled={busy === 'relink'}>
                         {busy === 'relink' ? <LoaderCircle size={14} className="animate-spin" /> : <QrCode size={14} />} Connect again
                       </Button>
                     )}
@@ -656,7 +669,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
       )}
 
       {tab === 'inbox' && connected && (
-        <div className="grid min-h-[560px] gap-0 overflow-hidden rounded-2xl border border-line bg-white shadow-[0_2px_16px_rgba(23,77,63,0.06)] lg:h-[calc(100dvh-6rem)] lg:grid-cols-[360px_minmax(0,1fr)]">
+        <div className="grid min-h-[560px] grid-cols-1 gap-0 overflow-hidden rounded-2xl border border-line bg-white shadow-[0_2px_16px_rgba(23,77,63,0.06)] lg:h-[calc(100dvh-6rem)] lg:grid-cols-[360px_minmax(0,1fr)]">
           {/* Chat list */}
           <div className="flex max-h-[50dvh] min-h-0 flex-col border-b border-line lg:max-h-none lg:border-b-0 lg:border-r">
             <div className="flex shrink-0 items-center gap-3 border-b border-line bg-[#f0f2f5] px-4 py-3">
@@ -877,7 +890,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                       rows={1}
                       placeholder={connected ? 'Type a message' : 'Connect WhatsApp first...'}
                       disabled={!connected || !canControl}
-                      className="max-h-32 min-h-[36px] flex-1 resize-none overflow-y-auto bg-transparent py-2 text-[13px] text-ink outline-none placeholder:text-muted disabled:opacity-50"
+                      className="max-h-32 min-h-[36px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 text-[13px] text-ink outline-none placeholder:text-muted disabled:opacity-50"
                     />
                     <button
                       type="button"

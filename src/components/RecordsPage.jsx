@@ -60,6 +60,7 @@ import {
   FeePlanBadge,
   ModalShell,
   PageHeader,
+  PaymentProofModal,
   SortControl,
   SortableTh,
   TimeTag,
@@ -68,25 +69,27 @@ import {
 const PAGE_SIZE = 25;
 
 /**
- * Eye button that opens a record's saved payment screenshot / receipt link
- * (the "Payment link" field). Renders nothing when the record has no real
- * http(s) link, so rows without one stay clean.
+ * Eye button that shows a record's saved payment screenshot / receipt link
+ * (the "Payment link" field) in an in-app modal instead of a new browser tab.
+ * Renders nothing when the record has no real http(s) link, so rows without
+ * one stay clean.
  */
-function PaymentLinkButton({ record }) {
+function PaymentLinkButton({ record, onOpen }) {
   const url = getPaymentLink(record);
   if (!url) return null;
   return (
-    <a
-      href={url}
-      target="_blank"
-      rel="noopener noreferrer"
-      onClick={(e) => e.stopPropagation()}
-      title="Open payment screenshot"
-      aria-label="Open payment screenshot"
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen?.(url, record);
+      }}
+      title="View payment screenshot"
+      aria-label="View payment screenshot"
       className="inline-grid size-6 shrink-0 place-items-center rounded-md border border-brand/25 bg-mint/60 text-brand transition hover:bg-brand hover:text-white"
     >
       <Eye size={12} />
-    </a>
+    </button>
   );
 }
 
@@ -471,6 +474,13 @@ export function RecordsPage({
   // Payment cell → Fee info modal (fee, paid amount, plan check, screenshot).
   const [feeInfoRow, setFeeInfoRow] = useState(null);
   const openFeeInfo = canViewFinance ? setFeeInfoRow : undefined;
+  // The eye button opens the saved payment screenshot in an in-app modal.
+  const [proofView, setProofView] = useState(null);
+  const openProof = (url, record) => {
+    if (!url) return;
+    const name = record?.name || record?.studentName || record?.person || '';
+    setProofView({ url, title: name ? `Payment screenshot — ${name}` : 'Payment screenshot' });
+  };
   const [internalDemoDateFilter, setInternalDemoDateFilter] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
   const activeDemoDateFilter = onDemoDateFilterChange ? demoDateFilter : internalDemoDateFilter;
@@ -762,7 +772,7 @@ export function RecordsPage({
             {row.payment || 'Pending'}
           </Badge>
           <FeePlanBadge record={row} onClick={openFeeInfo} />
-          <PaymentLinkButton record={row} />
+          <PaymentLinkButton record={row} onOpen={openProof} />
         </div>,
         <div key="ros" className="flex flex-wrap items-center gap-1.5">
           <Badge
@@ -801,7 +811,7 @@ export function RecordsPage({
             <span key={part} className="text-xs font-medium text-muted">{part}</span>
           ))}
           <FeePlanBadge record={row} onClick={openFeeInfo} />
-          <PaymentLinkButton record={row} />
+          <PaymentLinkButton record={row} onOpen={openProof} />
         </div>,
         <Badge key="st" status={row.status}>
           {row.status || '—'}
@@ -1731,7 +1741,7 @@ export function RecordsPage({
                             <span className="font-semibold text-ink/70">Payment: </span>
                             {[row.payment || '', ...moneySummaryParts(row)].filter(Boolean).join(' · ')}
                             <FeePlanBadge record={row} onClick={openFeeInfo} />
-                            <PaymentLinkButton record={row} />
+                            <PaymentLinkButton record={row} onOpen={openProof} />
                           </div>
                         ) : null}
                         {table === 'intake' && (row.payment || getPaymentLink(row)) ? (
@@ -1739,13 +1749,13 @@ export function RecordsPage({
                             <span className="font-semibold text-ink/70">Payment: </span>
                             {row.payment || 'Pending'}
                             <FeePlanBadge record={row} onClick={openFeeInfo} />
-                            <PaymentLinkButton record={row} />
+                            <PaymentLinkButton record={row} onOpen={openProof} />
                           </div>
                         ) : null}
                         {table === 'demos' && getPaymentLink(row) ? (
                           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                             <span className="font-semibold text-ink/70">Payment link: </span>
-                            <PaymentLinkButton record={row} />
+                            <PaymentLinkButton record={row} onOpen={openProof} />
                           </div>
                         ) : null}
                         {row.joined ? <div className="min-w-0 break-words"><span className="font-semibold text-ink/70">Joined: </span>{prettyDate(row.joined)}</div> : null}
@@ -2096,6 +2106,7 @@ export function RecordsPage({
           <FeeInfoModal
             record={feeInfoRow}
             onClose={() => setFeeInfoRow(null)}
+            onOpenScreenshot={(url) => openProof(url, feeInfoRow)}
             onOpenRecord={
               readOnly
                 ? undefined
@@ -2105,6 +2116,14 @@ export function RecordsPage({
                     setSelected(row);
                   }
             }
+          />
+        )}
+
+        {proofView && (
+          <PaymentProofModal
+            url={proofView.url}
+            title={proofView.title}
+            onClose={() => setProofView(null)}
           />
         )}
 

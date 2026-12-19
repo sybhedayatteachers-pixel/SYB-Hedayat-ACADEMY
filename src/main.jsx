@@ -125,6 +125,7 @@ import {
   runGoalLoop,
 } from './lib/goalEngine.js';
 import { ChatPanel } from './components/ChatPanel.jsx';
+import { ConfirmDialogHost } from './components/ConfirmDialog.jsx';
 
 // A deploy replaces the hashed chunk files, so a tab opened before it can
 // request a page chunk that no longer exists ("Failed to fetch dynamically
@@ -6613,5 +6614,6 @@ function LoginScreen({
 createRoot(document.getElementById('root')).render(
   <ErrorBoundary>
     <App />
+    <ConfirmDialogHost />
   </ErrorBoundary>
 );

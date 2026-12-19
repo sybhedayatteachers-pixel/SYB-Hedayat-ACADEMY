@@ -54,6 +54,7 @@ import {
   FormSection,
   ModalShell,
   PageHeader,
+  PaymentProofModal,
   StatCard,
   TimeTag,
 } from './ui.jsx';
@@ -727,6 +728,8 @@ export function FollowUpsPage({
   const [notJoiningReason, setNotJoiningReason] = useState('');
   // The fee-plan badge opens a read-only Fee info modal (payment, plan check).
   const [feeInfoItem, setFeeInfoItem] = useState(null);
+  // Payment screenshot viewer - opens in-app instead of a new browser tab.
+  const [proofView, setProofView] = useState(null);
 
   const today = todayISO();
   const pipeline = useMemo(() => getFollowUpPipeline(data, today), [data, today]);
@@ -1128,7 +1131,21 @@ export function FollowUpsPage({
       )}
 
       {feeInfoItem && (
-        <FeeInfoModal record={feeInfoItem} onClose={() => setFeeInfoItem(null)} />
+        <FeeInfoModal
+          record={feeInfoItem}
+          onClose={() => setFeeInfoItem(null)}
+          onOpenScreenshot={(url) =>
+            setProofView({ url, title: `Payment screenshot — ${feeInfoItem.name || 'record'}` })
+          }
+        />
+      )}
+
+      {proofView && (
+        <PaymentProofModal
+          url={proofView.url}
+          title={proofView.title}
+          onClose={() => setProofView(null)}
+        />
       )}
 
       {notJoiningItem && (
