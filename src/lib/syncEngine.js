@@ -267,14 +267,23 @@ export function formatWeeklyHours(teacherOrHours) {
  * Check one booking time against a teacher's saved weekly hours for a weekday.
  * Returns `{ outside: true, dayHours }` when the teacher has hours saved for
  * that day and the booking falls outside them; otherwise `{ outside: false }`.
- * The full 1-hour booking window must fit inside the day's hours.
+ * The booking window (by default the full 1-hour window) must fit inside the
+ * day's hours; a Coverup Class passes its actual class length instead.
  */
-export function checkTeacherHoursForDay(data, teacherName, weekday, startTime, endTime, duration = 30) {
+export function checkTeacherHoursForDay(
+  data,
+  teacherName,
+  weekday,
+  startTime,
+  endTime,
+  duration = 30,
+  minWindow = MIN_TEACHER_WINDOW_MINUTES
+) {
   const teacher = findTeacherRecord(data, teacherName);
   if (!teacher || !weekday) return { outside: false, dayHours: undefined, teacher: null };
   const dayHours = getTeacherDayHours(teacher, weekday);
   if (dayHours === undefined) return { outside: false, dayHours, teacher };
-  const range = getTimeRange(startTime, endTime, duration, MIN_TEACHER_WINDOW_MINUTES);
+  const range = getTimeRange(startTime, endTime, duration, minWindow);
   if (range.start == null) return { outside: false, dayHours, teacher };
   if (dayHours === null) return { outside: true, dayHours, teacher };
   const from = toMinutes(dayHours.from);
@@ -1707,11 +1716,25 @@ export function checkTeacherAvailability(
   };
 
   const tNorm = normalize(teacherName);
-  const range = getTimeRange(startTime, endTime, duration, MIN_TEACHER_WINDOW_MINUTES);
+  // Coverup classes exist only to replace a missed class, so they reserve just
+  // their own class time instead of the 1-hour booking window: a coverup may
+  // run back-to-back with a regular class on the same day, while a real time
+  // overlap still blocks it.
+  const bookingWindow =
+    bookingKind === 'coverup' ? 0 : MIN_TEACHER_WINDOW_MINUTES;
+  const range = getTimeRange(startTime, endTime, duration, bookingWindow);
   if (!tNorm || !date || range.start == null) return emptyResult;
 
   const weekday = weekdayOfDate(date);
-  const hoursCheck = checkTeacherHoursForDay(data, teacherName, weekday, startTime, endTime, duration);
+  const hoursCheck = checkTeacherHoursForDay(
+    data,
+    teacherName,
+    weekday,
+    startTime,
+    endTime,
+    duration,
+    bookingKind === 'coverup' ? Number(duration) || 30 : MIN_TEACHER_WINDOW_MINUTES
+  );
   const outsideHours = hoursCheck.outside
     ? [
         {
@@ -1737,7 +1760,7 @@ export function checkTeacherAvailability(
     // Only the edited class itself is excluded (above). Other classes of the
     // same student must still be checked: a student cannot be in two places
     // at once, and duplicate sessions must be visible as conflicts.
-    const sRange = getTimeRange(s.time, s.end, s.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+    const sRange = getTimeRange(s.time, s.end, s.duration || 30, bookingWindow);
     if (!rangesOverlap(range.start, range.end, sRange.start, sRange.end)) continue;
 
     if (bookingKind === 'demo' && s.type !== 'Demo' && s.type !== 'Coverup' && isAbsenceMark(s.studentMark)) {
@@ -1795,7 +1818,7 @@ export function checkTeacherAvailability(
     ) {
       continue;
     }
-    const slRange = getTimeRange(sl.time, sl.end, sl.duration || 30, MIN_TEACHER_WINDOW_MINUTES);
+    const slRange = getTimeRange(sl.time, sl.end, sl.duration || 30, bookingWindow);
     if (!rangesOverlap(range.start, range.end, slRange.start, slRange.end)) continue;
 
     const existingSess = findPersistedSessionForSlotOnDate(data, sl, date);
@@ -1867,7 +1890,7 @@ export function checkTeacherAvailability(
     ) {
       continue;
     }
-    const dRange = getTimeRange(d.time, d.end, 30, MIN_TEACHER_WINDOW_MINUTES);
+    const dRange = getTimeRange(d.time, d.end, 30, bookingWindow);
     if (!rangesOverlap(range.start, range.end, dRange.start, dRange.end)) continue;
 
     if (candidateRecord) {
@@ -5143,10 +5166,21 @@ export function getScheduleConflicts(data) {
     });
   }
 
+  // A Coverup Class reserves only its own class time (no 1-hour buffer), so
+  // its hours check uses the actual duration too.
+  const isCoverupRecord = (x) => x?.type === 'Coverup';
   for (const s of sessions) {
     const wd = weekdayOfDate(s.date);
     if (!wd) continue;
-    const hc = checkTeacherHoursForDay(raw, s.teacher, wd, s.time, s.end, s.duration || 30);
+    const hc = checkTeacherHoursForDay(
+      raw,
+      s.teacher,
+      wd,
+      s.time,
+      s.end,
+      s.duration || 30,
+      isCoverupRecord(s) ? s.duration || 30 : MIN_TEACHER_WINDOW_MINUTES
+    );
     if (!hc.outside) continue;
     const itemA = makeHoursItem(
       s,
@@ -5252,6 +5286,8 @@ export function getScheduleConflicts(data) {
         seenDemoRegular.add(`${d.id}|${normalize(sessionStudentName(s))}|${d.date}`);
       }
       const isBufferConflict = !rangesOverlap(dRange.start, dRange.actualEnd, sRange.start, sRange.actualEnd);
+      // A coverup only conflicts on a real time overlap, never on the 1-hour buffer.
+      if (isBufferConflict && isCoverupSess) continue;
       pushConflict({
         id: `demo-sess-${d.id}-${s.id}`,
         type: isDemoSess ? 'demo-demo' : 'demo-regular',
@@ -5337,6 +5373,8 @@ export function getScheduleConflicts(data) {
       const otherSess = oneDemo && !bothDemo ? (a.type === 'Demo' ? b : a) : null;
       const regularSess = otherSess && otherSess.type !== 'Coverup' ? otherSess : null;
       const isBufferConflict = !rangesOverlap(aRange.start, aRange.actualEnd, bRange.start, bRange.actualEnd);
+      // A coverup only conflicts on a real time overlap, never on the 1-hour buffer.
+      if (isBufferConflict && (isCoverupRecord(a) || isCoverupRecord(b))) continue;
       pushConflict({
         id: `sess-${a.id}-${b.id}`,
         type,
@@ -5387,6 +5425,8 @@ export function getScheduleConflicts(data) {
           }
         : null;
       const isBufferConflict = !rangesOverlap(sRange.start, sRange.actualEnd, slRange.start, slRange.actualEnd);
+      // A coverup only conflicts on a real time overlap, never on the 1-hour buffer.
+      if (isBufferConflict && isCoverupRecord(s)) continue;
 
       pushConflict({
         id: `sess-slot-${s.id}-${sl.id}`,

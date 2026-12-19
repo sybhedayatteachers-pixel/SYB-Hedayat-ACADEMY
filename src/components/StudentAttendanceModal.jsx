@@ -41,7 +41,7 @@ const CELL_STYLES = {
   'coverup-missed': 'border-danger/35 bg-danger/10 text-danger hover:border-danger',
   unmarked: 'border-gold/45 border-dashed bg-white text-gold hover:border-gold',
   scheduled: 'border-line bg-white text-ink hover:border-brand/40 hover:bg-pale/50',
-  disabled: 'cursor-not-allowed border-line/50 bg-pale/55 text-muted/40',
+  disabled: 'cursor-pointer border-line/50 bg-pale/55 text-muted/40 hover:border-brand/30 hover:bg-pale',
 };
 
 // Module-level on purpose: an inline component re-created inside
@@ -210,12 +210,14 @@ export function StudentAttendanceModal({
     setSelectedDate(dateStr);
   };
 
-  const openCoverupForMissed = (missedSession) => {
+  // `defaultDate` lets the calendar start the coverup on the selected day,
+  // including a non-class day (a coverup may be arranged on any date).
+  const openCoverupForMissed = (missedSession, defaultDate = '') => {
     setCoverupError('');
     setCoverupForm({
       makeupForDate: missedSession?.date || '',
       makeupForSessionId: missedSession?.id || '',
-      date: today,
+      date: defaultDate || today,
       time: '',
       teacher: missedSession?.teacher || student?.teacher || '',
       notes: missedSession?.date ? `Coverup for missed class on ${missedSession.date}` : '',
@@ -266,7 +268,7 @@ export function StudentAttendanceModal({
     <ModalShell
       eyebrow="STUDENT ATTENDANCE & COVERUP CALENDAR"
       title={student.name}
-      sub="Only scheduled class days and coverup dates are active; non-class off-days remain disabled."
+      sub="Every day can be selected: class days show attendance, and a coverup can be arranged on any date, including off-days."
       maxWidth="max-w-[960px]"
       onClose={onClose}
     >
@@ -418,12 +420,11 @@ export function StudentAttendanceModal({
                   <button
                     key={day.date}
                     type="button"
-                    disabled={!day.isActive}
-                    onClick={() => day.isActive && setSelectedDate(day.date)}
+                    onClick={() => setSelectedDate(day.date)}
                     title={
                       day.isActive
                         ? `${prettyDate(day.date)} — ${CELL_TAG[day.state] || 'Class'}`
-                        : `${prettyDate(day.date)} — Off day (no class scheduled)`
+                        : `${prettyDate(day.date)} — Off day (no class scheduled); you can still arrange a coverup`
                     }
                     className={`relative flex min-h-[52px] flex-col justify-between rounded-lg border p-1 text-left transition sm:min-h-[60px] sm:p-1.5 ${
                       CELL_STYLES[day.state] || CELL_STYLES.disabled
@@ -484,7 +485,7 @@ export function StudentAttendanceModal({
                 <i className="size-2.5 rounded-xs border border-line bg-white" /> Scheduled
               </span>
               <span className="inline-flex items-center gap-1">
-                <i className="size-2.5 rounded-xs border border-line/50 bg-pale/60" /> Off day (disabled)
+                <i className="size-2.5 rounded-xs border border-line/50 bg-pale/60" /> Off day (coverup allowed)
               </span>
             </div>
           </div>
@@ -496,17 +497,17 @@ export function StudentAttendanceModal({
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
-                    SELECTED CLASS DAY
+                    SELECTED DAY
                   </span>
                   <b className="mt-0.5 block font-display text-sm font-bold text-ink">
-                    {activeDay ? `${activeDay.weekday}, ${prettyDate(activeDay.date)}` : 'Select an active class day'}
+                    {activeDay ? `${activeDay.weekday}, ${prettyDate(activeDay.date)}` : 'Select a day'}
                   </b>
                 </div>
                 {onScheduleCoverup && canAttendance && (
                   <Button
                     size="sm"
                     variant="soft"
-                    onClick={() => openCoverupForMissed(null)}
+                    onClick={() => openCoverupForMissed(null, selectedDate)}
                   >
                     <CalendarPlus size={13} /> + Coverup
                   </Button>
@@ -515,7 +516,9 @@ export function StudentAttendanceModal({
 
               {!activeDay || activeDay.sessions.length === 0 ? (
                 <div className="py-6 text-center text-xs text-muted">
-                  No regular or coverup classes on this month&apos;s selected date. Pick any active day on the calendar.
+                  {activeDay && !activeDay.isActive
+                    ? 'No regular class on this off-day. Use + Coverup to arrange a coverup class on this date.'
+                    : 'No regular or coverup classes on this date. Use + Coverup to arrange one.'}
                 </div>
               ) : (
                 <div className="mt-3 space-y-3">

@@ -10,6 +10,7 @@ import {
   getDaySessions,
   getOverdueSessions,
   getPendingAttendance,
+  getScheduleConflicts,
   getStudentAttendanceCalendar,
   getStudentCoverupLedger,
   getStudentSummary,
@@ -21,6 +22,7 @@ import {
   markSessionAttendance,
   normalizeTimeString,
   sanitizeSessionRows,
+  scheduleCoverupClass,
   toggleSessionConducted,
   toggleSessionReviewed,
   upsertRecord,
@@ -824,6 +826,93 @@ function testCoverupEligibilityToday() {
   console.log('ok - a class that has not started is not "missed" yet');
 }
 
+function testCoverupAnyDayWithoutBuffer() {
+  let nextMonday = TODAY;
+  while (weekdayOf(nextMonday) !== 'Monday') nextMonday = shiftDate(nextMonday, 1);
+  const offDay = shiftDate(nextMonday, 1); // the student has no regular class that weekday
+
+  const missed = session({
+    id: 'M1',
+    reviewed: false,
+    studentMark: 'Absent',
+    teacherMark: 'Present',
+    conducted: false,
+  });
+  const data = {
+    ...baseData(),
+    students: [
+      ...baseData().students,
+      { id: 'ST2', name: 'Other Student', status: 'Enrolled', teacher: 'Sumaira', joined: '2025-01-01' },
+    ],
+    teachers: [
+      {
+        id: 'T1',
+        name: 'Sumaira',
+        status: 'Active',
+        weeklyHours: { Monday: { from: '09:00', to: '11:00' } },
+      },
+    ],
+    sessions: [missed],
+    slots: [
+      { id: 'W2', studentId: 'ST2', studentName: 'Other Student', teacher: 'Sumaira', weekday: 'Monday', time: '10:00', duration: 30, status: 'Active' },
+    ],
+  };
+  const base = {
+    studentId: 'ST1',
+    teacher: 'Sumaira',
+    makeupForDate: PAST,
+    makeupForSessionId: 'M1',
+  };
+
+  // A coverup may be arranged on a day the student has no regular class.
+  const anyDay = scheduleCoverupClass(data, { ...base, date: offDay, time: '10:00' });
+  assert.equal(anyDay.ok, true, anyDay.error);
+
+  // It may run back-to-back with a regular class (no 1-hour buffer), even at
+  // the very end of the teacher's saved hours.
+  const backToBack = scheduleCoverupClass(data, { ...base, date: nextMonday, time: '10:30' });
+  assert.equal(backToBack.ok, true, backToBack.error);
+
+  // The SYB Agent action follows the same rule.
+  const viaAgent = executeAiAction(
+    {
+      action: 'schedule_coverup_class',
+      studentName: 'Ayesha Khan',
+      teacher: 'Sumaira',
+      date: nextMonday,
+      time: '10:30',
+      makeupForDate: PAST,
+      makeupForSessionId: 'M1',
+    },
+    data
+  );
+  assert.equal(viaAgent.ok, true, viaAgent.summary);
+
+  // A real time overlap is still blocked.
+  const overlap = scheduleCoverupClass(data, { ...base, date: nextMonday, time: '10:15' });
+  assert.equal(overlap.ok, false);
+  assert.match(overlap.error, /regular class/i);
+
+  // Issues reports a real overlap but not a buffer-only coverup.
+  const coverup = (id, time) => ({
+    id,
+    student: 'ST1',
+    name: 'Ayesha Khan',
+    type: 'Coverup',
+    date: nextMonday,
+    time,
+    duration: 30,
+    teacher: 'Sumaira',
+    studentMark: '',
+    teacherMark: '',
+  });
+  const bufferOnly = getScheduleConflicts({ ...data, sessions: [missed, coverup('CU30', '10:30')] });
+  assert.equal(bufferOnly.some((c) => c.id === 'sess-slot-CU30-W2'), false);
+  const realOverlap = getScheduleConflicts({ ...data, sessions: [missed, coverup('CU15', '10:15')] });
+  assert.equal(realOverlap.some((c) => c.id === 'sess-slot-CU15-W2'), true);
+  console.log('ok - coverups run on any day and back-to-back without the 1-hour buffer');
+}
+
 const tests = [
   testDueDates,
   testConfirmationLock,
@@ -855,6 +944,7 @@ const tests = [
   testJoiningDateRespected,
   testTimeGuardHoles,
   testCoverupEligibilityToday,
+  testCoverupAnyDayWithoutBuffer,
 ];
 
 for (const test of tests) test();

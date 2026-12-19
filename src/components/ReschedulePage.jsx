@@ -147,7 +147,7 @@ export function ReschedulePage({
       date: form.date,
       time: form.time,
       duration: 30,
-      bookingKind: 'class',
+      bookingKind: 'coverup',
       excludeStudentId: selectedMissed.student?.id || '',
       excludeStudentName: selectedMissed.student?.name || '',
     }).slice(0, 6);
