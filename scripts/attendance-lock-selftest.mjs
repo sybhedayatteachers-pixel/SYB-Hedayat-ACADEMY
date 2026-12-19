@@ -9,6 +9,7 @@ import {
   getAllCoverupOverview,
   getDaySessions,
   getOverdueSessions,
+  getPendingAttendance,
   getStudentAttendanceCalendar,
   getStudentCoverupLedger,
   getStudentSummary,
@@ -404,6 +405,13 @@ function testImportSanitizing() {
   assert.equal(rows[2].time, '19:30');
   assert.equal(rows[2].studentMark, '', 'future imported attendance is cleared');
   assert.equal(rows[2].reviewed, false);
+
+  // Replace-style import that simply omits a confirmed class: never delete it.
+  const kept = sanitizeSessionRows(
+    [session({ id: 'KEEP', reviewed: true })],
+    [session({ id: 'FRESH', date: PAST, time: '15:00', reviewed: false })]
+  ).rows;
+  assert.ok(kept.some((s) => s.id === 'KEEP'), 'a confirmed class missing from the sheet is kept');
   console.log('ok - imports are sanitized (no future marks, no duplicate IDs, confirmed preserved)');
 }
 
@@ -625,6 +633,94 @@ function testReviewedStudentCannotBeReassigned() {
   console.log('ok - a confirmed class cannot be reassigned to another student');
 }
 
+function testUnmarkedPastTemplatesInOverdue() {
+  const weekday = weekdayOf(PAST);
+  const data = {
+    ...baseData(),
+    slots: [
+      {
+        id: 'WV',
+        studentId: 'ST1',
+        studentName: 'Ayesha Khan',
+        teacher: 'Sumaira',
+        weekday,
+        time: '10:00',
+        status: 'Active',
+      },
+    ],
+    sessions: [],
+  };
+  const overdue = getOverdueSessions(data, TODAY);
+  const template = overdue.find((s) => s.template && s.date === PAST);
+  assert.ok(template, 'a past scheduled class that was never loaded must show in Overdue');
+  assert.ok(overdue.every((s) => s.date < TODAY));
+
+  // Template ids must be unique per date (same weekly class, different weeks).
+  const prevWeek = shiftDate(PAST, -7);
+  const idA = getDaySessions(PAST, data).find((s) => s.template)?.id;
+  const idB = getDaySessions(prevWeek, data).find((s) => s.template)?.id;
+  assert.ok(idA && idB && idA !== idB);
+
+  // Marking the virtual row creates the real session for that date.
+  const marked = markSessionAttendance(data, template, 'studentMark', 'Present');
+  assert.equal(marked.ok, true);
+  assert.equal(marked.session.date, PAST);
+  assert.equal(marked.session.template, undefined);
+  console.log('ok - unmarked past scheduled classes appear in Overdue and can be marked');
+}
+
+function testPendingIncludesPastTemplates() {
+  const data = {
+    ...baseData(),
+    slots: [
+      {
+        id: 'WP',
+        studentId: 'ST1',
+        studentName: 'Ayesha Khan',
+        teacher: 'Sumaira',
+        weekday: weekdayOf(PAST),
+        time: '10:00',
+        status: 'Active',
+      },
+      {
+        id: 'WF',
+        studentId: 'ST1',
+        studentName: 'Ayesha Khan',
+        teacher: 'Sumaira',
+        weekday: weekdayOf(FUTURE),
+        time: '10:00',
+        status: 'Active',
+      },
+    ],
+    sessions: [],
+  };
+  const pending = getPendingAttendance(data, TODAY);
+  assert.ok(pending.some((s) => s.template && s.date === PAST));
+  assert.ok(!pending.some((s) => s.template && s.date >= TODAY));
+  console.log('ok - pending count includes unmarked past classes, never future ones');
+}
+
+function testPayoutIgnoresScheduledCoverups() {
+  const scheduledCoverup = {
+    id: 'CU-FUT',
+    student: 'ST1',
+    name: 'Ayesha Khan',
+    teacher: 'Sumaira',
+    type: 'Coverup',
+    date: FUTURE,
+    time: '10:00',
+    studentMark: '',
+    teacherMark: '',
+    conducted: false,
+    reviewed: false,
+    status: 'Pending',
+  };
+  const report = getTeacherPayoutReport({ ...baseData(), sessions: [scheduledCoverup] });
+  const row = report.rows.find((r) => r.name === 'Sumaira');
+  assert.equal(row.notConductedMarked, 0);
+  console.log('ok - a scheduled coverup is not counted as a "not conducted" class');
+}
+
 function testJoiningDateRespected() {
   const joined = '2026-01-10';
   const before = '2026-01-05';
@@ -753,6 +849,9 @@ const tests = [
   testSameDateLedgerPairing,
   testUnrelatedEditsKeepTheirBooking,
   testReviewedStudentCannotBeReassigned,
+  testUnmarkedPastTemplatesInOverdue,
+  testPendingIncludesPastTemplates,
+  testPayoutIgnoresScheduledCoverups,
   testJoiningDateRespected,
   testTimeGuardHoles,
   testCoverupEligibilityToday,

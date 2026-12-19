@@ -643,7 +643,14 @@ export function AttendancePage({
                       size="sm"
                       variant="secondary"
                       onClick={() => {
-                        const next = dayRows.find((r) => !r.studentMark || !r.teacherMark);
+                        const next = dayRows.find(
+                          (r) =>
+                            !r.reviewed &&
+                            isSessionDue(r) &&
+                            (r.type === 'Demo'
+                              ? !r.studentMark
+                              : !r.studentMark || !r.teacherMark)
+                        );
                         if (next) {
                           document
                             .getElementById(`attendance-row-${next.id}`)
@@ -1070,8 +1077,8 @@ export function AttendancePage({
                               {sessionStudentName(r)}
                             </EntityHover>
                           </b>
-                          <div className="mt-0.5 text-xs text-muted">
-                            {prettyDate(r.date)} · {r.teacher ? (
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted">
+                            {prettyDate(r.date)} · <TimeTag t={r.time} compact /> · {r.teacher ? (
                               <EntityHover kind="teacher" name={r.teacher} data={data} onOpen={onOpenQuickView || openTeacher}>
                                 {r.teacher}
                               </EntityHover>
@@ -1080,7 +1087,7 @@ export function AttendancePage({
                             )}
                           </div>
                         </div>
-                        <Badge status="Pending">Overdue</Badge>
+                        <Badge status="Pending">{r.template ? 'Scheduled' : 'Overdue'}</Badge>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
@@ -1118,7 +1125,8 @@ export function AttendancePage({
                       {overdue.map((r) => (
                         <tr key={r.id} id={`attendance-row-${r.id}`} className="scroll-mt-24 hover:bg-pale/50">
                           <td className="px-4 py-3 font-semibold tabular-nums text-ink">
-                            {prettyDate(r.date)}
+                            <div>{prettyDate(r.date)}</div>
+                            <TimeTag t={r.time} compact />
                           </td>
                           <td className="max-w-0 px-4 py-3 font-semibold text-ink">
                             <div className="flex flex-wrap items-center gap-1.5">

@@ -169,6 +169,8 @@ test("assistant instructions cover language, teacher and privacy rules", () => {
   assert.match(prompt, /first demo class is free/i);
   assert.match(prompt, /NEVER use emojis/);
   assert.match(prompt, /Never mention or hint at how many students/);
+  assert.match(prompt, /academy's WhatsApp assistant/);
+  assert.match(prompt, /Never claim to be a specific named human being/);
   assert.match(prompt, /academy-booking/);
   assert.match(prompt, /CHAT HISTORY/);
 });

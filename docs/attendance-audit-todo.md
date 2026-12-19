@@ -84,6 +84,19 @@ The re-audit still found real holes in the time guard:
 - [x] Creating or moving a regular/coverup session before the joining date is blocked with a clear message; legacy pre-joining rows can still be repaired in place.
 - [~] Legacy pre-joining rows already in the database stay visible (and count in summaries) until repaired; they are not silently hidden.
 
+## Re-audit 3 (2026-12-19, extra safeguards)
+
+- [x] Pending badge and Overdue include unmarked past scheduled classes (bounded 60-day lookback).
+- [x] A replace-style import can no longer delete a confirmed class missing from the sheet.
+- [x] "Next pending" skips demos' teacher mark and locked/future rows.
+- [x] A scheduled coverup is not counted as a "not conducted" class in Teacher Payouts.
+- [x] Database trigger extended (migration `0004`) to block student reassignment and cancellation of a confirmed session; applied live and verified with rolled-back tests.
+- [~] The student attendance calendar's day state/counts use the first regular session when a student has two classes on the same day.
+- [~] A cancelled session hides that weekday's template for that date, so the Day view can show no row at all.
+- [~] The calendar/ledger display maps one coverup per missed date (two missed classes on one date show one link).
+- [~] If an id-less session shares a student name, it can link to the wrong student record.
+- [~] If the database trigger rejects a merge that kept conflicting confirmed marks, the save retries until the next shared-copy refresh resolves the base.
+
 ## Verification
 - [x] `node scripts/attendance-lock-selftest.mjs` covers every fixed item.
 - [x] `node scripts/cloud-flush-selftest.mjs` (keepalive request + failed-save decision).

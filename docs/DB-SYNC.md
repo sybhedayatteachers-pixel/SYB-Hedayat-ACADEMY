@@ -7,10 +7,11 @@
 > Section 5). The SYB Agent prompt is kept in sync with this page
 > (`systemState` in `src/lib/aiEngine.js`).
 
-Last verified: **2026-12-18** — `npm run db:check` reports 4 tables, 5 RLS
-policies and 3 helper functions present; migrations `0001`–`0003` applied with
+Last verified: **2026-12-19** — `npm run db:check` reports 4 tables, 5 RLS
+policies and 3 helper functions present; migrations `0001`–`0004` applied with
 `npm run db:apply`; the `reviewed_attendance_lock` trigger verified live
-(definition present and a test edit to a confirmed session was blocked).
+(marks, student reassignment and cancellation of a confirmed session were all
+blocked, rolled back).
 
 ---
 
@@ -28,10 +29,11 @@ policies and 3 helper functions present; migrations `0001`–`0003` applied with
 as the GitHub repo secret `SUPABASE_ACCESS_TOKEN`. Project ref is derived
 from `VITE_SUPABASE_URL`. All migrations are idempotent — re-running is safe.
 
-**Apply status:** ✅ **2026-12-18** — all migrations (`0001`–`0003`) applied to
+**Apply status:** ✅ **2026-12-19** — all migrations (`0001`–`0004`) applied to
 the live project with `npm run db:apply`; `npm run db:check` confirms tables,
 helper functions and RLS policies; the reviewed-attendance trigger was verified
-with a live (rolled-back) edit test.
+with live (rolled-back) edit tests for marks, student reassignment and
+cancellation.
 
 ---
 
@@ -81,6 +83,7 @@ Realtime publication `supabase_realtime` includes `academy_state`
 | `supabase/migrations/0001_schema.sql` | Tables, helpers, authorized-only RLS, realtime publication, zoom tables + indexes | Everything (base schema) |
 | `supabase/migrations/0002_role_rls.sql` | Role-aware RLS refresh (identical policies, idempotent re-apply) | Role-based access hardening |
 | `supabase/migrations/0003_reviewed_attendance_lock.sql` | `enforce_reviewed_attendance_lock()` trigger on `academy_state`: a `reviewed` session cannot change marks/Conducted/date/time/teacher unless reopened first | Confirmed-attendance lock (server-side defense in depth) |
+| `supabase/migrations/0004_reviewed_attendance_lock_identity.sql` | Extends the same function to also block reassigning a confirmed session to another student or cancelling it | Confirmed-attendance lock (identity + cancellation) |
 
 `supabase/schema.sql` and `supabase/role-rls.sql` mirror the migrations
 (kept identical; `schema.sql` now includes `0003`). `supabase/setup.sql` =
@@ -92,10 +95,15 @@ public anon reads).
 
 | Trigger | Function | Effect |
 |---|---|---|
-| `reviewed_attendance_lock` (BEFORE UPDATE) | `enforce_reviewed_attendance_lock()` | Raises `P0001` when a session that was `reviewed: true` is saved with different `studentMark`, `teacherMark`, `conducted`, `date`, `time` or `teacher` while still reviewed. Reopening (`reviewed: false`) is allowed. |
+| `reviewed_attendance_lock` (BEFORE UPDATE) | `enforce_reviewed_attendance_lock()` | Raises `P0001` when a session that was `reviewed: true` is saved with different `studentMark`, `teacherMark`, `conducted`, `date`, `time`, `teacher`, `student` or `cancelled` while still reviewed. Reopening (`reviewed: false`) is allowed. |
 
 ## Change history (DB-relevant, newest first)
 
+- **2026-12-19** — Extended the confirmed-attendance lock:
+  `0004_reviewed_attendance_lock_identity.sql` replaces the trigger function so
+  a reviewed session also cannot be reassigned to another student or cancelled
+  without reopening it first. Applied live and verified with rolled-back edit
+  tests (both attempts were rejected with `P0001`). No table or policy change.
 - **2026-12-18** — Confirmed-attendance lock at the database level:
   `0003_reviewed_attendance_lock.sql` adds the
   `enforce_reviewed_attendance_lock()` trigger on `academy_state` (blocks edits

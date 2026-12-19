@@ -1219,7 +1219,7 @@ export function computeIntakeAttention(row, data) {
 export function getAttendanceHeadlineCounts(data, refDate = todayISO()) {
   const sessions = (data?.sessions || []).filter((s) => !s.cancelled);
   const presentCount = sessions.filter((s) => s.studentMark === 'Present').length;
-  const pendingCount = sessions.filter((s) => isSessionPending(s, refDate)).length;
+  const pendingCount = getPendingAttendance(data, refDate).length;
   const heldCount = sessions.filter((s) => s.teacherMark === 'Present').length;
   const openTasksCount = (data?.tasks || []).filter((t) => t.status !== 'Done').length;
   const upcomingEventsCount = (data?.events || []).filter(
@@ -1267,7 +1267,9 @@ export function getDaySessions(date, data) {
     // that day. Matching by student alone hid a student's second class.
     .filter((slot) => !findPersistedSessionForSlotOnDate(data, slot, date))
     .map((slot) => ({
-      id: `template-${slot.id}`,
+      // Date in the id: the same weekly class appears on many past dates, and
+      // duplicate React keys/DOM ids made rows indistinguishable.
+      id: `template-${slot.id}-${date}`,
       slotId: slot.id,
       student: slot.studentId || findStudentFor(data.students || [], slot.studentName)?.id || '',
       name: slot.studentName,
@@ -1288,22 +1290,52 @@ export function getDaySessions(date, data) {
 }
 
 export function getPendingAttendance(data, refDate = todayISO()) {
-  return (data?.sessions || [])
-    .filter((s) => isSessionPending(s, refDate))
-    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.time || '').localeCompare(b.time || ''));
+  const persisted = (data?.sessions || []).filter((s) => isSessionPending(s, refDate));
+  // Scheduled past classes that were never loaded are pending too (the same
+  // rows the Overdue tab now lists), so the badge matches what is really left.
+  const virtual = getUnmarkedPastTemplates(data, refDate);
+  return [...persisted, ...virtual].sort(
+    (a, b) => (b.date || '').localeCompare(a.date || '') || (a.time || '').localeCompare(b.time || '')
+  );
+}
+
+// Past scheduled classes that were never turned into a session: they only exist
+// as generated template rows, so without this they never appear in Overdue and
+// their attendance is silently missing forever. Bounded to a recent window so
+// the list (and the AI snapshot) stays small.
+export const UNMARKED_TEMPLATE_LOOKBACK_DAYS = 60;
+const unmarkedTemplateCache = new WeakMap();
+export function getUnmarkedPastTemplates(
+  data,
+  refDate = todayISO(),
+  days = UNMARKED_TEMPLATE_LOOKBACK_DAYS
+) {
+  if (!data || typeof data !== 'object') return [];
+  const cacheKey = `${refDate}|${days}`;
+  const cached = unmarkedTemplateCache.get(data);
+  if (cached && cached.key === cacheKey) return cached.rows;
+  const rows = [];
+  for (let d = shiftDate(refDate, -days); d < refDate; d = shiftDate(d, 1)) {
+    for (const row of getDaySessions(d, data)) {
+      if (row.template) rows.push(row);
+    }
+  }
+  unmarkedTemplateCache.set(data, { key: cacheKey, rows });
+  return rows;
 }
 
 export function getOverdueSessions(data, refDate = todayISO()) {
-  return (data?.sessions || [])
-    .filter(
-      (s) =>
-        s.date &&
-        !s.cancelled &&
-        s.date < refDate &&
-        (!MARK_SET.has(s.studentMark) ||
-          (s.type !== 'Demo' && !MARK_SET.has(s.teacherMark)))
-    )
-    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.time || '').localeCompare(b.time || ''));
+  const persisted = (data?.sessions || []).filter(
+    (s) =>
+      s.date &&
+      !s.cancelled &&
+      s.date < refDate &&
+      (!MARK_SET.has(s.studentMark) ||
+        (s.type !== 'Demo' && !MARK_SET.has(s.teacherMark)))
+  );
+  return [...persisted, ...getUnmarkedPastTemplates(data, refDate)].sort(
+    (a, b) => (b.date || '').localeCompare(a.date || '') || (a.time || '').localeCompare(b.time || '')
+  );
 }
 
 export function getStudentSummary(student, data) {
@@ -1429,10 +1461,12 @@ export function getTeacherPayoutReport(data, { month = '' } = {}) {
     const payableClasses = conductedList.length;
 
     const notConductedList = entry.sessions
+      // Only classes with an actual mark: a scheduled coverup saved with
+      // conducted:false is not a "not conducted" class yet.
       .filter(
         (s) =>
           !isSessionConducted(s) &&
-          (MARK_SET.has(s.studentMark) || MARK_SET.has(s.teacherMark) || s.conducted === false)
+          (MARK_SET.has(s.studentMark) || MARK_SET.has(s.teacherMark))
       )
       .sort(byDateDesc);
     const notConductedMarked = notConductedList.length;
@@ -4641,7 +4675,14 @@ export function sanitizeSessionRows(existingSessions = [], incomingRows = []) {
   const seenKeys = new Set();
   const skipped = [];
   const rows = [];
-  for (const raw of incomingRows || []) {
+  const incoming = (incomingRows || []).filter((r) => r && typeof r === 'object');
+  const incomingIds = new Set(incoming.map((r) => String(r.id || '').trim()).filter(Boolean));
+  // A replace-style import may not contain every confirmed class. Confirmed
+  // attendance must never disappear just because it was missing from a sheet.
+  const preservedReviewed = (existingSessions || []).filter(
+    (s) => s?.reviewed && s.id && !incomingIds.has(s.id)
+  );
+  for (const raw of [...preservedReviewed, ...incoming]) {
     const row = raw && typeof raw === 'object' ? { ...raw } : null;
     if (!row) continue;
     let id = String(row.id || '').trim() || genId('S');
