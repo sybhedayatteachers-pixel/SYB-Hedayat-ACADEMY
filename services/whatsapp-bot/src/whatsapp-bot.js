@@ -116,6 +116,7 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
   const logger = pino({ level: "silent" });
   let currentSock = null;
   let shouldReconnect = true;
+  let reconnectTimer = null;
 
   const log = (level, msg) => {
     if (botState) botState.addLog(level, msg);
@@ -612,6 +613,22 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
   }
 
   async function connect() {
+    // Exactly ONE socket may use the saved session at a time. Two sockets on
+    // the same credentials make WhatsApp log the session out.
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const previous = currentSock;
+    currentSock = null;
+    if (previous) {
+      try {
+        previous.end(undefined);
+      } catch {
+        // Already closed.
+      }
+    }
+
     await seedLidMappingsFromFiles();
     const { state, saveCreds } = await useMultiFileAuthState("auth_info_baileys");
     const { version } = await fetchLatestBaileysVersion();
@@ -625,11 +642,15 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
       markOnlineOnConnect: false
     });
     currentSock = sock;
+    // Events from an older, replaced socket must never trigger another
+    // reconnect loop (that is how sessions ended up logged out).
+    const isCurrent = () => currentSock === sock;
     botState?.setStatus("connecting", { qr: null, lastError: null });
 
     sock.ev.on("creds.update", saveCreds);
 
     sock.ev.on("connection.update", (update) => {
+      if (!isCurrent()) return;
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
@@ -663,6 +684,10 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
 
         if (isLoggedOut) {
           log("error", "Session logged out. Use Connect again on the WhatsApp page to scan a new QR code.");
+          if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
           // A closed session must not keep showing old chats/messages in the inbox.
           store?.clearChats?.();
           botState?.clearMessages?.();
@@ -675,7 +700,9 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
         log("info", `Connection closed (${reason}). Reconnecting in 3 seconds...`);
         botState?.setStatus("disconnected", { lastError: reason });
         if (!shouldReconnect) return;
-        setTimeout(() => {
+        if (reconnectTimer) return;
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
           connect().catch((err) => {
             log("error", `Reconnect failed: ${err.message}`);
             botState?.setStatus("error", { lastError: err.message });
@@ -770,6 +797,10 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
   return {
     async logout() {
       shouldReconnect = false;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       try {
         if (currentSock) {
           await currentSock.logout();
@@ -893,7 +924,12 @@ export async function startWhatsAppBot(config, botState, store, academySync = nu
     async relink() {
       // Logs out and wipes the saved session, then reconnects so a fresh QR
       // appears. Scanning again triggers WhatsApp's full history sync.
+      // WARNING: this disconnects every admin, not just the one who clicked.
       shouldReconnect = false;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       try {
         if (currentSock) await currentSock.logout();
       } catch {

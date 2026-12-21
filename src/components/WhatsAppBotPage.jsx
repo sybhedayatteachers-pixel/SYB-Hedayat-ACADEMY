@@ -210,8 +210,8 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
   const handleLogout = async () => {
     if (!canControl) return;
     const ok = await confirmAction({
-      title: 'Log out WhatsApp?',
-      message: 'You will need to scan a new QR code to connect again.',
+      title: 'Log out WhatsApp for everyone?',
+      message: 'This WhatsApp connection is shared by every admin. Logging out disconnects all of them and a new QR code must be scanned once.',
       confirmLabel: 'Log out',
       tone: 'danger',
     });
@@ -234,7 +234,7 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
     if (!canControl) return;
     const ok = await confirmAction({
       title: 'Connect WhatsApp again?',
-      message: 'A new QR code will appear - scan it with WhatsApp -> Linked Devices.',
+      message: 'This resets the shared WhatsApp session for every admin. A new QR code will appear - scan it once with WhatsApp -> Linked Devices.',
       confirmLabel: 'Connect again',
       tone: 'warning',
     });
@@ -478,7 +478,7 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-ink">WhatsApp is connected</p>
                   <p className="mt-0.5 text-xs leading-relaxed text-muted">
-                    Connected since {fmtTs(data?.connectedAt) || 'just now'}. The bot is running on the Oracle server.
+                    Connected since {fmtTs(data?.connectedAt) || 'just now'}. The bot is running on the Oracle server and every admin shares this one connection - no one else needs to scan.
                   </p>
                 </div>
               </div>
@@ -524,6 +524,9 @@ export function WhatsAppBotPage({ onNotify, go, onCreateDemo }) {
                     <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">2</span><span>Go to <b>Linked Devices</b> and tap <b>Link a Device</b>.</span></div>
                     <div className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-mint text-[10px] font-bold text-brand">3</span><span>Scan this QR code. The bot will stay connected on the Oracle server.</span></div>
                   </div>
+                  <p className="rounded-lg bg-mint/60 px-2.5 py-2 text-[11px] leading-relaxed text-brand">
+                    This session lives on the Oracle server. Scan once - every admin sees the same connection, and nobody has to scan again.
+                  </p>
                 </div>
               </>
             )}

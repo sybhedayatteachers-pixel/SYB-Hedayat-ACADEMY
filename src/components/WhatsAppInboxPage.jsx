@@ -450,8 +450,8 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
   const logout = async () => {
     if (!canControl) return;
     const ok = await confirmAction({
-      title: 'Log out WhatsApp?',
-      message: 'You will need to scan the QR code again to connect.',
+      title: 'Log out WhatsApp for everyone?',
+      message: 'This WhatsApp connection is shared by every admin. Logging out disconnects all of them and a new QR code must be scanned once.',
       confirmLabel: 'Log out',
       tone: 'danger',
     });
@@ -475,7 +475,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
     if (!canControl) return;
     const ok = await confirmAction({
       title: options.title || 'Import chats again?',
-      message: options.message || 'You will need to scan the QR code again. After that, older WhatsApp chats will sync.',
+      message: options.message || 'This disconnects WhatsApp for every admin and a new QR code must be scanned once. After that, older WhatsApp chats will sync.',
       confirmLabel: options.confirmLabel || 'Import chats',
       tone: 'warning',
     });
@@ -650,7 +650,7 @@ export function WhatsAppInboxPage({ onNotify, initialTab = 'inbox' }) {
                 <div className="mt-3">
                   <div className="flex flex-wrap items-center gap-2">
                     {loggedOut && (
-                      <Button variant="primary" size="sm" onClick={() => relink({ title: 'Connect WhatsApp again?', message: 'A new QR code will appear - scan it with WhatsApp -> Linked Devices.', confirmLabel: 'Connect again' })} disabled={busy === 'relink'}>
+                      <Button variant="primary" size="sm" onClick={() => relink({ title: 'Connect WhatsApp again?', message: 'This resets the shared WhatsApp session for every admin. A new QR code will appear - scan it once with WhatsApp -> Linked Devices.', confirmLabel: 'Connect again' })} disabled={busy === 'relink'}>
                         {busy === 'relink' ? <LoaderCircle size={14} className="animate-spin" /> : <QrCode size={14} />} Connect again
                       </Button>
                     )}
