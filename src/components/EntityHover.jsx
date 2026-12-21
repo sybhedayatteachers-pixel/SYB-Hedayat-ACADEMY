@@ -71,9 +71,11 @@ export function entityPreviewRows(kind, rec, data, { hideCommercial = false } = 
   if (kind === 'teacher') {
     push('Subjects', rec.subjects);
     push('Languages', rec.languages);
+    push('Age', ageText(rec));
     const hoursLabel = formatWeeklyHours(getTeacherWeeklyHours(rec));
     push('Working hours', hoursLabel);
     push('Contact', rec.whatsapp || rec.contact);
+    push('Email', rec.email);
     push('Zoom', rec.zoom);
     const students = (data?.students || []).filter(
       (s) => normalize(s.teacher) === normalize(rec.name) && s.status === 'Enrolled'

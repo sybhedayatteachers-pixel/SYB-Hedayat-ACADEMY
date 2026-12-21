@@ -49,6 +49,22 @@ const CELL_STYLES = {
 // focus whenever the modal re-renders (e.g. while typing in the coverup
 // form). Stable identity = no remounts.
 function MarkButtons({ row, field, onMark, locked = false, notDue = false }) {
+  const isTeacher = field === 'teacherMark';
+  const value = row[field] || '';
+  // Student and Teacher marks carry different accents (green vs indigo) so
+  // the two columns are distinguishable at a glance, while each mark keeps
+  // its own colour (Present green, Absent red, Excused gold).
+  const column = isTeacher
+    ? { dot: 'bg-indigo-500', ring: 'ring-indigo-200/80' }
+    : { dot: 'bg-brand', ring: 'ring-brand/15' };
+  const valueTone =
+    value === 'Present'
+      ? 'border-brand/30 bg-mint/70 text-brand'
+      : value === 'Absent'
+        ? 'border-danger/30 bg-danger/5 text-danger'
+        : value === 'Excused'
+          ? 'border-gold/30 bg-[#fdf4e4] text-gold'
+          : 'border-line bg-pale text-muted';
   if (locked || notDue) {
     return (
       <span
@@ -57,23 +73,30 @@ function MarkButtons({ row, field, onMark, locked = false, notDue = false }) {
             ? 'Attendance is confirmed and locked. Reopen the confirmation to edit it.'
             : 'This class has not started yet.'
         }
-        className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-pale px-2 text-[11px] font-bold text-muted"
+        className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-bold ${valueTone}`}
       >
         <Lock size={10} />
-        {row[field] || 'Pending'}
+        <i aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${column.dot}`} />
+        {value || 'Pending'}
       </span>
     );
   }
   return (
-    <div className="inline-flex gap-1">
+    <div className={`inline-flex gap-1 rounded-lg p-0.5 ring-1 ${column.ring}`}>
       {['Present', 'Absent', 'Excused'].map((v) => {
-        const active = row[field] === v;
+        const active = value === v;
         const activeCls =
           v === 'Present'
             ? 'border-brand/50 bg-mint text-brand'
             : v === 'Absent'
               ? 'border-danger/50 bg-danger/10 text-danger'
               : 'border-gold/50 bg-[#fdf4e4] text-gold';
+        const idleCls =
+          v === 'Present'
+            ? 'border-brand/20 bg-white text-brand/60 hover:border-brand/50 hover:bg-mint/60 hover:text-brand'
+            : v === 'Absent'
+              ? 'border-danger/20 bg-white text-danger/60 hover:border-danger/50 hover:bg-danger/5 hover:text-danger'
+              : 'border-gold/25 bg-white text-gold/70 hover:border-gold/50 hover:bg-[#fdf4e4] hover:text-gold';
         return (
           <button
             key={v}
@@ -81,9 +104,7 @@ function MarkButtons({ row, field, onMark, locked = false, notDue = false }) {
             title={v}
             onClick={() => onMark?.(row, field, v)}
             className={`h-7 w-7 rounded-md border text-[11px] font-bold transition ${
-              active
-                ? activeCls
-                : 'border-line bg-white text-muted hover:border-brand/30 hover:text-ink'
+              active ? activeCls : idleCls
             }`}
           >
             {v[0]}

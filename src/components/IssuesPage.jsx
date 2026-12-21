@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { prettyDate } from '../lib/constants.js';
+import { getPlanDaysMismatches } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, PageHeader, StatCard, TimeTag } from './ui.jsx';
 import { EntityHover } from './EntityHover.jsx';
 import { usePermissions } from '../lib/permissions.js';
@@ -22,6 +23,7 @@ const TYPE_TABS = [
   ['demo-regular', 'Demo vs Regular'],
   ['demo-demo', 'Demo vs Demo'],
   ['outside-hours', 'Outside Teacher Hours'],
+  ['plan-days', 'Plan vs Days'],
 ];
 
 export function IssuesPage({
@@ -38,6 +40,14 @@ export function IssuesPage({
   const [teacherFilter, setTeacherFilter] = useState('All');
   const [timeFilter, setTimeFilter] = useState('all');
   const [query, setQuery] = useState('');
+
+  // "4 days a week" plan with only 2 class days picked - listed together with
+  // the teacher conflicts so every issue lives on this one page.
+  const planDaysMismatches = useMemo(() => getPlanDaysMismatches(data), [data]);
+  const allRows = useMemo(
+    () => [...conflicts, ...planDaysMismatches],
+    [conflicts, planDaysMismatches]
+  );
 
   const counts = useMemo(() => {
     let regularRegular = 0;
@@ -56,18 +66,19 @@ export function IssuesPage({
       demoRegular,
       demoDemo,
       outsideHours,
+      planDays: planDaysMismatches.length,
     };
-  }, [conflicts]);
+  }, [conflicts, planDaysMismatches]);
 
   const teacherNames = useMemo(() => {
     const names = new Set((data?.teachers || []).map((t) => t.name).filter(Boolean));
-    for (const c of conflicts) if (c.teacher) names.add(c.teacher);
+    for (const c of allRows) if (c.teacher) names.add(c.teacher);
     return ['All', ...Array.from(names).sort()];
-  }, [data?.teachers, conflicts]);
+  }, [data?.teachers, allRows]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return conflicts.filter((c) => {
+    return allRows.filter((c) => {
       if (typeFilter !== 'all' && c.type !== typeFilter) return false;
       if (teacherFilter !== 'All' && c.teacher !== teacherFilter) return false;
       if (timeFilter === 'upcoming' && !c.isUpcoming) return false;
@@ -76,6 +87,9 @@ export function IssuesPage({
       return [
         c.teacher,
         c.typeLabel,
+        c.name,
+        c.plan,
+        c.days,
         c.date,
         c.weekday,
         c.time,
@@ -85,7 +99,7 @@ export function IssuesPage({
         c.itemB?.kindLabel,
       ].some((v) => String(v || '').toLowerCase().includes(q));
     });
-  }, [conflicts, typeFilter, teacherFilter, timeFilter, query]);
+  }, [allRows, typeFilter, teacherFilter, timeFilter, query]);
 
   const hasFilters = typeFilter !== 'all' || teacherFilter !== 'All' || timeFilter !== 'all' || query.trim();
   const clearFilters = () => {
@@ -95,8 +109,7 @@ export function IssuesPage({
     setQuery('');
   };
 
-  const renderBookingSide = (item, sideLabel) => (
-    <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-line bg-pale/60 p-3">
+  const renderBookingSide = (item, sideLabel) => (    <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-line bg-pale/60 p-3">
       <div className="min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
@@ -142,12 +155,62 @@ export function IssuesPage({
     </div>
   );
 
+  const renderPlanDaysIssue = (item) => (
+    <div key={item.id} className="space-y-3 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-gold/15 text-gold">
+            <CalendarClock size={14} />
+          </span>
+          <b className="font-display text-sm font-bold text-ink">
+            <EntityHover
+              kind={item.table === 'demos' ? 'demo' : 'student'}
+              name={item.name}
+              studentId={item.table === 'students' ? item.record?.id : undefined}
+              demoId={item.table === 'demos' ? item.record?.id : undefined}
+              data={data}
+              onOpen={onOpenQuickView}
+            >
+              {item.name}
+            </EntityHover>
+          </b>
+          <Badge status="Pending">Plan vs Class Days</Badge>
+          <span className="rounded-md border border-line bg-pale px-2 py-0.5 text-[11px] font-semibold text-muted">
+            {item.table === 'demos' ? 'Demo' : 'Student'}
+          </span>
+        </div>
+        <span className="text-xs text-muted">
+          {item.teacher ? `Teacher: ${item.teacher}` : 'No teacher assigned'}
+        </span>
+      </div>
+
+      <div className="rounded-xl border border-gold/30 bg-[#fbf7ec] px-3 py-2 text-xs leading-relaxed text-[#755d34]">
+        The plan is <b>{item.plan}</b> ({item.planDays} days a week) but only{' '}
+        <b>{item.scheduledDays}</b> class day{item.scheduledDays === 1 ? '' : 's'} selected
+        {item.days ? ` (${item.days})` : ''} - <b>{item.missingDays} day{item.missingDays === 1 ? '' : 's'} missing</b>.
+        Add the missing days or change the plan.
+      </div>
+
+      {canFixIssue && item.record && (
+        <div className="flex justify-end">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setModal({ type: 'record', table: item.table, record: item.record })}
+          >
+            <Pencil size={12} /> Edit {item.table === 'demos' ? 'Demo' : 'Student'}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-4">
       <PageHeader
         eyebrow="SCHEDULE CONFLICTS"
         title="Issues"
-        sub="Existing teacher timing overlaps across regular classes and demos. New conflicting bookings are blocked automatically."
+        sub="Existing teacher timing overlaps across regular classes and demos, plus plans whose day count doesn't match the selected class days. New conflicting bookings are blocked automatically."
         primaryAction={
           <Button
             variant="soft"
@@ -179,7 +242,7 @@ export function IssuesPage({
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
         <StatCard
           label="Total Conflicts"
           value={counts.total}
@@ -219,6 +282,14 @@ export function IssuesPage({
           icon={CalendarClock}
           tint="gold"
           onClick={() => setTypeFilter('outside-hours')}
+        />
+        <StatCard
+          label="Plan vs Days"
+          value={counts.planDays}
+          delta="Plan asks for more days than selected"
+          icon={CalendarClock}
+          tint={counts.planDays ? 'gold' : 'mint'}
+          onClick={() => setTypeFilter('plan-days')}
         />
       </div>
 
@@ -292,16 +363,19 @@ export function IssuesPage({
         {filtered.length === 0 ? (
           <EmptyState
             icon={CheckCircle2}
-            title={conflicts.length === 0 ? 'No teacher timing conflicts found' : 'No matching conflicts'}
+            title={allRows.length === 0 ? 'No issues found' : 'No matching issues'}
             sub={
-              conflicts.length === 0
-                ? 'Every teacher has clean, non-overlapping timings across regular classes and demos.'
-                : 'Try clearing a filter or search term to view other recorded conflicts.'
+              allRows.length === 0
+                ? 'Every teacher has clean, non-overlapping timings and every plan matches its selected class days.'
+                : 'Try clearing a filter or search term to view other recorded issues.'
             }
           />
         ) : (
           <div className="divide-y divide-line">
-            {filtered.map((conflict) => (
+            {filtered.map((conflict) =>
+              conflict.type === 'plan-days' ? (
+                renderPlanDaysIssue(conflict)
+              ) : (
               <div key={conflict.id} className="space-y-3 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -390,7 +464,8 @@ export function IssuesPage({
                   </div>
                 )}
               </div>
-            ))}
+              )
+            )}
           </div>
         )}
       </Card>

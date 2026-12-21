@@ -1709,7 +1709,7 @@ export function RecordsPage({
                                 {typeof row._studentsCount === 'number' ? row._studentsCount : 0} student{(row._studentsCount || 0) === 1 ? '' : 's'} · {typeof row._classesCount === 'number' ? row._classesCount : 0} weekly class{(row._classesCount || 0) === 1 ? '' : 'es'}
                               </small>
                             )}
-                            {table === 'demos' && row.age ? (
+                            {(table === 'demos' || table === 'students') && row.age ? (
                               <small className="block text-[11px] text-muted">{String(row.age).trim()} years old</small>
                             ) : null}
                           </div>
@@ -1897,7 +1897,7 @@ export function RecordsPage({
                                   </small>
                                 ) : table === 'students' && row.status === 'Enrolled' && (row.payment === 'Due' || !row.teacher || !row.time) ? (
                                   <small className="block text-[10px] font-semibold text-gold">Needs check</small>
-                                ) : table === 'demos' && row.age ? (
+                                ) : (table === 'demos' || table === 'students') && row.age ? (
                                   <small className="block text-[10px] text-muted">{String(row.age).trim()} years old</small>
                                 ) : null}
                               </div>

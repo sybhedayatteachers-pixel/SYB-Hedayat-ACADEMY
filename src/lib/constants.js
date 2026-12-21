@@ -359,6 +359,17 @@ export function planDaysFromRecord(record = {}) {
   return fromDays || null;
 }
 
+// Plan vs picked class days: a "4 days a week" plan with only 2 weekdays
+// selected has missingDays = 2 (negative = more days picked than the plan).
+// Works without a fee, so forms and Issues can warn before payment exists.
+export function getPlanDaysInfo(record = {}) {
+  const match = String(record.plan || '').match(/\b([1-7])\s*days?\b/i);
+  const planDays = match ? Number(match[1]) : null;
+  const scheduledDays = countScheduledDays(record) || 0;
+  const missingDays = planDays ? planDays - scheduledDays : 0;
+  return { planDays, scheduledDays, missingDays };
+}
+
 // Weekdays listed in `days` ("Monday, Wednesday") or a bare count ("3",
 // which some imported sheets use) → number of class days per week.
 function countScheduledDays(record = {}) {
@@ -704,6 +715,7 @@ export const TABLES = {
       ['contact', 'Contact number', 'text'],
       ['whatsapp', 'WhatsApp number', 'text'],
       ['email', 'Personal email', 'email'],
+      ['age', 'Age', 'text'],
       ['parent', 'Parent / guardian', 'text'],
       ['country', 'Country', 'text'],
       ['plan', 'Classes per week / Plan', 'text'],
@@ -800,6 +812,8 @@ export const TABLES = {
       ['id', 'Staff ID', 'text'],
       ['status', 'Status', 'select', 'Active|Inactive'],
       ['contact', 'Contact number', 'text'],
+      ['email', 'Personal email', 'email'],
+      ['age', 'Age', 'text'],
       ['subjects', 'Subjects', 'text'],
       ['languages', 'Languages', 'text'],
       ['preferences', 'Teaching preferences', 'text'],
@@ -933,7 +947,7 @@ export const TABLES = {
 // ---------------------------------------------------------------------------
 export const FORM_SECTIONS = {
   students: [
-    { key: 'identity', title: 'Student details', desc: 'Name, status and family information.', tone: 'brand', icon: 'user', fields: ['name', 'joined', 'status', 'parent', 'country'] },
+    { key: 'identity', title: 'Student details', desc: 'Name, age, status and family information.', tone: 'brand', icon: 'user', fields: ['name', 'age', 'joined', 'status', 'parent', 'country'] },
     { key: 'contact', title: 'Contact', desc: 'Numbers and email used for messages.', tone: 'sky', icon: 'phone', fields: ['contact', 'whatsapp', 'email'] },
     { key: 'course', title: 'Course & teacher', desc: 'What the student learns and with whom.', tone: 'indigo', icon: 'book', fields: ['course', 'teacher', 'zoom', 'link', 'webAccount', 'roll'] },
     { key: 'schedule', title: 'Class days & time', desc: 'Weekly plan, class days and timing.', tone: 'violet', icon: 'calendar', fields: ['days', 'time', 'plan'] },
@@ -960,7 +974,7 @@ export const FORM_SECTIONS = {
     { key: 'notes', title: 'Notes', desc: 'Extra information for the team.', tone: 'slate', icon: 'note', fields: ['notes'] },
   ],
   teachers: [
-    { key: 'profile', title: 'Teacher profile', desc: 'Name, staff ID, status and contact.', tone: 'brand', icon: 'user', fields: ['name', 'id', 'status', 'contact'] },
+    { key: 'profile', title: 'Teacher profile', desc: 'Name, age, staff ID, status and contact.', tone: 'brand', icon: 'user', fields: ['name', 'id', 'status', 'contact', 'email', 'age'] },
     { key: 'teaching', title: 'Teaching', desc: 'Subjects, languages and preferences.', tone: 'indigo', icon: 'book', fields: ['subjects', 'languages', 'preferences'] },
     { key: 'zoom', title: 'Zoom & meeting', desc: 'Accounts and links used for online classes.', tone: 'sky', icon: 'video', fields: ['zoom', 'link', 'webAccount'] },
     { key: 'hours', title: 'Weekly working hours', desc: 'Availability notes and per-day working hours.', tone: 'violet', icon: 'clock', fields: ['availability'] },

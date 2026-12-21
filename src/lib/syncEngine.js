@@ -8,6 +8,7 @@ import {
   formatFeePlanGapTotals,
   genId,
   getFeePlanCheck,
+  getPlanDaysInfo,
   getRecordCurrency,
   groupFeePlanGaps,
   normalize,
@@ -3856,6 +3857,7 @@ export function upsertRecord(data, table, record) {
       contact: saved.contact || '',
       whatsapp: saved.whatsapp || '',
       email: saved.email || '',
+      age: saved.age || '',
       plan: saved.plan || '',
       days: saved.days || '',
       fee: saved.fee || '',
@@ -3900,6 +3902,7 @@ export function upsertRecord(data, table, record) {
         contact: saved.contact || '',
         whatsapp: saved.whatsapp || '',
         email: saved.email || '',
+        age: saved.age || '',
         parent: saved.parent || '',
         country: saved.country || '',
         plan: saved.plan || '',
@@ -4001,6 +4004,7 @@ export function upsertRecord(data, table, record) {
         contact: saved.contact || '',
         whatsapp: saved.whatsapp || '',
         email: saved.email || '',
+        age: saved.age || '',
         parent: saved.parent || '',
         country: saved.country || '',
         plan: saved.plan || '',
@@ -4153,6 +4157,7 @@ export function upsertRecord(data, table, record) {
         course: saved.course || row.course || '',
         contact: saved.contact || row.contact || '',
         whatsapp: saved.whatsapp || row.whatsapp || '',
+        age: saved.age || row.age || '',
         fee: saved.fee || row.fee || '',
         paymentAmount: saved.paymentAmount || row.paymentAmount || '',
         currency: saved.currency || row.currency || '',
@@ -4821,6 +4826,7 @@ function enrollDemoStudentToRoster(data, demo, overrides = {}) {
     contact: overrides.contact || demo.contact || '',
     whatsapp: overrides.whatsapp || demo.whatsapp || '',
     email: overrides.email ?? demo.email ?? existingStu?.email ?? '',
+    age: overrides.age || demo.age || existingStu?.age || '',
     days: overrides.days || demo.days || '',
     plan: overrides.plan || demo.plan || existingStu?.plan || '',
     time: overrides.time || demo.time || '',
@@ -4896,6 +4902,7 @@ export function enrollStudentFromDemo(data, demoId, overrides = {}) {
       contact: overrides.contact || demo.contact || '',
       whatsapp: overrides.whatsapp || demo.whatsapp || '',
       email: overrides.email ?? demo.email ?? existingStu?.email ?? '',
+      age: overrides.age || demo.age || existingStu?.age || '',
       days: overrides.days || demo.days || '',
       plan: overrides.plan || demo.plan || existingStu?.plan || '',
       fee: overrides.fee || demo.fee || existingStu?.fee || '',
@@ -5045,6 +5052,38 @@ export function auditAndRepairDatabase(data) {
     autoFixableCount,
     totalIssues: issues.length,
   };
+}
+
+// Students/demos whose weekly plan doesn't match the class days picked
+// ("4 days a week" but only Monday, Tuesday selected). Surfaced on the Issues
+// page (Plan vs Days), the page banners and the record form so the mismatch is
+// never silently saved. Only a plan that asks for MORE days than selected is
+// listed here - extra class days are the fee-plan watch's job.
+export function getPlanDaysMismatches(data = {}) {
+  const items = [];
+  const collect = (table, rows, keep) => {
+    for (const row of rows || []) {
+      if (!keep(row)) continue;
+      const info = getPlanDaysInfo(row);
+      if (!info.planDays || info.missingDays <= 0) continue;
+      items.push({
+        id: `plan-days-${table}-${row.id}`,
+        table,
+        type: 'plan-days',
+        typeLabel: 'Plan vs Class Days',
+        name: row.name || row.id,
+        teacher: row.teacher || '',
+        plan: row.plan || '',
+        days: row.days || '',
+        isUpcoming: true,
+        record: row,
+        ...info,
+      });
+    }
+  };
+  collect('students', data.students, (s) => s.status !== 'Withdrawn');
+  collect('demos', data.demos, (d) => d.status !== 'Cancelled');
+  return items;
 }
 
 export function getScheduleConflicts(data) {
@@ -5793,6 +5832,7 @@ export function moveToFollowUp(data, target = {}) {
   const contact = target.contact ?? student?.contact ?? demo?.contact ?? intakeRow?.contact ?? lead?.contact ?? '';
   const whatsapp = target.whatsapp ?? student?.whatsapp ?? demo?.whatsapp ?? intakeRow?.whatsapp ?? lead?.whatsapp ?? '';
   const email = target.email ?? student?.email ?? intakeRow?.email ?? lead?.email ?? '';
+  const age = target.age || student?.age || demo?.age || intakeRow?.age || lead?.age || '';
   const days = target.days ?? student?.days ?? demo?.days ?? intakeRow?.days ?? '';
   const time = target.time ?? student?.time ?? demo?.time ?? '';
   const payment =
@@ -5821,6 +5861,7 @@ export function moveToFollowUp(data, target = {}) {
         contact,
         whatsapp,
         email,
+        age,
         days,
         time,
         followup: followupDate,
@@ -5839,6 +5880,7 @@ export function moveToFollowUp(data, target = {}) {
       contact,
       whatsapp,
       email,
+      age,
       plan,
       fee,
       currency: followUpCurrency,
@@ -5889,6 +5931,7 @@ export function moveToFollowUp(data, target = {}) {
     contact,
     whatsapp,
     email,
+    age,
     plan,
     days,
     fee,
@@ -5997,6 +6040,7 @@ export function confirmPaymentAndEnroll(data, target = {}, paymentData = {}) {
     contact: paymentData.contact ?? student?.contact ?? demo?.contact ?? intakeRow?.contact ?? lead?.contact ?? '',
     whatsapp: paymentData.whatsapp ?? student?.whatsapp ?? demo?.whatsapp ?? intakeRow?.whatsapp ?? lead?.whatsapp ?? '',
     email: paymentData.email ?? student?.email ?? demo?.email ?? intakeRow?.email ?? lead?.email ?? '',
+    age: paymentData.age || student?.age || demo?.age || intakeRow?.age || lead?.age || '',
     plan,
     days,
     time,
@@ -7119,6 +7163,14 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
     .filter(({ check }) => check && (['discount', 'heavy-discount', 'above'].includes(check.status) || check.daysMismatch > 0))
     .sort((a, b) => (b.check.gap || 0) - (a.check.gap || 0));
 
+  // A "4 days a week" plan with only 2 class days picked: the missing days are
+  // named in Issues and on the page banner instead of being saved silently.
+  const planDaysMismatches = getPlanDaysMismatches(data);
+  const planDaysStudents = planDaysMismatches.filter((m) => m.table === 'students');
+  const planDaysDemos = planDaysMismatches.filter((m) => m.table === 'demos');
+  const planDaysDetail = (m) =>
+    `${m.name}: ${m.plan} but ${m.scheduledDays} class day${m.scheduledDays === 1 ? '' : 's'} selected${m.days ? ` (${m.days})` : ''} - ${m.missingDays} day${m.missingDays === 1 ? '' : 's'} missing.`;
+
   const timeLabel = (t) => (t ? `${pktClock(t) || t} PKT` : '');
 
   switch (page) {
@@ -7370,6 +7422,18 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
           action: { type: 'edit_record', table: 'demos', record: d },
         });
       }
+      for (const m of planDaysDemos.slice(0, 3)) {
+        push({
+          id: `demo-plan-days-${m.record.id}`,
+          severity: 'warning',
+          badge: 'Plan vs Days',
+          title: `${m.name} — plan says ${m.planDays} days but ${m.scheduledDays} day${m.scheduledDays === 1 ? '' : 's'} selected`,
+          detail: planDaysDetail(m),
+          fixLabel: 'Fix Days',
+          action: { type: 'edit_record', table: 'demos', record: m.record },
+          secondaryAction: { label: 'Open Issues', action: { type: 'go', page: 'Issues' } },
+        });
+      }
       for (const c of conflicts.filter((x) => x.type !== 'regular-regular').slice(0, 3)) {
         push({
           id: `demo-conflict-${c.id}`,
@@ -7443,6 +7507,18 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
           fixLabel: 'Review Student',
           action: { type: 'edit_record', table: 'students', record: first.student },
           secondaryAction: { label: 'Open Students', action: { type: 'go', page: 'Students' } },
+        });
+      }
+      for (const m of planDaysStudents.slice(0, 3)) {
+        push({
+          id: `stu-plan-days-${m.record.id}`,
+          severity: 'warning',
+          badge: 'Plan vs Days',
+          title: `${m.name} — plan says ${m.planDays} days but ${m.scheduledDays} day${m.scheduledDays === 1 ? '' : 's'} selected`,
+          detail: planDaysDetail(m),
+          fixLabel: 'Fix Days',
+          action: { type: 'edit_record', table: 'students', record: m.record },
+          secondaryAction: { label: 'Open Issues', action: { type: 'go', page: 'Issues' } },
         });
       }
       for (const cu of coverups.needsCoverup.slice(0, 3)) {

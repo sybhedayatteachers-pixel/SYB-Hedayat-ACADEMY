@@ -66,6 +66,21 @@ const stateOf = (r) => {
 // in the search box). Stable identity = no remounts.
 function MarkButtons({ row, field, canAttendance, onMark, locked = false }) {
   const notDue = !isSessionDue(row);
+  const isTeacher = field === 'teacherMark';
+  const value = row[field] || '';
+  // One accent per column so Student and Teacher marks never look the same:
+  // Student = academy green, Teacher = indigo (the dot and the group ring).
+  const column = isTeacher
+    ? { dot: 'bg-indigo-500', ring: 'ring-indigo-200/80' }
+    : { dot: 'bg-brand', ring: 'ring-brand/15' };
+  const valueTone =
+    value === 'Present'
+      ? 'border-brand/30 bg-mint/70 text-brand'
+      : value === 'Absent'
+        ? 'border-danger/30 bg-danger/5 text-danger'
+        : value === 'Excused'
+          ? 'border-gold/30 bg-[#fdf4e4] text-gold'
+          : 'border-line bg-pale text-muted';
   if (!canAttendance || locked || notDue) {
     return (
       <span
@@ -76,35 +91,40 @@ function MarkButtons({ row, field, canAttendance, onMark, locked = false }) {
               ? 'This class has not started yet.'
               : undefined
         }
-        className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-pale px-2.5 text-xs font-semibold text-muted"
+        className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold ${valueTone}`}
       >
         {(locked || notDue) && <Lock size={11} />}
-        {row[field] || 'Pending'}
+        <i aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${column.dot}`} />
+        {value || 'Pending'}
       </span>
     );
   }
   return (
-    <div className="inline-flex gap-1">
+    <div className={`inline-flex gap-1 rounded-xl p-0.5 ring-1 ${column.ring}`}>
       {['Present', 'Absent', 'Excused'].map((v) => {
-        const active = row[field] === v;
+        const active = value === v;
         const activeCls =
           v === 'Present'
             ? 'border-brand/50 bg-mint text-brand'
             : v === 'Absent'
               ? 'border-danger/50 bg-danger/10 text-danger'
               : 'border-gold/50 bg-[#fdf4e4] text-gold';
+        const idleCls =
+          v === 'Present'
+            ? 'border-brand/20 bg-white text-brand/60 hover:border-brand/50 hover:bg-mint/60 hover:text-brand'
+            : v === 'Absent'
+              ? 'border-danger/20 bg-white text-danger/60 hover:border-danger/50 hover:bg-danger/5 hover:text-danger'
+              : 'border-gold/25 bg-white text-gold/70 hover:border-gold/50 hover:bg-[#fdf4e4] hover:text-gold';
         return (
           <button
             key={v}
             type="button"
             title={v}
-            aria-label={`Mark ${field === 'studentMark' ? 'student' : 'teacher'} ${v}`}
+            aria-label={`Mark ${isTeacher ? 'teacher' : 'student'} ${v}`}
             aria-pressed={active}
             onClick={() => onMark(row, field, v)}
             className={`h-8 w-8 rounded-lg border text-xs font-bold transition ${
-              active
-                ? activeCls
-                : 'border-line bg-white text-muted hover:border-brand/30 hover:text-ink'
+              active ? activeCls : idleCls
             }`}
           >
             {v[0]}
@@ -838,8 +858,8 @@ export function AttendancePage({
                         <SortableTh label="Time" sortKey="time" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3 align-middle" />
                         <SortableTh label="Student" sortKey="student" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3 align-middle" />
                         <SortableTh label="Teacher" sortKey="teacher" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3 align-middle" />
-                        <SortableTh label="Student mark" sortKey="studentMark" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3 align-middle" />
-                        <SortableTh label="Teacher mark" sortKey="teacherMark" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3 align-middle" />
+                        <SortableTh label={<span className="inline-flex items-center gap-1.5"><i aria-hidden="true" className="size-1.5 rounded-full bg-brand" />Student mark</span>} sortKey="studentMark" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3 align-middle" />
+                        <SortableTh label={<span className="inline-flex items-center gap-1.5"><i aria-hidden="true" className="size-1.5 rounded-full bg-indigo-500" />Teacher mark</span>} sortKey="teacherMark" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3 align-middle" />
                         <th className="px-4 py-3 align-middle">Conducted (Payable)</th>
                         <SortableTh label="Confirmed" sortKey="reviewed" defaultDir="desc" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3 align-middle" />
                         <SortableTh label="Status" sortKey="status" sort={sortsByView.Day} onSort={handleHeaderSort} className="px-4 py-3 align-middle" />

@@ -36,7 +36,10 @@ import {
   feeForPlan,
   fmtMoneyWithPkr,
   genId,
+  getFeePlansForCurrency,
+  getPlanDaysInfo,
   normalize,
+  normalizeCurrency,
   parseMoneyAmount,
   parseWeekdays,
   todayISO,
@@ -881,9 +884,12 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                     ))}
                   </datalist>
                 </>
-              ) : type === 'weekdays' ? (
+              ) : type === 'weekdays' ? (() => {
+                const daysInfo = getPlanDaysInfo(values);
+                const shortOfPlan = Boolean(daysInfo.planDays) && daysInfo.missingDays > 0;
+                return (
                 <div className="mt-1.5 space-y-2">
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className={`flex flex-wrap items-center gap-1.5 ${shortOfPlan ? 'rounded-lg ring-2 ring-gold/40' : ''}`}>
                     {WEEKDAYS.map((day) => {
                       const active = selectedDays.includes(day);
                       return (
@@ -901,6 +907,11 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                         </button>
                       );
                     })}
+                    {shortOfPlan && (
+                      <span className="rounded-md bg-gold/15 px-1.5 py-0.5 text-[10px] font-bold text-gold">
+                        {daysInfo.scheduledDays}/{daysInfo.planDays} days
+                      </span>
+                    )}
                   </div>
                   <input
                     type="text"
@@ -910,7 +921,8 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                     className={inputCls}
                   />
                 </div>
-              ) : type === 'checkbox' ? (
+                );
+              })() : type === 'checkbox' ? (
                 <label className="mt-2 flex items-center gap-2 rounded-lg border border-line bg-pale/50 px-3 py-2.5 text-xs font-medium text-ink">
                   <input
                     type="checkbox"
@@ -998,37 +1010,63 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                 ) : null;
               })()}
 
-              {key === 'plan' && ['students', 'demos', 'intake'].includes(table) && (
-                <div className="mt-1.5 flex flex-wrap gap-1">
-                  {ACADEMY_FEE_PLANS.map((p) => {
-                    const active = String(values.plan || '').toLowerCase().includes(String(p.daysPerWeek));
-                    return (
-                      <button
-                        key={p.daysPerWeek}
-                        type="button"
-                        onClick={() =>
-                          setValues((prev) => ({
-                            ...prev,
-                            plan: p.label,
-                            fee:
-                              (prev.currency || 'PKR') === 'PKR' &&
-                              (!String(prev.fee || '').trim() || standardFees.has(String(prev.fee || '').trim()))
-                                ? p.fee
-                                : prev.fee,
-                          }))
-                        }
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
-                          active
-                            ? 'border-brand bg-mint text-brand'
-                            : 'border-line bg-pale text-muted hover:border-brand/30 hover:text-ink'
-                        }`}
-                      >
-                        {p.daysPerWeek}d · {Number(p.fee) / 1000}k
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              {key === 'plan' && ['students', 'demos', 'intake'].includes(table) && (() => {
+                const planCurrency = normalizeCurrency(values.currency || 'PKR') || 'PKR';
+                const planOptions = getFeePlansForCurrency(planCurrency);
+                const planDaysInfo = getPlanDaysInfo(values);
+                return (
+                  <>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      {planOptions.length === 0 ? (
+                        <span className="text-[10px] font-medium text-muted">
+                          No monthly plan prices are saved for {planCurrency} yet - enter the agreed fee yourself.
+                        </span>
+                      ) : (
+                        planOptions.map((p) => {
+                          const active = String(values.plan || '').toLowerCase().includes(String(p.daysPerWeek));
+                          return (
+                            <button
+                              key={p.daysPerWeek}
+                              type="button"
+                              onClick={() =>
+                                setValues((prev) => ({
+                                  ...prev,
+                                  plan: p.label,
+                                  fee:
+                                    (prev.currency || 'PKR') === 'PKR' &&
+                                    (!String(prev.fee || '').trim() || standardFees.has(String(prev.fee || '').trim()))
+                                      ? p.fee
+                                      : prev.fee,
+                                }))
+                              }
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
+                                active
+                                  ? 'border-brand bg-mint text-brand'
+                                  : 'border-line bg-pale text-muted hover:border-brand/30 hover:text-ink'
+                              }`}
+                            >
+                              {p.daysPerWeek}d · {planCurrency === 'PKR' ? `${Number(p.fee) / 1000}k` : p.formatted.replace('/month', '')}
+                            </button>
+                          );
+                        })
+                      )}
+                      {planCurrency !== 'PKR' && (
+                        <span className="text-[10px] font-semibold text-muted">({planCurrency})</span>
+                      )}
+                    </div>
+                    {planDaysInfo.planDays && planDaysInfo.missingDays > 0 ? (
+                      <div className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-gold/40 bg-[#fbf7ec] px-2 py-1.5 text-[10px] font-semibold leading-snug text-[#755d34]">
+                        <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+                        <span>
+                          The plan is {planDaysInfo.planDays} days a week but only {planDaysInfo.scheduledDays} class day
+                          {planDaysInfo.scheduledDays === 1 ? '' : 's'} selected - add {planDaysInfo.missingDays} more day
+                          {planDaysInfo.missingDays === 1 ? '' : 's'} or change the plan.
+                        </span>
+                      </div>
+                    ) : null}
+                  </>
+                );
+              })()}
 
               {key === 'fee' && ['students', 'demos', 'intake'].includes(table) && (
                 <div className="mt-1.5">
@@ -1403,7 +1441,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
         )}
         {['students', 'demos', 'intake'].includes(table) && (
           <datalist id="academy-plans-list">
-            {ACADEMY_FEE_PLANS.map((p) => (
+            {getFeePlansForCurrency(values.currency || 'PKR').map((p) => (
               <option key={p.label} value={p.label}>
                 {p.formatted}
               </option>
