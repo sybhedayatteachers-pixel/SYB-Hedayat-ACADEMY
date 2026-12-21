@@ -921,7 +921,7 @@ export function ChatPanel({
 
   const containerSizeClass =
     minimized
-      ? 'inset-x-3 bottom-[4.5rem] h-14 sm:inset-auto sm:bottom-4 sm:right-4 sm:h-14 sm:w-[min(440px,calc(100vw-32px))] sm:rounded-2xl lg:bottom-5 lg:right-5'
+      ? 'inset-x-3 bottom-[4.5rem] h-14 sm:inset-auto sm:bottom-4 sm:right-4 sm:h-14 sm:w-[min(360px,calc(100vw-32px))] sm:rounded-2xl lg:bottom-5 lg:right-5'
       : layoutSize === 'full'
       ? 'inset-0 h-[100dvh] sm:inset-4 sm:h-auto sm:rounded-2xl'
       : layoutSize === 'wide'
@@ -984,6 +984,8 @@ export function ChatPanel({
         </div>
 
         <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          {/* Minimized keeps only Restore and Close in the small bar */}
+          {!minimized && (<>
           {/* Layout Width Switcher (Desktop/Tablet) */}
           <div className="relative hidden sm:block">
             <button
@@ -1029,7 +1031,7 @@ export function ChatPanel({
           </div>
 
           {/* Conversation history */}
-          <div className="relative">
+          <div>
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'history' ? null : 'history'))}
@@ -1043,7 +1045,7 @@ export function ChatPanel({
             </button>
 
             {openMenu === 'history' && (
-              <div className="absolute right-0 top-10 z-50 flex max-h-[calc(100dvh-6rem)] w-80 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-line bg-white shadow-xl">
+              <div className="absolute right-0 top-full z-50 mt-2 flex max-h-[calc(100dvh-6rem)] w-80 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-line bg-white shadow-xl">
                 <div className="flex shrink-0 items-center justify-between border-b border-line px-3 py-2.5">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-muted">
                     History
@@ -1170,12 +1172,16 @@ export function ChatPanel({
               </div>
             )}
           </div>
+          </>)}
 
           {/* Minimize / Restore */}
           {onToggleMinimize && (
             <button
               type="button"
-              onClick={onToggleMinimize}
+              onClick={() => {
+                setOpenMenu(null);
+                onToggleMinimize();
+              }}
               className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-pale hover:text-ink"
               aria-label={minimized ? 'Restore SYB Agent' : 'Minimize SYB Agent'}
               title={minimized ? 'Restore' : 'Minimize'}

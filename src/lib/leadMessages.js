@@ -88,6 +88,20 @@ export function leadMessageLanguageLabel(value) {
   return LEAD_MESSAGE_LANGUAGES.find((language) => language.key === key)?.label || 'English';
 }
 
+// Invisible Right-to-Left Mark (U+200F). WhatsApp and other paste targets
+// decide each paragraph's alignment from its first strong character, so an
+// Urdu line that starts with a neutral "*" or "-", or with a Latin name like
+// "SYB Hedayat Academy", renders left-aligned. Prefixing every non-empty line
+// keeps a copied Urdu message right-aligned while staying invisible.
+const RLM = '\u200f';
+
+export function withRtlMarks(text) {
+  return String(text || '')
+    .split('\n')
+    .map((line) => (line.trim() && !line.startsWith(RLM) ? `${RLM}${line}` : line))
+    .join('\n');
+}
+
 const cleanName = (name) =>
   String(name || '')
     .replace(/[*_`~]/g, '')
@@ -98,7 +112,9 @@ export function leadGreetingText(name = '', language = LEAD_MESSAGE_DEFAULT_LANG
   const clean = cleanName(name);
   const lang = normalizeLeadMessageLanguage(language);
   if (lang === 'ur') {
-    return `${clean ? `*السلام علیکم، ${clean}!*` : '*السلام علیکم!*'}\n\nہم *آن لائن قرآن کلاسز* فراہم کرتے ہیں۔`;
+    return withRtlMarks(
+      `${clean ? `*السلام علیکم، ${clean}!*` : '*السلام علیکم!*'}\n\nہم *آن لائن قرآن کلاسز* فراہم کرتے ہیں۔`
+    );
   }
   if (lang === 'roman') {
     return `${clean ? `*Assalamu Alaikum, ${clean}!*` : '*Assalamu Alaikum!*'}\n\nHum *online Quran classes* dete hain.`;
@@ -109,16 +125,18 @@ export function leadGreetingText(name = '', language = LEAD_MESSAGE_DEFAULT_LANG
 export function leadCoursesText(language = LEAD_MESSAGE_DEFAULT_LANGUAGE) {
   const lang = normalizeLeadMessageLanguage(language);
   if (lang === 'ur') {
-    return [
-      '*ہمارے کورسز:*',
-      '- منزل الحروف (نورانی قاعدہ – قرآن پڑھنے کی بنیاد)',
-      '- بیان القرآن (تلاوت اور مخارج)',
-      '- ترتیل القرآن (تجوید اور روانی)',
-      '- فہم القرآن (ترجمہ اور تفسیر)',
-      '- دراساتِ اسلامیہ (اسلامی تعلیمات)',
-      '- علم الحدیث (حدیث اور سیرت)',
-      '- لسان العرب (عربی زبان)',
-    ].join('\n');
+    return withRtlMarks(
+      [
+        '*ہمارے کورسز:*',
+        '- منزل الحروف (نورانی قاعدہ – قرآن پڑھنے کی بنیاد)',
+        '- بیان القرآن (تلاوت اور مخارج)',
+        '- ترتیل القرآن (تجوید اور روانی)',
+        '- فہم القرآن (ترجمہ اور تفسیر)',
+        '- دراساتِ اسلامیہ (اسلامی تعلیمات)',
+        '- علم الحدیث (حدیث اور سیرت)',
+        '- لسان العرب (عربی زبان)',
+      ].join('\n')
+    );
   }
   if (lang === 'roman') {
     return [
@@ -147,24 +165,26 @@ export function leadCoursesText(language = LEAD_MESSAGE_DEFAULT_LANGUAGE) {
 export function leadDemoDetailsText(language = LEAD_MESSAGE_DEFAULT_LANGUAGE) {
   const lang = normalizeLeadMessageLanguage(language);
   if (lang === 'ur') {
-    return [
-      '- *پہلی ڈیمو کلاس مفت ہے*',
-      '- ڈیمو سے مطمئن ہونے کے بعد آپ ہمارے باقاعدہ طالب علم بن جائیں گے',
-      '- باقاعدہ کلاسز کی فیس ہوتی ہے',
-      '',
-      'مفت ڈیمو بک کرانے کے لیے براہ کرم یہ تفصیلات بتائیں:',
-      '',
-      '*نام:*',
-      '*عمر:*',
-      '*ترجیح (مرد/خاتون استاد، اردو/انگریزی میڈیم):*',
-      '*ڈیمو کی پسندیدہ تاریخ اور وقت:*',
-      '',
-      'ہم اساتذہ کی دستیابی دیکھ کر آپ کا ڈیمو شیڈول کریں گے۔',
-      '',
-      '*ڈیمو کلاس سے پہلے اپنے موبائل یا کمپیوٹر پر Zoom انسٹال کر لیں۔*',
-      '',
-      'آپ کے جواب کا انتظار رہے گا!',
-    ].join('\n');
+    return withRtlMarks(
+      [
+        '- *پہلی ڈیمو کلاس مفت ہے*',
+        '- ڈیمو سے مطمئن ہونے کے بعد آپ ہمارے باقاعدہ طالب علم بن جائیں گے',
+        '- باقاعدہ کلاسز کی فیس ہوتی ہے',
+        '',
+        'مفت ڈیمو بک کرانے کے لیے براہ کرم یہ تفصیلات بتائیں:',
+        '',
+        '*نام:*',
+        '*عمر:*',
+        '*ترجیح (مرد/خاتون استاد، اردو/انگریزی میڈیم):*',
+        '*ڈیمو کی پسندیدہ تاریخ اور وقت:*',
+        '',
+        'ہم اساتذہ کی دستیابی دیکھ کر آپ کا ڈیمو شیڈول کریں گے۔',
+        '',
+        '*ڈیمو کلاس سے پہلے اپنے موبائل یا کمپیوٹر پر Zoom انسٹال کر لیں۔*',
+        '',
+        'آپ کے جواب کا انتظار رہے گا!',
+      ].join('\n')
+    );
   }
   if (lang === 'roman') {
     return [
@@ -238,10 +258,11 @@ export function leadPaymentText(language = LEAD_MESSAGE_DEFAULT_LANGUAGE, option
   const lang = normalizeLeadMessageLanguage(language);
   const { currency, country, plans } = resolveLeadFeePlans(options);
   const countrySuffix = country && currency !== 'PKR' && lang !== 'ur' ? ` (${country})` : '';
-  return [
+  const text = [
     `${ACADEMY_PAYMENT_DETAILS.academyName} — ${FEE_PLAN_HEADER[lang] || FEE_PLAN_HEADER.en}${countrySuffix}`,
     ...plans.map((plan) => feePlanLine(plan, lang)),
   ].join('\n');
+  return lang === 'ur' ? withRtlMarks(text) : text;
 }
 
 export function leadSectionText(
