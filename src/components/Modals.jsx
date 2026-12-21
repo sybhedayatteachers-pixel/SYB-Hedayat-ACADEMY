@@ -321,8 +321,9 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
         if (current[wd]) cleaned[wd] = current[wd];
       }
       const next = { ...prev, dayTimes: cleaned };
-      if (!prev.time && time && !Object.values(cleaned).some((v) => v !== time)) next.time = time;
-      else if (prev.time && time && prev.time === Object.values(cleaned)[0]) next.time = time;
+      // Only seed the shared time when it is empty (it stays the fallback for
+      // days without their own time) - editing one day must never silently
+      // change the time of the other days.
       if (!prev.time && time) next.time = time;
       return next;
     });

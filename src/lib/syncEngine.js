@@ -3755,6 +3755,19 @@ export function upsertRecord(data, table, record) {
       }
     }
 
+    // Each class day's own time (dayTimes or its weekly slot) so editing a
+    // student never flattens future attendance rows back to the shared time.
+    const slotTimeByDay = new Map();
+    for (const sl of next.slots) {
+      if (
+        sl.weekday &&
+        sl.time &&
+        sl.status !== 'Closed' &&
+        (sl.studentId === saved.id || normalize(sl.studentName) === normalize(saved.name))
+      ) {
+        slotTimeByDay.set(sl.weekday, sl.time);
+      }
+    }
     next.sessions = next.sessions.map((ss) => {
       if (
         (ss.student === saved.id || normalize(ss.name) === normalize(saved.name)) &&
@@ -3762,12 +3775,17 @@ export function upsertRecord(data, table, record) {
         !MARK_SET.has(ss.studentMark) &&
         !MARK_SET.has(ss.teacherMark)
       ) {
+        // A coverup or demo keeps its deliberately chosen time; a regular
+        // class follows its weekday's time (falling back to the shared time).
+        const fixedTime = ss.type === 'Coverup' || ss.makeupForDate || ss.makeupForSessionId || ss.type === 'Demo' || ss.demoId;
+        const ssDay = weekdayOfDate(ss.date);
+        const dayTime = fixedTime ? '' : (dayTimes && ssDay && dayTimes[ssDay]) || slotTimeByDay.get(ssDay) || '';
         return {
           ...ss,
           student: saved.id,
           name: saved.name,
           teacher: saved.teacher || ss.teacher,
-          time: saved.time || ss.time,
+          time: fixedTime ? ss.time : dayTime || saved.time || ss.time,
           relatedTo: saved.relatedTo ?? ss.relatedTo ?? '',
           relationType: saved.relationType ?? ss.relationType ?? '',
           studyTogether: saved.studyTogether ?? ss.studyTogether ?? false,

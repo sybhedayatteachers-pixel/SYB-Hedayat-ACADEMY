@@ -3,6 +3,7 @@
   "instructions": [
     "AGENTS.md",
     "docs/rules/academy-operations.md",
+    "docs/rules/attendance.md",
     "docs/rules/zoom-integration.md"
   ]
 }
