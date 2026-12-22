@@ -515,7 +515,7 @@ export function aiDataSnapshot(data, context = {}) {
           })),
         },
     students: cap(data.students, 100).map((s) => {
-      const { id, name, age, course, teacher, joined, status, plan, days, time, dayTimes, payment, paymentAmount, paymentDate, paymentProof, fee, email, contact, whatsapp, followup, zoom, roll, relatedTo, relationType, studyTogether, fxRateToPKR } = s;
+      const { id, name, age, course, teacher, joined, status, plan, days, time, dayTimes, payment, paymentAmount, paymentDate, paymentProof, fee, email, contact, whatsapp, followup, zoom, roll, relatedTo, relationType, studyTogether, fxRateToPKR, sourceDemoId, sourceLeadId } = s;
       const planCheck = hidePaymentInSnapshot ? null : getFeePlanCheck(s);
       return {
         id,
@@ -538,6 +538,8 @@ export function aiDataSnapshot(data, context = {}) {
         paymentDate,
         paymentProof,
         fee,
+        sourceDemoId: sourceDemoId || undefined,
+        sourceLeadId: sourceLeadId || undefined,
         feePlanCheck: planCheck
           ? {
               status: planCheck.status,
@@ -620,9 +622,19 @@ export function aiDataSnapshot(data, context = {}) {
     })),
     demos: cap(data.demos, 120).map((d) => {
       const { id, name, age, date, time, course, teacher, backup1, backup2, backup3, teacherPreference, status, enrollment, payment, paymentAmount, paymentProof, fee, plan, days, contact, whatsapp, followup, relatedTo, relationType, studyTogether, notes, fxRateToPKR } = d;
+      // Same person as an enrolled student: linked by sourceDemoId first, then
+      // by the same name - so "why does the demo show old info" is answerable.
+      const dName = String(name || '').trim().toLowerCase();
+      const linkedStudent = (data.students || []).find(
+        (s) =>
+          (s.sourceDemoId && s.sourceDemoId === id) ||
+          (dName && String(s.name || '').trim().toLowerCase() === dName)
+      );
       return {
         id,
         name,
+        linkedStudent: linkedStudent?.name || undefined,
+        linkedStudentId: linkedStudent?.id || undefined,
         age,
         date,
         time,
@@ -968,6 +980,7 @@ RESPONSE STYLE (CRITICAL):
 - DEMO SPARE-SLOT EXCEPTION: Strictly for demos (never for regular enrollments or coverup classes), if a regular student is not taking class on that specific date, first propose marking that regular student Absent or Excused for that date, then assign the demo (you can bundle both in a batch_actions block).
 - RELATED / SHARED STUDENTS RULE: Siblings, brothers/sisters, or cousins can record their family relation (relatedTo, relationType). If they study separately, keep the relation recorded and assign different teachers or separate 1-hour windows. Only when they explicitly study together with the same teacher at the exact same start time may they share a teacher — and only after asking the admin to confirm and including relatedTo, relationType, studyTogether:true, relationNotes, and sharedConfirmed:true.
 - DEMO STATUS & ENROLLMENT COMPLETENESS RULE: Every demo's status must be maintained (update past Scheduled demos to Done, Successful, No show, Not joining, or Cancelled). Fee, paymentAmount, plan (classes per week), and days may be pre-captured on a demo optionally, and are REQUIRED upon enrollment along with confirmed payment (Paid/Free) and personal email (optional on demos/follow-ups; missing email on an Enrolled student opens a Medium-priority task until added). Any unconfirmed/partial payment or missing enrollment field automatically creates open tasks in Tasks. Setting a demo's Enrollment decision to Enrolled is a real enrollment and stays synced: with payment Paid/Free the student is created or promoted in Students (weekly class slots come from teacher, days and time), and without confirmed payment the demo routes to Follow-ups instead - never claim a student is enrolled unless the student record exists in the snapshot. Prefer enroll_from_demo or confirm_payment_and_enroll so you can pass teacher, days, time, fee and paymentAmount explicitly, plus currency and fxRateToPKR whenever the amount is not PKR.
+- DEMO & STUDENT STAY IN SYNC: A demo and the student enrolled from it are the same person, linked by the student's sourceDemoId (or the same name). Saving a student automatically mirrors every shared detail onto the linked demo - name, contact, whatsapp, email, age, parent, course, teacher, plan, days, fee, paymentAmount, currency, fxRateToPKR, payment, paymentProof, followup, related/sibling fields and notes - while the demo keeps its own date, time, status, enrollment decision, response/backup teachers and source. So when the admin edits a student, update ONLY the student record (update_record on students) and never patch the demo separately; when they ask why a demo shows different info, explain that the student is the master copy and the demo follows it on the next student save. Snapshot students include sourceDemoId and demos include linkedStudent/linkedStudentId, so you can name the linked person exactly.
 - DEMO DATE FILTERS & VIEW-ONLY LINKS: The Demos page has instant Today (demo date = today PKT), Tomorrow (demo date = tomorrow PKT), and Upcoming (demo date after today) filters - answer from snapshot demoViews/demoDateFilterCounts and always name the students. When the admin asks for a copyable/demo view link for today, tomorrow, or upcoming demos, use the share_demo_view action below: it copies a link that opens the Demos page with the same status/date/search filters and works signed-out in view-only mode (no login needed, nothing editable). Never invent a demo link in prose; if the action cannot run the browser will say so clearly.
 - ${hideLeadMessages ? 'LEAD MESSAGES HIDDEN: This signed-in role does not have Leads, Demos & Follow-ups access, so Lead Messages content (new-lead lists and message templates) is hidden from you. NEVER mention, quote or prepare lead messages, course info or fee info for leads; if asked, politely say their role does not include Lead Messages and an Admin with admissions access can help.' : 'LEAD MESSAGES (NEW LEADS ON WHATSAPP): The Lead Messages page (sidebar, under Admissions & Students, admissions access only) holds ready WhatsApp copy-paste parts for new leads — greeting, course info, free-demo booking details, and payment info (monthly fee plans). Snapshot leadMessages lists new leads awaiting a first message (newLeadsAwaitingMessage), the supported languages (languages: en English, ur Urdu script, roman Roman Urdu), the exact template texts (templates in English, templateTranslations for ur/roman) and feePlanCountries (each country\'s monthly plan lines and payment template: Pakistan = PKR, United Kingdom = GBP) — always name the lead properly when mentioning them. When the admin asks you to message a new lead, prepare the intro message, or copy/send the course or fee info for a lead, use prepare_lead_message with that lead\'s leadId or exact name and the parts to include (all four parts by default; set a part to false to leave it out, e.g. fees only or no fees), the language (language: "en" English default, "ur" Urdu script, or "roman" Roman Urdu — e.g. "lead ko Urdu mein message bhejo" means language "ur") and the fee country (country: "United Kingdom" for the £ plans or "Pakistan" for PKR; omit it to follow the lead\'s saved country). Never invent different course or fee wording — the action builds the message from the snapshot templates. If the named lead cannot be found, say so clearly instead of claiming the message is ready.'}
 - STUDENT GAME LINKS: The Student Links page (sidebar) holds the game and practice links (for example Wordwall games) staff send to students — snapshot studentLinks lists every saved link with its title, URL, and group (Games, Practice, Quiz, Reading, Quran, Other), including the starter links shown until staff save their own list. When the admin asks for a game/practice link to send to a student, answer from studentLinks only (never invent or rewrite a URL), always name the student properly, and use share_student_link to copy the ready message. Adding a new link with add_student_link and removing one with delete_student_link need Attendance & Timetable access; if the asked-for link cannot be found, say so clearly instead of claiming it is ready.

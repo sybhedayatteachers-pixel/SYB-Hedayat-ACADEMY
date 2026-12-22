@@ -3272,6 +3272,37 @@ function recomputeStudentDaysFromSlots(next, studentId, studentName) {
   }
 }
 
+// Person details shared by a demo and the student enrolled from it. Whenever
+// either record is saved, the linked copy mirrors these fields so the demo
+// never keeps stale or missing info after an enrollment. Demo-only fields
+// (date, time, end, status, enrollment decision, response/backup teachers,
+// source) are deliberately excluded.
+const STUDENT_DEMO_SHARED_FIELDS = [
+  'name',
+  'contact',
+  'whatsapp',
+  'email',
+  'age',
+  'parent',
+  'course',
+  'teacher',
+  'plan',
+  'days',
+  'fee',
+  'paymentAmount',
+  'currency',
+  'fxRateToPKR',
+  'payment',
+  'paymentProof',
+  'followup',
+  'relatedTo',
+  'relationType',
+  'studyTogether',
+  'sharedConfirmed',
+  'relationNotes',
+  'notes',
+];
+
 export function upsertRecord(data, table, record) {
   if (!ENTITY_KEYS.includes(table)) {
     return { ok: false, error: `Unknown table: ${table}` };
@@ -3801,26 +3832,34 @@ export function upsertRecord(data, table, record) {
 
     // Sync students -> demos & leads (including Follow-up -> Enrolled transition)
     const promotedFromFollowUp = oldRecord?.status === 'Follow-up' && saved.status === 'Enrolled';
-    if (promotedFromFollowUp) {
-      next.demos = next.demos.map((dm) => {
-        const matched =
-          (saved.sourceDemoId && dm.id === saved.sourceDemoId) ||
-          (oldNameNorm && normalize(dm.name) === oldNameNorm) ||
-          normalize(dm.name) === normalize(saved.name);
-        if (!matched || dm.status === 'Cancelled' || dm.status === 'Not joining') return dm;
-        return {
-          ...dm,
-          status: 'Successful',
-          enrollment: 'Enrolled',
-          payment: saved.payment || dm.payment,
-          fee: saved.fee || dm.fee,
-          paymentAmount: saved.paymentAmount || dm.paymentAmount,
-          currency: saved.currency || dm.currency || '',
-          fxRateToPKR: saved.fxRateToPKR || dm.fxRateToPKR || '',
-          teacher: saved.teacher || dm.teacher,
-        };
-      });
-    }
+    const savedNameNorm = normalize(saved.name);
+    // A demo already claimed by another student (sourceDemoId) is that other
+    // person's record - never overwrite it just because the names match.
+    const claimedByOtherStudent = (demoId) =>
+      next.students.some((s) => s.id !== saved.id && s.sourceDemoId === demoId);
+    next.demos = next.demos.map((dm) => {
+      const nameMatch =
+        (oldNameNorm && normalize(dm.name) === oldNameNorm) ||
+        (savedNameNorm && normalize(dm.name) === savedNameNorm);
+      const matched =
+        (saved.sourceDemoId && dm.id === saved.sourceDemoId) ||
+        (nameMatch && !claimedByOtherStudent(dm.id));
+      if (!matched) return dm;
+      // The student is the master copy after enrollment: mirror every shared
+      // person field so the demo shows the latest course, teacher, fees,
+      // contact, days, plan, notes, ... instead of the enrollment-time values.
+      const patch = {};
+      for (const field of STUDENT_DEMO_SHARED_FIELDS) {
+        if (saved[field] !== undefined) patch[field] = saved[field];
+      }
+      const promoted =
+        promotedFromFollowUp && dm.status !== 'Cancelled' && dm.status !== 'Not joining';
+      return {
+        ...dm,
+        ...patch,
+        ...(promoted ? { status: 'Successful', enrollment: 'Enrolled' } : {}),
+      };
+    });
 
     next.leads = next.leads.map((ld) => {
       const matched =
