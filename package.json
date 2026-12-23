@@ -8,6 +8,7 @@
         "build": "vite build",
         "preview": "vite preview --host 0.0.0.0",
         "sync:rules": "node scripts/sync-rules.mjs",
+        "test:attendance": "node scripts/attendance-helpers-selftest.mjs && node scripts/attendance-api-selftest.mjs",
         "db:apply": "node scripts/db-apply.mjs",
         "db:check": "node scripts/db-apply.mjs --check",
         "deploy": "node scripts/deploy.mjs"

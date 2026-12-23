@@ -10,7 +10,6 @@ import {
   CircleHelp,
   ExternalLink,
   ListChecks,
-  Lock,
   Plus,
   RefreshCw,
   Search,
@@ -33,107 +32,12 @@ import {
   sessionStudentName,
 } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, TimeTag } from './ui.jsx';
+import { MarkButtons } from '../attendance/MarkButtons.jsx';
+import { canConfirm, combinedState } from '../attendance/helpers.js';
 import { EntityHover } from './EntityHover.jsx';
 import { KindTag } from './KindTag.jsx';
 import { usePermissions } from '../lib/permissions.js';
 import { buildAttendanceDetailsMessage, copyTextToClipboard } from '../lib/shareMessages.js';
-
-// Show a half-marked class as half-marked instead of hiding the missing mark.
-// Confirming is only meaningful once the class started and both marks exist.
-// Demos are unpaid and only need the student mark.
-const canConfirmSession = (r) =>
-  Boolean(r?.reviewed) ||
-  Boolean(
-    r &&
-      isSessionDue(r) &&
-      r.studentMark &&
-      (r.type === 'Demo' || r.teacherMark)
-  );
-
-const stateOf = (r) => {
-  const student = r.studentMark || '';
-  const teacher = r.teacherMark || '';
-  if (student && teacher && student === teacher) return student;
-  if (student && teacher) return `${student} / ${teacher}`;
-  if (student) return `${student} · teacher pending`;
-  if (teacher) return `${teacher} · student pending`;
-  return 'Pending';
-};
-
-// Module-level on purpose: an inline component re-created inside
-// AttendancePage re-mounts on every render, which drops input focus and
-// destroys button state whenever the page re-renders (e.g. while typing
-// in the search box). Stable identity = no remounts.
-function MarkButtons({ row, field, canAttendance, onMark, locked = false }) {
-  const notDue = !isSessionDue(row);
-  const isTeacher = field === 'teacherMark';
-  const value = row[field] || '';
-  // One accent per column so Student and Teacher marks never look the same:
-  // Student = academy green, Teacher = indigo (the dot and the group ring).
-  const column = isTeacher
-    ? { dot: 'bg-indigo-500', ring: 'ring-indigo-200/80' }
-    : { dot: 'bg-brand', ring: 'ring-brand/15' };
-  const valueTone =
-    value === 'Present'
-      ? 'border-brand/30 bg-mint/70 text-brand'
-      : value === 'Absent'
-        ? 'border-danger/30 bg-danger/5 text-danger'
-        : value === 'Excused'
-          ? 'border-gold/30 bg-[#fdf4e4] text-gold'
-          : 'border-line bg-pale text-muted';
-  if (!canAttendance || locked || notDue) {
-    return (
-      <span
-        title={
-          locked
-            ? 'Attendance is confirmed and locked. Reopen the confirmation to edit it.'
-            : notDue
-              ? 'This class has not started yet.'
-              : undefined
-        }
-        className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold ${valueTone}`}
-      >
-        {(locked || notDue) && <Lock size={11} />}
-        <i aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${column.dot}`} />
-        {value || 'Pending'}
-      </span>
-    );
-  }
-  return (
-    <div className={`inline-flex gap-1 rounded-xl p-0.5 ring-1 ${column.ring}`}>
-      {['Present', 'Absent', 'Excused'].map((v) => {
-        const active = value === v;
-        const activeCls =
-          v === 'Present'
-            ? 'border-brand/50 bg-mint text-brand'
-            : v === 'Absent'
-              ? 'border-danger/50 bg-danger/10 text-danger'
-              : 'border-gold/50 bg-[#fdf4e4] text-gold';
-        const idleCls =
-          v === 'Present'
-            ? 'border-brand/20 bg-white text-brand/60 hover:border-brand/50 hover:bg-mint/60 hover:text-brand'
-            : v === 'Absent'
-              ? 'border-danger/20 bg-white text-danger/60 hover:border-danger/50 hover:bg-danger/5 hover:text-danger'
-              : 'border-gold/25 bg-white text-gold/70 hover:border-gold/50 hover:bg-[#fdf4e4] hover:text-gold';
-        return (
-          <button
-            key={v}
-            type="button"
-            title={v}
-            aria-label={`Mark ${isTeacher ? 'teacher' : 'student'} ${v}`}
-            aria-pressed={active}
-            onClick={() => onMark(row, field, v)}
-            className={`h-8 w-8 rounded-lg border text-xs font-bold transition ${
-              active ? activeCls : idleCls
-            }`}
-          >
-            {v[0]}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 const ATTENDANCE_SORTS = {
   Day: [
@@ -143,7 +47,7 @@ const ATTENDANCE_SORTS = {
     { key: 'studentMark', label: 'Student Attendance', type: 'text', getValue: (r) => r.studentMark || 'Pending' },
     { key: 'teacherMark', label: 'Teacher Attendance', type: 'text', getValue: (r) => r.teacherMark || 'Pending' },
     { key: 'reviewed', label: 'Confirmed', type: 'boolean', defaultDir: 'desc', getValue: (r) => Boolean(r.reviewed) },
-    { key: 'status', label: 'Status', type: 'text', getValue: (r) => (r.template ? 'Scheduled' : stateOf(r)) },
+    { key: 'status', label: 'Status', type: 'text', getValue: (r) => (r.template ? 'Scheduled' : combinedState(r)) },
   ],
   Overdue: [
     {
@@ -278,7 +182,7 @@ export function AttendancePage({
     rows.reduce(
       (a, r) => {
         a.total++;
-        const st = stateOf(r);
+        const st = combinedState(r);
         if (st === 'Present') a.present++;
         else if (st === 'Absent') a.absent++;
         else if (st === 'Excused') a.excused++;
@@ -443,7 +347,7 @@ export function AttendancePage({
         {/* Controls Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3 align-middle">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex flex-wrap rounded-lg border border-line bg-pale p-0.5">
+            <div role="tablist" aria-label="Attendance view" className="inline-flex flex-wrap rounded-lg border border-line bg-pale p-0.5">
               {[
                 ['Day', 'Day'],
                 ['Week', 'Week'],
@@ -462,6 +366,8 @@ export function AttendancePage({
                 <button
                   key={key}
                   type="button"
+                  role="tab"
+                  aria-selected={view === key}
                   onClick={() => setView(key)}
                   className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                     view === key ? 'bg-white text-brand shadow-xs' : 'text-muted hover:text-ink'
@@ -761,18 +667,18 @@ export function AttendancePage({
                             )}
                           </div>
                         </div>
-                        <Badge status={r.template ? 'Scheduled' : stateOf(r)}>
-                          {r.template ? 'Scheduled' : stateOf(r)}
+                        <Badge status={r.template ? 'Scheduled' : combinedState(r)}>
+                          {r.template ? 'Scheduled' : combinedState(r)}
                         </Badge>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Student:</span>
-                          <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
+                          <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Teacher:</span>
-                          <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
+                          <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -802,8 +708,8 @@ export function AttendancePage({
                             <button
                               type="button"
                               onClick={() => onToggleReviewed(r)}
-                              disabled={!canConfirmSession(r)}
-                              title={canConfirmSession(r) ? undefined : 'Mark attendance for this class first (it must have started).'}
+                              disabled={!canConfirm(r)}
+                              title={canConfirm(r) ? undefined : 'Mark attendance for this class first (it must have started).'}
                               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                 r.reviewed
                                   ? 'border-gold/40 bg-[#fdf4e4] text-gold'
@@ -926,10 +832,10 @@ export function AttendancePage({
                             </span>
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
+                            <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
+                            <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
                           </td>
                           <td className="px-4 py-3 align-middle">
                             {r.type === 'Demo' ? (
@@ -968,8 +874,8 @@ export function AttendancePage({
                               <button
                                 type="button"
                                 onClick={() => onToggleReviewed(r)}
-                                disabled={!canConfirmSession(r)}
-                                title={canConfirmSession(r) ? undefined : 'Mark attendance for this class first (it must have started).'}
+                                disabled={!canConfirm(r)}
+                                title={canConfirm(r) ? undefined : 'Mark attendance for this class first (it must have started).'}
                                 className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                   r.reviewed
                                     ? 'border-gold/40 bg-[#fdf4e4] text-gold'
@@ -983,8 +889,8 @@ export function AttendancePage({
                           </td>
                           <td className="px-4 py-3 align-middle">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge status={r.template ? 'Scheduled' : stateOf(r)}>
-                                {r.template ? 'Scheduled' : stateOf(r)}
+                              <Badge status={r.template ? 'Scheduled' : combinedState(r)}>
+                                {r.template ? 'Scheduled' : combinedState(r)}
                               </Badge>
                               {r.bookingCheck && r.bookingCheck !== 'Booked' && (
                                 <Badge status={r.bookingCheck}>{r.bookingCheck}</Badge>
@@ -1112,11 +1018,11 @@ export function AttendancePage({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Student:</span>
-                          <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
+                          <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Teacher:</span>
-                          <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
+                          <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
                         </div>
                       </div>
                     </div>
@@ -1180,10 +1086,10 @@ export function AttendancePage({
                             </span>
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons row={r} field="studentMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
+                            <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons row={r} field="teacherMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(r.reviewed)} />
+                            <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
                           </td>
                         </tr>
                       ))}
@@ -1322,8 +1228,8 @@ export function AttendancePage({
                             </div>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <MarkButtons row={coverupSession} field="studentMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(coverupSession.reviewed)} />
-                            <MarkButtons row={coverupSession} field="teacherMark" canAttendance={canAttendance} onMark={onMark} locked={Boolean(coverupSession.reviewed)} />
+                            <MarkButtons session={coverupSession} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(coverupSession, field, value)} locked={Boolean(coverupSession.reviewed)} />
+                            <MarkButtons session={coverupSession} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(coverupSession, field, value)} locked={Boolean(coverupSession.reviewed)} />
                             <Button
                               size="sm"
                               variant="secondary"
