@@ -5643,6 +5643,7 @@ function App() {
               onCreateSessionFromTemplate={handleCreateSingleSession}
               onApproveSlot={handleApproveSlot}
               onDeleteSlot={(slot) => handleDeleteRecord('slots', slot)}
+              onDeleteRecord={handleDeleteRecord}
               onOpenQuickView={handleOpenQuickView}
               exportTable={(t) => exportRows(t, data[t])}
               fileRef={{ current: { click: () => openSpreadsheetImport('slots') } }}

@@ -8,6 +8,7 @@ import {
   CircleHelp,
   Copy,
   FileUp,
+  PencilLine,
   Plus,
   RotateCcw,
   Search,
@@ -20,6 +21,7 @@ import { getDaySessions } from '../lib/syncEngine.js';
 import { Badge, Button, Card, EmptyState, ModalShell, PageHeader, SortControl, SortableTh, TimeTag } from './ui.jsx';
 import { KindTag } from './KindTag.jsx';
 import { EntityHover } from './EntityHover.jsx';
+import { alertAction, confirmAction } from './ConfirmDialog.jsx';
 import { usePermissions } from '../lib/permissions.js';
 import { buildScheduleItemMessage, buildScheduleListMessage, copyTextToClipboard } from '../lib/shareMessages.js';
 
@@ -61,6 +63,7 @@ export function SchedulePage({
   onCreateSessionFromTemplate,
   onApproveSlot,
   onDeleteSlot,
+  onDeleteRecord,
   onOpenQuickView,
   exportTable,
   fileRef,
@@ -69,9 +72,69 @@ export function SchedulePage({
 }) {
   const { canEdit, can } = usePermissions();
   const canSchedule = can ? can('attendance') : canEdit;
+  const canDelete = can ? can('deleteRecords') : canEdit;
   const today = todayISO();
   const [tab, setTab] = useState(initialTab);
   const [detailItem, setDetailItem] = useState(null);
+
+  // One schedule row can be a saved class (session), a weekly class (slot) or
+  // a demo. Resolve the real record by ID first (a demo-type session is still
+  // a session, not the demo record) so Edit always opens the right form and
+  // Delete removes exactly what the row shows.
+  const resolveScheduleItem = (item) => {
+    if (!item) return null;
+    const demoRec = (data.demos || []).find((d) => d.id === item.id);
+    if (demoRec) return { table: 'demos', record: demoRec, label: demoRec.name || 'demo' };
+    const sessionRec = (data.sessions || []).find((s) => s.id === item.id);
+    if (sessionRec) return { table: 'sessions', record: sessionRec, label: sessionRec.name || sessionRec.student || 'class' };
+    if (item.template) {
+      const rec =
+        (data.slots || []).find((s) => s.id === item.slotId) ||
+        { id: item.slotId, studentName: item.name, teacher: item.teacher, time: item.time };
+      return { table: 'slots', record: rec, label: rec.studentName || item.name || 'weekly class' };
+    }
+    if (item.weekday && !item.date) {
+      return { table: 'slots', record: item, label: item.studentName || 'weekly class' };
+    }
+    return { table: 'sessions', record: item, label: item.name || item.student || 'class' };
+  };
+
+  const openScheduleEdit = (item) => {
+    const target = resolveScheduleItem(item);
+    if (!target) return;
+    setDetailItem(null);
+    setModal({ type: 'record', table: target.table, record: target.record });
+  };
+
+  const deleteScheduleItem = async (item) => {
+    const target = resolveScheduleItem(item);
+    if (!target) return;
+    const { table, record, label } = target;
+    if (table === 'sessions' && record.reviewed) {
+      await alertAction({
+        title: 'Attendance is confirmed',
+        message: `${label}'s attendance is confirmed and locked. Reopen the confirmation first, then delete the class.`,
+        tone: 'warning',
+      });
+      return;
+    }
+    const message =
+      table === 'demos'
+        ? `Delete the demo of ${label}? The demo is removed from the list. A linked student record is kept.`
+        : table === 'slots'
+          ? `Delete ${label}'s weekly class (${record.weekday || item.weekday || 'day'} ${record.time || item.time || ''})? Future classes from it stop; saved attendance stays in the records.`
+          : `Delete ${label}'s class on ${prettyDate(record.date)} ${record.time || ''}? Any coverup already arranged for it stays in the Reschedule record.`;
+    const ok = await confirmAction({
+      title: 'Delete this schedule item?',
+      message,
+      tone: 'danger',
+      confirmLabel: 'Delete',
+    });
+    if (!ok) return;
+    setDetailItem(null);
+    if (table === 'slots' && onDeleteSlot) onDeleteSlot(record);
+    else onDeleteRecord?.(table, record);
+  };
 
   const openTeacher = (name) => {
     if (!name || !go) return;
@@ -435,9 +498,11 @@ export function SchedulePage({
                       </div>
                       <div className="flex items-center justify-between gap-2">
                         <Badge status={x.studentMark || x.status}>{x.studentMark || x.status || 'Scheduled'}</Badge>
-                        {x.template ? (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Button size="sm" variant="ghost" onClick={() => setDetailItem({ ...x, date })}>Details</Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button size="sm" variant="ghost" onClick={() => setDetailItem({ ...x, date })}>
+                            Details
+                          </Button>
+                          {x.template ? (
                             <Button
                               size="sm"
                               variant="secondary"
@@ -445,10 +510,7 @@ export function SchedulePage({
                             >
                               <Plus size={13} /> Add to Attendance
                             </Button>
-                          </div>
-                        ) : (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Button size="sm" variant="ghost" onClick={() => setDetailItem({ ...x, date })}>Details</Button>
+                          ) : (
                             <Button
                               size="sm"
                               variant="ghost"
@@ -456,8 +518,18 @@ export function SchedulePage({
                             >
                               Open <ChevronRight size={14} />
                             </Button>
-                          </div>
-                        )}
+                          )}
+                          {canSchedule && (
+                            <Button size="sm" variant="secondary" onClick={() => openScheduleEdit(x)}>
+                              <PencilLine size={13} /> Edit
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button size="sm" variant="danger" onClick={() => deleteScheduleItem(x)}>
+                              <Trash2 size={13} />
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -526,7 +598,7 @@ export function SchedulePage({
                             </div>
                           </td>
                           <td className="px-4 py-3 text-right align-middle">
-                            <div className="inline-flex items-center gap-1.5">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                               <Button size="sm" variant="ghost" onClick={() => setDetailItem({ ...x, date })}>
                                 Details
                               </Button>
@@ -564,6 +636,16 @@ export function SchedulePage({
                                   onClick={() => go(x.kind === 'Demo' ? 'Demos' : 'Attendance')}
                                 >
                                   Open <ChevronRight size={14} />
+                                </Button>
+                              )}
+                              {canSchedule && (
+                                <Button size="sm" variant="secondary" onClick={() => openScheduleEdit(x)}>
+                                  <PencilLine size={13} /> Edit
+                                </Button>
+                              )}
+                              {canDelete && (
+                                <Button size="sm" variant="danger" onClick={() => deleteScheduleItem(x)}>
+                                  <Trash2 size={13} />
                                 </Button>
                               )}
                             </div>
@@ -717,7 +799,7 @@ export function SchedulePage({
                             >
                               Edit
                             </Button>
-                            <Button size="sm" variant="danger" onClick={() => onDeleteSlot(slot)}>
+                            <Button size="sm" variant="danger" onClick={() => deleteScheduleItem(slot)}>
                               <Trash2 size={13} />
                             </Button>
                           </>
@@ -786,7 +868,7 @@ export function SchedulePage({
                             </div>
                           </td>
                           <td className="px-4 py-3 text-right align-middle">
-                            <div className="inline-flex gap-1.5">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                               <Button size="sm" variant="ghost" onClick={() => setDetailItem(slot)}>
                                 Details
                               </Button>
@@ -810,7 +892,7 @@ export function SchedulePage({
                                   >
                                     Edit
                                   </Button>
-                                  <Button size="sm" variant="danger" onClick={() => onDeleteSlot(slot)}>
+                                  <Button size="sm" variant="danger" onClick={() => deleteScheduleItem(slot)}>
                                     <Trash2 size={13} />
                                   </Button>
                                 </>
@@ -839,21 +921,14 @@ export function SchedulePage({
               <Button variant="secondary" onClick={() => copyScheduleItem(detailItem)}>
                 <Copy size={14} /> Copy Details
               </Button>
+              {canDelete && (
+                <Button variant="danger" onClick={() => deleteScheduleItem(detailItem)}>
+                  <Trash2 size={14} /> Delete
+                </Button>
+              )}
               {canSchedule && (
-                <Button
-                  variant="primary"
-                  onClick={() => {
-                    const table = detailItem.kind === 'Demo' || detailItem.type === 'Demo'
-                      ? 'demos'
-                      : detailItem.weekday || detailItem.template || detailItem.slotId ? 'slots' : 'sessions';
-                    const record = detailItem.template
-                      ? (data?.slots || []).find((slot) => slot.id === detailItem.slotId) || detailItem
-                      : detailItem;
-                    setDetailItem(null);
-                    setModal({ type: 'record', table, record });
-                  }}
-                >
-                  Edit Details
+                <Button variant="primary" onClick={() => openScheduleEdit(detailItem)}>
+                  <PencilLine size={14} /> Edit Details
                 </Button>
               )}
             </>
