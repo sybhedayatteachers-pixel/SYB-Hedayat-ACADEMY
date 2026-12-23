@@ -5,10 +5,11 @@ import {
   FOREIGN_FEE_PLANS,
   getFeePlanCheck,
   getFeePlansForCurrency,
+  getPlanDaysInfo,
   planDaysFromRecord,
 } from '../src/lib/constants.js';
 import { leadPaymentText } from '../src/lib/leadMessages.js';
-import { getPagePendingIssues } from '../src/lib/syncEngine.js';
+import { getPagePendingIssues, getPlanDaysMismatches } from '../src/lib/syncEngine.js';
 import { aiDataSnapshot, describeAiAction, executeAiAction } from '../src/lib/aiEngine.js';
 
 const baseData = () => ({
@@ -125,6 +126,64 @@ assert.ok(leadPaymentText('roman', { country: 'United Kingdom' }).includes('£20
 
 // --- no fee means no check ---
 assert.equal(getFeePlanCheck({ plan: '3 days a week' }), null);
+
+// --- a 1-hour class day counts as 2 plan days (30/30 min on one Tuesday) ---
+let planInfo = getPlanDaysInfo({ plan: '2 days a week', days: 'Tuesday' });
+assert.equal(planInfo.scheduledDays, 1);
+assert.equal(planInfo.scheduledUnits, 1);
+assert.equal(planInfo.missingDays, 1);
+
+planInfo = getPlanDaysInfo({ plan: '2 day a week ( 1 day 1 hour class)', days: 'Tuesday' });
+assert.equal(planInfo.unitsPerDay, 2);
+assert.equal(planInfo.scheduledUnits, 2);
+assert.equal(planInfo.missingDays, 0, 'a 1-hour day satisfies the 2-day plan');
+
+// Two 30/30 slots on the same day are 2 classes even without hour text.
+planInfo = getPlanDaysInfo(
+  { plan: '2 days a week', days: 'Tuesday' },
+  { slots: [{ weekday: 'Tuesday', duration: 30 }, { weekday: 'Tuesday', duration: 30 }] }
+);
+assert.equal(planInfo.scheduledUnits, 2);
+assert.equal(planInfo.missingDays, 0);
+
+// A genuinely missing day is still reported.
+planInfo = getPlanDaysInfo(
+  { plan: '4 days a week', days: 'Tuesday' },
+  { slots: [{ weekday: 'Tuesday', duration: 30 }, { weekday: 'Tuesday', duration: 30 }] }
+);
+assert.equal(planInfo.scheduledUnits, 2);
+assert.equal(planInfo.missingDays, 2);
+
+// Moving the class day keeps the student's usual 1-hour load.
+planInfo = getPlanDaysInfo(
+  { plan: '2 days a week', days: 'Wednesday' },
+  { slots: [{ weekday: 'Tuesday', duration: 30 }, { weekday: 'Tuesday', duration: 30 }] }
+);
+assert.equal(planInfo.scheduledUnits, 2);
+
+// The fee check uses the same units: no day mismatch for the 1-hour 2-day plan.
+check = getFeePlanCheck({ plan: '2 day a week ( 1 day 1 hour class)', days: 'Tuesday', fee: '3000' });
+assert.equal(check.daysMismatch, 0);
+assert.equal(check.compareDays, 2);
+assert.equal(check.status, 'exact');
+
+// More real classes than the plan is still flagged.
+check = getFeePlanCheck({ plan: '2 days a week', days: 'Monday, Tuesday, Wednesday', fee: '3000' });
+assert.equal(check.daysMismatch, 1);
+assert.equal(check.compareDays, 3);
+
+// The Issues list uses the student's slots and stops flagging 30/30 days.
+const mismatchData = {
+  ...baseData(),
+  students: [{ id: 'P1', name: 'Ayesha Khan', status: 'Enrolled', plan: '2 days a week', days: 'Tuesday' }],
+  slots: [
+    { id: 'W1', studentId: 'P1', studentName: 'Ayesha Khan', weekday: 'Tuesday', time: '18:00', status: 'Active', duration: 30 },
+    { id: 'W2', studentId: 'P1', studentName: 'Ayesha Khan', weekday: 'Tuesday', time: '18:30', status: 'Active', duration: 30 },
+  ],
+};
+assert.equal(getPlanDaysMismatches(mismatchData).length, 0);
+mismatchData.slots.pop();
+assert.equal(getPlanDaysMismatches(mismatchData).length, 1);
 
 // --- Students page banner surfaces the discounted student ---
 const data = baseData();

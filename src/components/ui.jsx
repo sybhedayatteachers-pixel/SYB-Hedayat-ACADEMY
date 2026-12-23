@@ -167,7 +167,13 @@ export function FeePlanBadge({ record, showExact = false, className = '', onClic
     `Standard ${check.standardFeeFormatted} for ${check.compareDays} days a week`,
     `Saved fee: ${fmtMoney(record.fee || record.paymentAmount, record)}`,
     check.status !== 'foreign' ? `Difference: ${check.label}` : check.detail,
-    check.scheduledDays ? `${check.scheduledDays} class day${check.scheduledDays === 1 ? '' : 's'} set` : '',
+    check.scheduledDays
+      ? `${check.scheduledDays} class day${check.scheduledDays === 1 ? '' : 's'} set${
+          check.scheduledUnits && check.scheduledUnits !== check.scheduledDays
+            ? ` (${check.scheduledUnits} classes)`
+            : ''
+        }`
+      : '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -186,7 +192,7 @@ export function FeePlanBadge({ record, showExact = false, className = '', onClic
         </span>
       )}
       {check.daysMismatch > 0 && (
-        <span className="rounded bg-white/70 px-1" title={`${check.scheduledDays} class days are set but the plan is ${check.planDays} days a week`}>
+        <span className="rounded bg-white/70 px-1" title={`${check.scheduledUnits} classes are set but the plan is ${check.planDays} days a week`}>
           +{check.daysMismatch}d
         </span>
       )}

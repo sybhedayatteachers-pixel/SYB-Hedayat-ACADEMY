@@ -284,6 +284,21 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
   const selectedDays = useMemo(() => parseWeekdays(values.days), [values.days]);
   const [showFreeTeachers, setShowFreeTeachers] = useState(true);
 
+  // Active weekly slots of this student: each slot is one 30-minute class, so
+  // two 30/30 classes on one day already satisfy a "2 days a week" plan and
+  // the plan-vs-days warning must not fire.
+  const studentActiveSlots = useMemo(() => {
+    if (table !== 'students') return [];
+    const stuId = values._existing || values.id || '';
+    const stuNorm = normalize(values.name);
+    if (!stuId && !stuNorm) return [];
+    return (data.slots || []).filter(
+      (sl) =>
+        ['Active', 'Review'].includes(sl.status) &&
+        ((stuId && sl.studentId === stuId) || (stuNorm && normalize(sl.studentName) === stuNorm))
+    );
+  }, [data.slots, table, values._existing, values.id, values.name]);
+
   const studentDayTimes = useMemo(() => {
     if (table !== 'students') return null;
     const raw =
@@ -885,7 +900,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
                   </datalist>
                 </>
               ) : type === 'weekdays' ? (() => {
-                const daysInfo = getPlanDaysInfo(values);
+                const daysInfo = getPlanDaysInfo(values, { slots: studentActiveSlots });
                 const shortOfPlan = Boolean(daysInfo.planDays) && daysInfo.missingDays > 0;
                 return (
                 <div className="mt-1.5 space-y-2">
@@ -1013,7 +1028,7 @@ export function RecordFormModal({ modal, data, onSave, onQuickMarkAttendance, on
               {key === 'plan' && ['students', 'demos', 'intake'].includes(table) && (() => {
                 const planCurrency = normalizeCurrency(values.currency || 'PKR') || 'PKR';
                 const planOptions = getFeePlansForCurrency(planCurrency);
-                const planDaysInfo = getPlanDaysInfo(values);
+                const planDaysInfo = getPlanDaysInfo(values, { slots: studentActiveSlots });
                 return (
                   <>
                     <div className="mt-1.5 flex flex-wrap items-center gap-1">

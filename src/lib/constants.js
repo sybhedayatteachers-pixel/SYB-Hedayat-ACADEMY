@@ -359,15 +359,52 @@ export function planDaysFromRecord(record = {}) {
   return fromDays || null;
 }
 
+// One class day can carry more than one 30-minute class: two back-to-back
+// 30/30 classes (or a single 1-hour class) are 2 plan units. Without slots this
+// is read from an explicit duration or from the plan text itself
+// ("2 days a week (1 day 1 hour class)").
+export function classUnitsPerDay(record = {}) {
+  const duration = Number(record.duration) || 0;
+  if (duration >= 60) return Math.max(1, Math.round(duration / 30));
+  const plan = String(record.plan || '').toLowerCase();
+  const hours = plan.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\b/);
+  if (hours && Number(hours[1]) > 0) return Math.max(1, Math.round((Number(hours[1]) * 60) / 30));
+  if (/30\s*\/\s*30|30\s*\+\s*30/.test(plan)) return 2;
+  return 1;
+}
+
 // Plan vs picked class days: a "4 days a week" plan with only 2 weekdays
 // selected has missingDays = 2 (negative = more days picked than the plan).
-// Works without a fee, so forms and Issues can warn before payment exists.
-export function getPlanDaysInfo(record = {}) {
+// A day that holds a 1-hour class (two 30/30 classes) counts as 2 plan days, so
+// "2 days a week (1 day 1 hour class)" on one selected day is NOT a mismatch.
+// When the caller has the student's active weekly slots they are the ground
+// truth (one slot = one 30-minute class). Works without a fee, so forms and
+// Issues can warn before payment exists.
+export function getPlanDaysInfo(record = {}, options = {}) {
   const match = String(record.plan || '').match(/\b([1-7])\s*days?\b/i);
   const planDays = match ? Number(match[1]) : null;
   const scheduledDays = countScheduledDays(record) || 0;
-  const missingDays = planDays ? planDays - scheduledDays : 0;
-  return { planDays, scheduledDays, missingDays };
+  const unitsPerDay = classUnitsPerDay(record);
+  let scheduledUnits = scheduledDays * unitsPerDay;
+  const slots = Array.isArray(options.slots) ? options.slots : null;
+  if (slots) {
+    const unitsByDay = {};
+    for (const sl of slots) {
+      if (!sl?.weekday) continue;
+      unitsByDay[sl.weekday] =
+        (unitsByDay[sl.weekday] || 0) + Math.max(1, Math.round((Number(sl.duration) || 30) / 30));
+    }
+    // A day without saved slots yet follows the student's usual per-day load
+    // (a 1-hour student stays 2 units when their class day is moved).
+    const perDay = Math.max(unitsPerDay, ...Object.values(unitsByDay), 0);
+    const selected = parseWeekdays(record.days);
+    const slotUnits = selected.length
+      ? selected.reduce((sum, day) => sum + (unitsByDay[day] || perDay), 0)
+      : Object.values(unitsByDay).reduce((a, b) => a + b, 0);
+    if (slotUnits) scheduledUnits = Math.max(scheduledDays, slotUnits);
+  }
+  const missingDays = planDays ? planDays - scheduledUnits : 0;
+  return { planDays, scheduledDays, scheduledUnits, unitsPerDay, missingDays };
 }
 
 // Weekdays listed in `days` ("Monday, Wednesday") or a bare count ("3",
@@ -379,18 +416,21 @@ function countScheduledDays(record = {}) {
   return bare ? Number(bare[1]) : null;
 }
 
-export function getFeePlanCheck(record = {}) {
+export function getFeePlanCheck(record = {}, options = {}) {
   const currency = getRecordCurrency(record);
   const feeNum =
     parseMoneyAmount(record.fee).numeric ?? parseMoneyAmount(record.paymentAmount).numeric;
   if (feeNum == null) return null;
   const planDays = planDaysFromRecord(record);
   const scheduledDays = countScheduledDays(record);
-  // If the student attends more days than the plan says, compare against the
-  // bigger day count: 5 class days on a 2-day fee is exactly the "fees low,
-  // days high" case that must be pointed out.
-  const compareDays = Math.max(planDays || 0, scheduledDays || 0);
-  const daysMismatch = scheduledDays && planDays ? scheduledDays - planDays : 0;
+  // A 1-hour class day counts as 2 classes, so "2 days a week (1 day 1 hour)"
+  // is not reported as a day mismatch.
+  const scheduledUnits = getPlanDaysInfo(record, options).scheduledUnits;
+  // If the student attends more classes than the plan says, compare against the
+  // bigger count: 5 classes on a 2-day fee is exactly the "fees low, days high"
+  // case that must be pointed out.
+  const compareDays = Math.max(planDays || 0, scheduledUnits || 0);
+  const daysMismatch = scheduledUnits && planDays ? scheduledUnits - planDays : 0;
   const rate = getRecordFxRate(record);
   // Foreign currencies with published tiers (e.g. GBP) are compared in their
   // own currency, so a UK student's £20.12 is checked against the £20 plan
@@ -410,6 +450,7 @@ export function getFeePlanCheck(record = {}) {
     standardFeeFormatted: fmtMoney(standardFee, standardCurrency),
     feeNum,
     scheduledDays,
+    scheduledUnits,
     daysMismatch,
     currency,
     converted: false,
@@ -462,9 +503,7 @@ export function feePlanCheckText(record = {}) {
     parts.push(check.detail);
   }
   if (check.daysMismatch > 0) {
-    parts.push(`${check.scheduledDays} class days set but plan says ${check.planDays}`);
-  } else if (check.daysMismatch < 0) {
-    parts.push(`${check.scheduledDays} class days set, plan says ${check.planDays}`);
+    parts.push(`${check.scheduledUnits} classes set but plan says ${check.planDays} days`);
   }
   return parts.join(' · ');
 }

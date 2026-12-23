@@ -5100,10 +5100,21 @@ export function auditAndRepairDatabase(data) {
 // listed here - extra class days are the fee-plan watch's job.
 export function getPlanDaysMismatches(data = {}) {
   const items = [];
+  // A student's active weekly slots are the ground truth for how many classes
+  // each day holds (two 30/30 classes on Tuesday = 2 plan days), so a 1-hour
+  // class day is never reported as a missing day.
+  const studentSlots = (row) =>
+    (data.slots || []).filter(
+      (sl) =>
+        ['Active', 'Review'].includes(sl.status) &&
+        isSameStudentEntity(row.id, row.name, sl.studentId, sl.studentName)
+    );
   const collect = (table, rows, keep) => {
     for (const row of rows || []) {
       if (!keep(row)) continue;
-      const info = getPlanDaysInfo(row);
+      const info = getPlanDaysInfo(row, {
+        slots: table === 'students' ? studentSlots(row) : [],
+      });
       if (!info.planDays || info.missingDays <= 0) continue;
       items.push({
         id: `plan-days-${table}-${row.id}`,
