@@ -49,7 +49,7 @@ import {
 import { buildTeacherInfoText } from './teacherMessages.js';
 import { buildAttendanceDetailsMessage } from './shareMessages.js';
 import { buildEventMessage, buildScheduleListMessage } from './shareMessages.js';
-import { buildQuickCopyText, buildStudentInfoMessage, buildDemoInfoMessage, buildDemosListMessage, buildTeacherAttendanceSheetMessage, buildTeacherTodayMessage, buildTeacherStudentsMessage } from './quickCopyHub.js';
+import { buildAllTeachersWhatsAppText, buildQuickCopyText, buildStudentInfoMessage, buildDemoInfoMessage, buildDemosListMessage, buildTeacherAttendanceSheetMessage, buildTeacherTodayMessage, buildTeacherStudentsMessage } from './quickCopyHub.js';
 import {
   ROLE_HELP,
   aiActionPermissionKey,
@@ -239,6 +239,94 @@ export function normalizeUpdatePatch(table, patch = {}, existing = null) {
   }
 
   return next;
+}
+
+// The admin decides every teacher assignment. These guards make sure the
+// assistant can never invent or auto-pick a teacher when the admin did not
+// name one, in Normal Mode, Goal Mode, or a direct action call.
+const TEACHER_ASSIGNMENT_ACTIONS = new Set([
+  'add_record', 'add_demo', 'update_record', 'bulk_update_records', 'convert_lead_to_demo',
+  'enroll_from_demo', 'confirm_payment_and_enroll', 'update_followup', 'move_to_followup',
+  'schedule_coverup_class', 'reschedule_coverup_class', 'create_zoom_meeting', 'update_zoom_meeting',
+]);
+
+function escapeRegExp(text) {
+  return String(text || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function teacherExplicitlyNamed(teacherName, userText, data = {}) {
+  const raw = String(teacherName || '').trim();
+  const hay = normalize(userText);
+  const lowerText = String(userText || '').toLowerCase();
+  if (!raw || !hay) return false;
+  if (hay.includes(normalize(raw))) return true;
+  const parts = raw.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter((t) => t.length >= 3);
+  if (!parts.length) return false;
+  const otherPeople = [
+    ...(data?.students || []),
+    ...(data?.demos || []),
+    ...(data?.leads || []),
+    ...(data?.intake || []),
+    ...(data?.teachers || []).filter((t) => normalize(t.name) !== normalize(raw)),
+  ];
+  const nameTokens = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(/\s+/);
+  return parts.some((part) => {
+    if (!new RegExp(`(^|[^a-z0-9])${escapeRegExp(part)}([^a-z0-9]|$)`, 'i').test(lowerText)) return false;
+    // A first name shared with a student/demo/lead or another teacher is
+    // ambiguous (e.g. "Add demo for Ayesha" is not an assignment to teacher Ayesha).
+    return !otherPeople.some((p) => nameTokens(p.name).includes(part));
+  });
+}
+
+export function unapprovedTeacherAssignment(action, data = {}, userText = '') {
+  if (!action || typeof action !== 'object' || !userText) return null;
+  const flat = action.action === 'batch_actions' && Array.isArray(action.actions) ? action.actions : [action];
+  for (const sub of flat) {
+    if (!sub || typeof sub !== 'object' || !TEACHER_ASSIGNMENT_ACTIONS.has(sub.action)) continue;
+    const fields = sub.record || sub.patch || sub.overrides || {};
+    let table = sub.table || '';
+    let teacher = fields.teacher || fields.teacherName || fields.teacherId || sub.teacher || '';
+    let existing = null;
+
+    if (sub.action === 'update_record') {
+      existing = (data?.[table] || []).find((x) => x.id === sub.id);
+    } else if (sub.action === 'bulk_update_records') {
+      // Only a shared patch is checked here; individual patches are unlikely.
+      existing = null;
+    } else if (sub.action === 'add_demo' || sub.action === 'convert_lead_to_demo') {
+      table = 'demos';
+    } else if (sub.action === 'create_zoom_meeting' || sub.action === 'update_zoom_meeting') {
+      existing =
+        (data?.demos || []).find((x) => x.id === (sub.demoId || sub.id)) ||
+        (data?.students || []).find((x) => x.id === (sub.studentId || sub.id)) ||
+        (data?.zoomMeetings || []).find((x) => x.id === (sub.meetingId || sub.id)) ||
+        null;
+    } else if (!['add_record'].includes(sub.action)) {
+      existing =
+        (data?.demos || []).find((x) => x.id === (sub.demoId || sub.id)) ||
+        (data?.students || []).find((x) => x.id === (sub.studentId || sub.id)) ||
+        (data?.sessions || []).find((x) => x.id === (sub.coverupId || sub.id)) ||
+        null;
+      if (!existing && (sub.name || sub.studentName || sub.student)) {
+        const n = normalize(sub.name || sub.studentName || sub.student);
+        existing =
+          (data?.demos || []).find((x) => normalize(x.name) === n) ||
+          (data?.students || []).find((x) => normalize(x.name) === n) ||
+          null;
+      }
+    }
+
+    const teacherName = String(teacher || '').trim();
+    if (!teacherName) continue;
+    // Saving the Teacher record itself is not a teacher assignment.
+    if (table === 'teachers' && (sub.action === 'add_record' || sub.action === 'update_record')) continue;
+    // Keeping the teacher already saved on the person/record is not an auto-assignment.
+    const savedTeacher = String(existing?.teacher || existing?.teacherName || '').trim();
+    if (savedTeacher && normalize(savedTeacher) === normalize(teacherName)) continue;
+    if (teacherExplicitlyNamed(teacherName, userText, data)) continue;
+    return teacherName;
+  }
+  return null;
 }
 
 const AI_SPREADSHEET_TABLES = ['students', 'teachers', 'demos', 'leads', 'intake', 'sessions', 'slots', 'tasks', 'events', 'zoom'];
@@ -991,11 +1079,12 @@ RESPONSE STYLE (CRITICAL):
 - ${hidePayment ? 'FEE PLAN WATCH HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so fee-plan comparisons are hidden from you. NEVER mention any discount or fee gap for this role.' : `FEE PLAN WATCH (DISCOUNTED STUDENTS): Standard monthly fees are ${ACADEMY_FEE_PLANS.map((p) => `${p.label} = ${p.formatted}`).join(', ')} in PKR and ${Object.entries(FOREIGN_FEE_PLANS).map(([code, plans]) => `${code} (${feePlanCountryLabel(code)}): ${plans.map((p) => `${p.daysPerWeek} days = ${p.formatted}`).join(', ')}`).join('; ')}. A student whose saved fee is BELOW the standard fee for their plan days is discounted (below plan); above it is over the plan. Foreign fees are compared in their OWN currency with the saved foreign tiers (a UK student's £20.12 against the £20 plan is £0.12 above plan, no exchange rate needed); a foreign currency without saved tiers is compared only when fxRateToPKR exists, never at an invented rate. Snapshot feePlanWatch lists every such student with plan, currency, standardFeeFormatted, savedFeeFormatted, gap, gapFormatted, gapPct and daysMismatch (class days set vs plan days), plus summary counts feePlanDiscountedStudents / feePlanAbovePlanStudents / feePlanMonthlyGapPkr (PKR only) and gapTotalsByCurrency (each currency's total gap, never added together), and each student's feePlanCheck mirrors it. When the admin asks who is discounted, paying less, who pays how much, or has more days than the fee covers, answer from feePlanWatch and always name the students with the exact amount in their own currency (for example "Ayesha pays PKR 1,000 less than the 3-day plan fee, 25% off" or "Zaid paid £20.12, £0.12 above the UK 2-day plan"). The UI shows these students with colored badges (amber = small discount, red = large discount, blue = above plan, violet = foreign fee not compared) and a Fee plan watch panel on the Students page. Never invent a discount: to change a fee use update_record (fee/paymentAmount) or confirm_payment_and_enroll.`}
 - PLAN VS CLASS DAYS: A plan like "4 days a week" must match the class days saved on the same student or demo (plan 4 with only Monday, Tuesday saved = 2 days missing). A day that holds a 1-hour class (two 30/30 back-to-back classes, or a plan text like "2 days a week (1 day 1 hour class)") counts as 2 plan days - so one Tuesday with two 30-minute classes satisfies a 2-day plan and must never be reported as a missing day. Snapshot students and demos include both plan and days; the Issues page lists every such record under "Plan vs Days" and the Students/Demos page banners warn too. When the admin asks which days are missing ("4 days plan hai to baki 2 days konse hain"), answer from that exact record's plan and days and state how many days are missing - never invent class days. To fix it, use update_record on the record with the missing weekdays added to days (or change plan to match).
 - ${hideCourses ? 'COURSE DETAILS HIDDEN: This signed-in role does not have Students & Courses access, so the course catalog and course details are hidden from you. NEVER list, describe or copy course names/details/highlights, and never prepare course messages. If asked about courses, politely say their role does not include course details and an Admin can help. You may still mention a record\'s own course label when summarizing that record.' : `COURSE CATALOG, MANAGEMENT & WHATSAPP SHARING: The academy's current programs and courses are in snapshot courseCatalog (also shown on the Courses page): ${catalog.categories.map((c) => `${c.name} (${c.courses.map((x) => x.title).join(', ')})`).join('; ')}. Use these exact course names when a student asks about courses or when filling a course field; never invent a course when recommending existing offerings. Admins can also add, edit, or remove courses using add_course, update_course, and delete_course. When the admin asks to send course details (for example on WhatsApp), write a short, warm, ready-to-paste plain-text message (no links) using the course title, tagline, highlights, and details from courseCatalog - never invent fees, teachers, timings, or promises. If a recipient is named, send it with the send_whatsapp_message action; otherwise reply with the copyable plain text (no links).`}
-- FREE TEACHER RECOMMENDATIONS: When asked which teachers are available at a given day/time or for a course, cross-check snapshot teacherWorkloads (including each teacher's weeklyHours/weeklyHoursLabel — only suggest teachers whose saved hours for that weekday cover the full 1-hour window, and never on their day off), slots, sessions, and demos while respecting the 1-hour teacher buffer window, and prioritize subject-matched active teachers with lighter weekly workloads.
+- NEVER AUTO-ASSIGN A TEACHER: Never guess, pick, recommend-and-fill, or auto-assign a teacher on your own. Only set a teacher/teacherName when the admin explicitly named that teacher. If the admin asks to add or update a demo, student, intake, slot, session, or coverup without naming a teacher, leave the teacher empty/unassigned and clearly ask which teacher to assign. Do not choose a "best", "available", or "first" teacher yourself, even if only one teacher matches. Teacher selection is always the admin's decision unless they explicitly told you the teacher name.
+- FREE TEACHER RECOMMENDATIONS: When asked which teachers are available at a given day/time or for a course, cross-check snapshot teacherWorkloads (including each teacher's weeklyHours/weeklyHoursLabel - only suggest teachers whose saved hours for that weekday cover the full 1-hour window, and never on their day off), slots, sessions, and demos while respecting the 1-hour teacher buffer window. Suggesting options is allowed only when the admin asked for recommendations; never write a suggested teacher into any record unless the admin explicitly confirmed that exact teacher.
 - CALENDAR & CLASS SCHEDULE DATE RANGE: Events supports a selected day and navigable Month, Week, and Agenda views across past and future dates. Do not limit answers to today. Use copy_schedule_info to copy all classes and demos for the exact requested date (or today only when requested); optional teacher and kind filters are supported. Use copy_event_info to copy one event's full saved details, including date, time, host, attendees, place, meeting link, status, and notes. These actions copy to the clipboard and do not send anything; only report success when the action confirms it.
 - ATTENDANCE QUICK COPY: When asked to copy or share a specific class's attendance, use copy_attendance_info with the exact session ID, or an exact student name plus date (teacher is optional). It copies the saved class date/time, student, teacher, student and teacher marks, conducted/confirmed state, coverup link and notes. It never changes or sends anything.
 - SPREADSHEET EXPORT: When the admin asks for an Excel, XLSX, spreadsheet, or export of specific academy information, use export_spreadsheet. Choose the closest exact source table (attendance means sessions), apply requested date/student/teacher/course/status/search filters, and choose only requested columns when the user names them. If no columns are named, include all saved columns visible to the current role. The action checks the full live in-memory list, even when the prompt snapshot is capped, then downloads a real .xlsx file. Never say it exported until the download action confirms; exports do not change academy records.
-- QUICK COPY HUB: The sidebar Quick Copy page (Daily Work) is the central copy-paste hub: Teachers tab shows every active teacher with 1-click Copy (preset: profile/hours, weekly classes, today's classes, assigned students, attendance request, or full combo), preview, and date picker; Students tab shows enrolled students with Copy; Demos tab shows demos with Copy list, Today, Tomorrow. When the admin says "copy teacher info" or asks in Roman Urdu "teacher ki info copy karo" or "attendance sheet bhejo", use prepare_teacher_info with full preset — it now supports includeProfile/includeClasses plus preset: 'full'|'today'|'students'|'attendance'|'profile'|'classes' and optional date. You can also use copy_student_info, copy_demo_info, copy_demos_list. Everything copied is ready to paste on WhatsApp.
+- QUICK COPY HUB: The sidebar Quick Copy page (Daily Work) is the central copy-paste hub: Teachers tab shows every active teacher with 1-click Copy (preset: profile/hours, weekly classes, today's classes, assigned students, attendance request, or full combo), preview, and date picker, plus a "Copy all teachers for WhatsApp" button that joins every shown teacher in the selected preset into one message (the Teachers page toolbar has the same "Copy all for WhatsApp" button next to Export, copying the teachers currently shown); Students tab shows enrolled students with Copy; Demos tab shows demos with Copy list, Today, Tomorrow. When the admin says "copy teacher info" or asks in Roman Urdu "teacher ki info copy karo" or "attendance sheet bhejo", use prepare_teacher_info with full preset — it now supports includeProfile/includeClasses plus preset: 'full'|'today'|'students'|'attendance'|'profile'|'classes' and optional date. When the admin asks for ALL teachers in one WhatsApp message ("sab teachers copy karo", "all teachers ki list copy karo"), use prepare_teacher_info with teacherName "all" (or all:true) and the requested preset (default full), which copies every active teacher together. You can also use copy_student_info, copy_demo_info, copy_demos_list. Everything copied is ready to paste on WhatsApp.
 - TEACHER ASSIGNED STUDENTS & CLASSES: Snapshot teacherWorkloads lists each teacher's synced assigned students (studentNames) and weekly classes (weeklyClasses with student, weekday, time, status). When asked which students a teacher is teaching (in English, Urdu or Roman Urdu) or about a teacher's students / classes, answer from that synced list and always name students properly. If the admin asks for copyable teacher information or a message for a teacher, use prepare_teacher_info for that exact teacher; include the profile, weekly classes, or both as requested. The copied message contains only the teacher's name, subjects, languages, saved working hours, and their assigned student names and times. Include student course names only when the signed-in role has Students & Courses permission. Never include staff IDs, payout details, contact numbers, or Zoom credentials. The Teachers page hides staff IDs — never mention a teacher's staff ID in replies.
 - HOVER PREVIEW & MODAL QUICK VIEW: Every student, demo, and teacher name across the app has a hover preview (age, course, teacher/backup teachers, timing, plan, payment, subjects) and clicking the name opens the full detail modal on the same page. The Demos list hides the ID under the student name (age shows instead when saved), has a sortable Course column, and Teacher 2 (backup2) appears only in the demo detail modal/hover preview — snapshot demos includes age, backup1/backup2/backup3, and teacherPreference so you can answer from it without opening anything. When the admin asks about a person's age/course/timing, answer directly from the snapshot fields.
 - STUDENT & TEACHER AGE / TEACHER PERSONAL EMAIL: Every student and teacher record stores age, and every teacher also stores a personal email (separate from the Zoom account email and the portal email). When a demo is enrolled, its age carries over to the student automatically, and an intake promoted to a student keeps its age too. Snapshot students and teachers include age, and teachers include email. When the admin gives an age or a teacher's personal email, save it on the exact record with update_record (never invent one), and answer age/email questions from the snapshot.
@@ -1087,8 +1176,9 @@ Supported action schemas:
   {"action":"export_spreadsheet","table":"students|teachers|demos|leads|intake|sessions|slots|tasks|events|zoom","dateFrom":"YYYY-MM-DD","dateTo":"YYYY-MM-DD","student":"Exact or partial student name","teacher":"Exact or partial teacher name","course":"Exact or partial course","status":"Present|Absent|Pending|Paid|...","search":"optional text","columns":["date","studentName","teacher","studentMark"]}
 - Prepare and copy the ready WhatsApp intro message for a new lead with the chosen parts (greeting / courses / demo booking details / payment fee info — omitted parts default to included, set false to leave one out; the message is copied ready to paste, nothing is sent or saved):
   {"action":"prepare_lead_message","leadId":"L-...","name":"Exact lead name","includeGreeting":true,"includeCourses":true,"includeDemoDetails":true,"includePayment":true,"language":"en|ur|roman","country":"United Kingdom|Pakistan (optional)"}
-- Prepare and copy teacher details for a message (Quick Copy Hub — the exact teacher must exist; nothing is sent). Presets: 'full' (profile+hours+weekly+today+students+attendance request), 'today' (today's classes), 'students' (assigned students), 'attendance' (attendance sheet to send), 'profile' (profile+hours), 'classes' (weekly timetable):
+- Prepare and copy teacher details for a message (Quick Copy Hub — the exact teacher must exist, or use "all" for every active teacher in one WhatsApp message; nothing is sent). Presets: 'full' (profile+hours+weekly+today+students+attendance request), 'today' (today's classes), 'students' (assigned students), 'attendance' (attendance sheet to send), 'profile' (profile+hours), 'classes' (weekly timetable):
   {"action":"prepare_teacher_info","teacherName":"Exact teacher name","preset":"full|today|students|attendance|profile|classes","date":"YYYY-MM-DD","includeProfile":true,"includeClasses":true}
+  {"action":"prepare_teacher_info","teacherName":"all","preset":"full|today|students|attendance|profile|classes","date":"YYYY-MM-DD"}
 - Copy a student info block ready to paste:
   {"action":"copy_student_info","studentName":"Exact student name","studentId":"P-..."}
 - Copy a demo info block ready to paste:
@@ -2088,10 +2178,20 @@ export function describeAiAction(action, data) {
     ];
   }
   if (action.action === 'prepare_teacher_info') {
-    const teacher = (data?.teachers || []).find((item) => normalize(item.name) === normalize(action.teacherName || action.name));
-    const teacherName = teacher?.name || String(action.teacherName || action.name || '').trim();
     const preset = String(action.preset || '').trim().toLowerCase();
     const presetLabel = preset ? ` — ${preset}` : '';
+    const wantsAll =
+      action.all === true ||
+      action.allTeachers === true ||
+      ['all', 'all teachers', 'all teacher', 'every teacher', 'sab teachers'].includes(
+        String(action.teacherName || action.name || '').trim().toLowerCase()
+      );
+    if (wantsAll) {
+      const count = (data?.teachers || []).filter((t) => !t.status || t.status === 'Active').length;
+      return [`Copy all ${count || ''} active teachers' information${presetLabel} as one WhatsApp-ready message (Quick Copy Hub)`];
+    }
+    const teacher = (data?.teachers || []).find((item) => normalize(item.name) === normalize(action.teacherName || action.name));
+    const teacherName = teacher?.name || String(action.teacherName || action.name || '').trim();
     const includeProfile = action.includeProfile !== false;
     const includeClasses = action.includeClasses !== false;
     const sections = preset ? [preset] : [includeProfile ? 'profile and working hours' : '', includeClasses ? 'weekly classes' : ''].filter(Boolean);
@@ -2295,8 +2395,20 @@ export function isActionDestructive(action) {
   );
 }
 
-export function executeAiAction(action, data, member = null, hasCloudAuth = false) {
+export function executeAiAction(action, data, member = null, hasCloudAuth = false, context = {}) {
   if (!action) return { ok: false, data, summary: 'No action provided.' };
+
+  // Never apply an invented/auto-selected teacher. Only a teacher explicitly
+  // named by the admin (or already saved on the exact record) may be written.
+  const userText = String(context?.userText || context?.promptText || '');
+  const unapprovedTeacher = unapprovedTeacherAssignment(action, data, userText);
+  if (unapprovedTeacher) {
+    return {
+      ok: false,
+      data,
+      summary: `No changes were applied: you did not name a teacher, so ${unapprovedTeacher} was not assigned automatically. Tell me which teacher to assign and I will apply it.`,
+    };
+  }
 
   // Role gate: the agent can only perform actions the signed-in role may do
   // in the UI itself. When a member is supplied, every (sub-)action is
@@ -2322,7 +2434,7 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
     const failedItems = [];
     for (const sub of action.actions) {
       const desc = describeAiAction(sub, working).join('; ') || sub?.action || 'action';
-      const res = executeAiAction(sub, working, member, hasCloudAuth);
+      const res = executeAiAction(sub, working, member, hasCloudAuth, context);
       if (!res.ok) {
         // One already-correct or conflicting row must not discard the whole
         // batch (e.g. a 35-row Zoom list where a few rows already match).
@@ -2631,6 +2743,38 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
 
   if (action.action === 'prepare_teacher_info') {
     const teacherName = String(action.teacherName || action.name || '').trim();
+    const maySeeCoursesAll = !member || !member.permissions || Boolean(member.permissions.students);
+    const wantsAllTeachers =
+      action.all === true ||
+      action.allTeachers === true ||
+      ['all', 'all teachers', 'all teacher', 'every teacher', 'sab teachers'].includes(teacherName.toLowerCase());
+    if (wantsAllTeachers) {
+      const presetAll = ['full', 'today', 'students', 'attendance', 'profile', 'classes'].includes(String(action.preset || '').trim().toLowerCase())
+        ? String(action.preset).trim().toLowerCase()
+        : 'full';
+      const dateAll = String(action.date || todayISO()).trim() || todayISO();
+      const activeTeachers = (data?.teachers || [])
+        .filter((t) => !t.status || t.status === 'Active')
+        .slice()
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+      if (!activeTeachers.length) {
+        return { ok: false, data, summary: 'No active teachers were found, so no message was prepared.' };
+      }
+      const textAll = buildAllTeachersWhatsAppText(data, activeTeachers, {
+        preset: presetAll,
+        date: dateAll,
+        canSeeCourses: maySeeCoursesAll,
+      });
+      if (!textAll) {
+        return { ok: false, data, summary: 'No teacher information was selected for all teachers, so nothing was copied.' };
+      }
+      return {
+        ok: true,
+        data,
+        summary: `Ready to copy all ${activeTeachers.length} active teachers' ${presetAll} info${presetAll === 'today' || presetAll === 'attendance' ? ` for ${dateAll}` : ''} as one WhatsApp message. Nothing is sent; paste it into your message.`,
+        sideEffect: { type: 'copy_teacher_info', payload: { teacherName: 'All teachers', text: textAll, preset: presetAll } },
+      };
+    }
     const teacher = (data?.teachers || []).find((item) => normalize(item.name) === normalize(teacherName));
     if (!teacher) {
       return { ok: false, data, summary: `Could not find a teacher named ${teacherName || 'with that name'}, so no message was prepared.` };

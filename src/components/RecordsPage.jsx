@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { buildQuickCopyText } from '../lib/quickCopyHub.js';
+import { buildAllTeachersWhatsAppText, buildQuickCopyText } from '../lib/quickCopyHub.js';
 import { copyTextToClipboard as copyTextToClipboardShared } from '../lib/shareMessages.js';
 import { buildAttendanceDetailsMessage, buildRecordDetailsMessage } from '../lib/shareMessages.js';
 import {
@@ -739,6 +739,18 @@ export function RecordsPage({
     const ok = await copyTextToClipboardShared(txt);
     onNotify?.(ok ? `Copied ${sel.length} ${cfg.title.toLowerCase()} — ready to paste.` : 'Could not copy automatically.');
   };
+  // WhatsApp twin of the Teachers Export button: every teacher currently
+  // shown (all pages, respecting search/filters) in one paste-ready block.
+  const copyAllTeachersForWhatsApp = async () => {
+    if (!visible.length) { onNotify?.('No teachers are shown right now — clear the search or filters first.'); return; }
+    const text = buildAllTeachersWhatsAppText(data, visible, {
+      preset: 'full',
+      date: todayISO(),
+      canSeeCourses: can ? can('students') : canEdit,
+    });
+    const ok = await copyTextToClipboardShared(text);
+    onNotify?.(ok ? `Copied ${visible.length} teacher${visible.length === 1 ? '' : 's'} — ready to paste on WhatsApp.` : 'Could not copy automatically.');
+  };
 
   const copyCurrentDemoLink = async () => {
     const url = buildDemoShareLink({
@@ -1382,6 +1394,17 @@ export function RecordsPage({
                 )}
 
                 <SortControl options={sortCfg.options} sort={sort} onChange={setSort} className="min-w-0 shrink" />
+
+                {table === 'teachers' && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={copyAllTeachersForWhatsApp}
+                    title="Copy every teacher shown here as one WhatsApp-ready message (the copy-paste twin of Export — clear filters to copy all teachers)"
+                  >
+                    <Copy size={13} /> Copy all for WhatsApp ({visible.length})
+                  </Button>
+                )}
 
                 {table !== 'users' && !readOnly && (
                   <>

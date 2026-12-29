@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Check, Copy, Search, Sparkles, Users, CalendarDays, BookOpen, Clock3 } from 'lucide-react';
 import { prettyDate, shiftDate, todayISO, normalize, fmtTime } from '../lib/constants.js';
 import { copyTextToClipboard } from '../lib/shareMessages.js';
-import { buildQuickCopyText, QUICK_COPY_PRESETS, buildStudentInfoMessage, buildDemoInfoMessage, buildDemosListMessage, buildTeacherAttendanceSheetMessage } from '../lib/quickCopyHub.js';
+import { buildAllTeachersWhatsAppText, buildQuickCopyText, QUICK_COPY_PRESETS, buildStudentInfoMessage, buildDemoInfoMessage, buildDemosListMessage, buildTeacherAttendanceSheetMessage } from '../lib/quickCopyHub.js';
 import { usePermissions } from '../lib/permissions.js';
 import { Button, Card, CardHeader, PageHeader } from './ui.jsx';
 
@@ -109,6 +109,9 @@ export function QuickCopyHubPage({ data, onNotify, askPrompt, embedded = false }
               </select>
               <span className="hidden text-[11px] text-muted sm:inline">{QUICK_COPY_PRESETS.find((p)=>p.key===preset)?.desc}</span>
               <span className="text-[11px] text-muted">{teachers.length} active teachers</span>
+              <Button size="sm" variant="primary" disabled={!teachers.length} onClick={()=>doCopy(buildAllTeachersWhatsAppText(data, teachers, { preset, date, canSeeCourses }), 'teachers-all')}>
+                {copied==='teachers-all' ? <Check size={13}/> : <Copy size={13}/>} {copied==='teachers-all' ? 'Copied' : 'Copy all teachers for WhatsApp'}
+              </Button>
             </div>
           </Card>
 

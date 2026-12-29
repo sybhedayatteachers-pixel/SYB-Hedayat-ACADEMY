@@ -131,3 +131,34 @@ export function buildQuickCopyText(data, teacherName, preset = 'full', date = to
   }
   return out.filter(Boolean).join('\n\n').trim();
 }
+
+// One WhatsApp-ready copy block for MANY teachers at once (the copy-paste
+// twin of the Teachers page Export): the same preset text used for a single
+// teacher, joined under one header. Accepts teacher rows, names or ids;
+// callers decide which teachers are in the list (all active, searched, or
+// the records currently shown on the Teachers page).
+export function buildAllTeachersWhatsAppText(data, teachers = [], { preset = 'full', date = todayISO(), canSeeCourses = true } = {}) {
+  const all = data?.teachers || [];
+  const seen = new Set();
+  const list = [];
+  for (const entry of teachers || []) {
+    const teacher =
+      typeof entry === 'string'
+        ? all.find((t) => normalize(t.name) === normalize(entry) || t.id === entry)
+        : entry && typeof entry === 'object'
+          ? all.find((t) => t.id === entry.id) || all.find((t) => normalize(t.name) === normalize(entry.name)) || entry
+          : null;
+    if (!teacher?.name) continue;
+    const key = teacher.id || normalize(teacher.name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push(teacher);
+  }
+  const presetLabel = QUICK_COPY_PRESETS.find((p) => p.key === preset)?.label || 'Full info';
+  const header = `*SYB Hedayat Academy — All Teachers (${list.length})*\n${presetLabel}${preset === 'today' || preset === 'attendance' ? ` — ${prettyDate(date)}` : ''}`;
+  if (!list.length) return `${header}\nNo teachers in this list.`;
+  const parts = list
+    .map((teacher) => buildQuickCopyText(data, teacher.name, preset, date, canSeeCourses))
+    .filter(Boolean);
+  return [header, ...parts].join('\n\n---\n\n').trim();
+}

@@ -113,6 +113,7 @@ import { deepEqual, mergeAcademyData } from './lib/syncMerge.js';
 import { buildKeepaliveSave, decideSaveFailure } from './lib/cloudFlush.js';
 import {
   executeAiAction,
+  unapprovedTeacherAssignment,
   extractZoomAccountsFromText,
   localFallbackAssistant,
   streamAiResponse,
@@ -3970,7 +3971,17 @@ function App() {
 
       const finishedAt = Date.now();
       const roleBlocked = rawAction ? blockedAiActions(member, rawAction, hasCloudAuth) : [];
-      const acceptedAction = canEdit && rawAction && !roleBlocked.length ? rawAction : null;
+      const recentUserText = [...historyMessages]
+        .reverse()
+        .filter((m) => m.role === 'user')
+        .slice(0, 3)
+        .map((m) => String(m.content || ''))
+        .join('\n');
+      const candidateAction = canEdit && rawAction && !roleBlocked.length ? rawAction : null;
+      const unapprovedTeacher = candidateAction
+        ? unapprovedTeacherAssignment(candidateAction, data, recentUserText)
+        : null;
+      const acceptedAction = candidateAction && !unapprovedTeacher ? candidateAction : null;
 
       if (acceptedAction) {
         setPendingAction(acceptedAction);
@@ -4016,6 +4027,9 @@ function App() {
             'I could not prepare the confirmation button for this change automatically, so nothing was saved yet. Click Retry below or share the exact details and I will prepare it again.';
           contentText = `${cleanedVisible ? `${cleanedVisible}\n\n` : ''}${note}`;
         }
+      }
+      if (unapprovedTeacher) {
+        contentText = `Which teacher should I assign? You have not named a teacher, so I did not add ${unapprovedTeacher} on my own. Tell me the teacher's name and I will prepare the change for your confirmation.`;
       }
 
       const finalPatch = {
@@ -4787,7 +4801,13 @@ function App() {
       return;
     }
     const snapshotBefore = data;
-    const result = executeAiAction(pendingAction, data, member, hasCloudAuth);
+    const recentUserText = [...chat]
+      .reverse()
+      .filter((m) => m.role === 'user')
+      .slice(0, 3)
+      .map((m) => String(m.content || ''))
+      .join('\n');
+    const result = executeAiAction(pendingAction, data, member, hasCloudAuth, { userText: recentUserText });
     if (!result.ok) {
       setToast(result.summary);
       setChat((c) => [...c, { role: 'assistant', content: result.summary, error: true }]);

@@ -8,6 +8,7 @@ import {
   normalizeUpdatePatch,
   streamAiResponse,
   stripStreamingActionBlock,
+  unapprovedTeacherAssignment,
 } from './aiEngine.js';
 import { normalize, todayISO } from './constants.js';
 import { aiActionPermissionKey, hasMemberPermission, permissionLabel } from './permissions.js';
@@ -1099,11 +1100,41 @@ export async function runGoalLoop({
       }
 
       const preData = getLatestData();
+      const goalUserText = [
+        goalPrompt,
+        ...[...historyMessages]
+          .reverse()
+          .filter((m) => m.role === 'user')
+          .slice(0, 3)
+          .map((m) => String(m.content || '')),
+      ].join('\n');
+      const goalUnapprovedTeacher = canEdit
+        ? unapprovedTeacherAssignment(actionToRun, preData, goalUserText)
+        : null;
+      if (goalUnapprovedTeacher) {
+        onPersistGoal?.(null);
+        return {
+          status: 'needs_input',
+          verified: false,
+          didMutate,
+          content: `Which teacher should I assign? You have not named a teacher, so I did not add ${goalUnapprovedTeacher} on my own. Tell me the teacher's name and I will apply it.`,
+          reasoning: lastReasoning || execAiRes.reasoning || '',
+          goalSummary: {
+            verified: false,
+            needsInput: true,
+            rounds: round,
+            retries: retryCount,
+            appliedCount: appliedLog.length,
+            checklist: lastChecklist,
+          },
+        };
+      }
       const execResult = executeAiAction(
         actionToRun,
         preData,
         permissions?.member || null,
-        true
+        true,
+        { userText: goalUserText }
       );
       const alreadyMatched = /match what is already saved|nothing changed/i.test(
         String(execResult.summary || '')
