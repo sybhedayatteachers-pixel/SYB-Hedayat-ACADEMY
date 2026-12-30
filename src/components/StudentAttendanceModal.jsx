@@ -15,6 +15,7 @@ import { normalize, prettyDate, todayISO } from '../lib/constants.js';
 import {
   checkTeacherAvailability,
   getStudentAttendanceCalendar,
+  getStudentQuotaStatus,
   getStudentSummary,
   isCoverupEligible,
   coverupReasonFor,
@@ -102,6 +103,15 @@ export function StudentAttendanceModal({
     [student, data, viewMonth.year, viewMonth.monthIndex]
   );
   const overallSummary = useMemo(() => getStudentSummary(student, data), [student, data]);
+  const quotaStatus = useMemo(
+    () => getStudentQuotaStatus(data, student, today),
+    [data, student, today]
+  );
+  const quotaBlockFor = (sess) => {
+    if (!quotaStatus?.paused || !sess) return '';
+    if (sess.type === 'Demo' || isSessionConducted(sess)) return '';
+    return quotaStatus.message;
+  };
 
   const teacherList = useMemo(() => {
     const set = new Set(
@@ -287,8 +297,21 @@ export function StudentAttendanceModal({
                 {calendar.coverupLedger.needsCoverupCount} missed needing coverup
               </Badge>
             )}
+            {quotaStatus?.paused && (
+              <Badge status="Pending">
+                Attendance paused · fee unpaid ({quotaStatus.completed}/{quotaStatus.monthlyQuota})
+              </Badge>
+            )}
           </div>
         </div>
+
+        {quotaStatus?.paused && (
+          <div className="rounded-xl border border-gold/35 bg-[#fbf7ec] px-4 py-3 text-xs text-[#614a25]">
+            <b>Attendance paused for fee payment:</b> {quotaStatus.message} Update the student's fee
+            payment (status Paid and current payment date) to start the next fee cycle and resume
+            attendance.
+          </div>
+        )}
 
         {/* Month Switcher & Monthly Stats */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -587,11 +610,11 @@ export function StudentAttendanceModal({
                           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5">
                             <div className="flex items-center gap-1.5">
                               <span className="text-[11px] font-semibold text-muted">Student:</span>
-                              <MarkButtons session={sess} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(sess, field, value)} locked={Boolean(sess.reviewed)} notDue={!isSessionDue(sess)} />
+                              <MarkButtons session={sess} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(sess, field, value)} locked={Boolean(sess.reviewed)} notDue={!isSessionDue(sess)} paused={Boolean(quotaBlockFor(sess))} pausedMessage={quotaBlockFor(sess)} />
                             </div>
                             <div className="flex items-center gap-1.5">
                               <span className="text-[11px] font-semibold text-muted">Teacher:</span>
-                              <MarkButtons session={sess} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(sess, field, value)} locked={Boolean(sess.reviewed)} notDue={!isSessionDue(sess)} />
+                              <MarkButtons session={sess} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(sess, field, value)} locked={Boolean(sess.reviewed)} notDue={!isSessionDue(sess)} paused={Boolean(quotaBlockFor(sess))} pausedMessage={quotaBlockFor(sess)} />
                             </div>
                           </div>
                         )}
@@ -601,13 +624,13 @@ export function StudentAttendanceModal({
                             <button
                               type="button"
                               onClick={() => onToggleConducted(sess)}
-                              disabled={Boolean(sess.reviewed) || Boolean(sess.template) || !isSessionDue(sess)}
+                              disabled={Boolean(sess.reviewed) || Boolean(sess.template) || !isSessionDue(sess) || Boolean(quotaBlockFor(sess))}
                               title={
                                 sess.reviewed
                                   ? 'Reopen the confirmation to change this.'
                                   : sess.template || !isSessionDue(sess)
                                     ? 'Mark attendance after the class starts (templates must be marked first).'
-                                    : undefined
+                                    : quotaBlockFor(sess) || undefined
                               }
                               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                 conducted
@@ -627,12 +650,14 @@ export function StudentAttendanceModal({
                                 !sess.reviewed &&
                                 (!isSessionDue(sess) ||
                                   !sess.studentMark ||
-                                  (sess.type !== 'Demo' && !sess.teacherMark))
+                                  (sess.type !== 'Demo' && !sess.teacherMark) ||
+                                  Boolean(quotaBlockFor(sess)))
                               }
                               title={
                                 sess.reviewed
                                   ? undefined
-                                  : 'Mark both attendance marks first (the class must have started).'
+                                  : quotaBlockFor(sess) ||
+                                    'Mark both attendance marks first (the class must have started).'
                               }
                               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                 sess.reviewed

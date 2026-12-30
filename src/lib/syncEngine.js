@@ -596,6 +596,116 @@ export const isSessionConducted = (s) =>
       s.conducted !== false
   );
 
+// ---------------------------------------------------------------------------
+// Monthly Class Quota & Fee Pause
+//
+// An enrolled student's schedule gives them a monthly allowance of classes
+// (weekly scheduled classes x 4). When they have completed that many
+// conducted classes in their current fee cycle and their fee is not paid,
+// their next attendance stays paused until the payment is recorded as Paid
+// (or the payment date moves into a new cycle). This is a derived state:
+// no record is mutated to pause a student.
+// ---------------------------------------------------------------------------
+
+export function getStudentQuotaStatus(data, studentOrId, refDate = todayISO()) {
+  const student =
+    studentOrId && typeof studentOrId === 'object'
+      ? studentOrId
+      : findStudentFor(data?.students || [], studentOrId);
+  if (!student) return null;
+
+  const sNorm = normalize(student.name);
+  const slots = (data?.slots || []).filter(
+    (sl) => sl.studentId === student.id || (sNorm && normalize(sl.studentName) === sNorm)
+  );
+  let weeklyClasses = 0;
+  if (slots.length > 0) {
+    weeklyClasses = slots.filter((sl) => sl.status === 'Active').length;
+  } else {
+    weeklyClasses = parseWeekdays(student.days).length;
+    if (!weeklyClasses) {
+      weeklyClasses = Number(getPlanDaysInfo(student)?.planDays) || 0;
+    }
+  }
+  const monthlyQuota = weeklyClasses > 0 ? weeklyClasses * 4 : 0;
+
+  const feeNum = parseMoneyAmount(student.fee).numeric;
+  const paidNum = parseMoneyAmount(student.paymentAmount).numeric;
+  const underpaid = Boolean(
+    isPaymentConfirmed(student.payment) &&
+      feeNum != null &&
+      paidNum != null &&
+      paidNum + 0.005 < feeNum
+  );
+  const feePaid = isPaymentConfirmed(student.payment) && !underpaid;
+
+  const today = refDate || todayISO();
+  const monthStart = `${String(today).slice(0, 7)}-01`;
+  const cycleStart =
+    normalizeDateString(student.paymentDate) ||
+    normalizeDateString(student.joined) ||
+    monthStart;
+
+  const completed = (data?.sessions || []).filter((s) => {
+    if (!s || s.cancelled || s.type === 'Demo') return false;
+    if (s.student !== student.id && !(sNorm && normalize(sessionStudentName(s)) === sNorm)) {
+      return false;
+    }
+    if (!isSessionConducted(s)) return false;
+    const d = normalizeDateString(s.date) || s.date || '';
+    return Boolean(d && d >= cycleStart && d <= today);
+  }).length;
+
+  const enrolled = student.status === 'Enrolled';
+  const paused = Boolean(enrolled && !feePaid && monthlyQuota > 0 && completed >= monthlyQuota);
+  const remaining = Math.max(0, monthlyQuota - completed);
+
+  return {
+    studentId: student.id,
+    studentName: student.name,
+    status: student.status || '',
+    enrolled,
+    feePaid,
+    underpaid,
+    payment: student.payment || '',
+    fee: student.fee ?? '',
+    paymentAmount: student.paymentAmount ?? '',
+    weeklyClasses,
+    monthlyQuota,
+    completed,
+    remaining,
+    cycleStart,
+    paused,
+    message: paused
+      ? `Monthly classes for ${student.name} are complete (${completed} of ${monthlyQuota}) for this fee cycle. Attendance is paused until the fee payment is recorded as Paid.`
+      : '',
+  };
+}
+
+// Every enrolled student whose attendance is currently paused for fee payment.
+export function getQuotaPausedStudents(data, refDate = todayISO()) {
+  return (data?.students || [])
+    .map((stu) => getStudentQuotaStatus(data, stu, refDate))
+    .filter((q) => q && q.paused);
+}
+
+// Returns the refusal message when a session's student is paused for fees and
+// this session is not already a conducted class (existing conducted classes
+// stay editable so corrections and un-conducting are still possible).
+export function getSessionQuotaBlock(data, row, existingOverride) {
+  if (!row || row.type === 'Demo' || row.cancelled) return '';
+  const status = getStudentQuotaStatus(data, row.student || row.name || row.studentName);
+  if (!status?.paused) return '';
+  const existing =
+    existingOverride !== undefined
+      ? existingOverride
+      : row.template
+        ? null
+        : (data?.sessions || []).find((s) => s.id === row.id);
+  if (existing && isSessionConducted(existing)) return '';
+  return status.message;
+}
+
 // Coverup eligibility (single source of truth, 2026-12-14): a regular class SME
 // that was NOT conducted can be rescheduled as a Coverup Class in ANY case —
 // student Absent/Excused, teacher Absent/Excused, both Present but marked
@@ -1051,12 +1161,32 @@ export function syncEnrollmentAndDemoTasks(next, refDate = todayISO()) {
     const enrTaskId = `AUTO-ENR-${stu.id}`;
     const emailTaskId = `AUTO-EMAIL-${stu.id}`;
     const zoomTaskId = `AUTO-ZOOM-STU-${stu.id}`;
+    const quotaTaskId = `AUTO-FEE-PAUSE-${stu.id}`;
     if (stu.status !== 'Enrolled') {
       resolveAutoTask(payTaskId);
       resolveAutoTask(enrTaskId);
       resolveAutoTask(emailTaskId);
       resolveAutoTask(zoomTaskId);
+      resolveAutoTask(quotaTaskId);
       continue;
+    }
+
+    // Monthly class quota: once the fee cycle's classes are complete and the
+    // fee is unpaid, attendance is paused and a payment task stays open.
+    const quotaStatus = getStudentQuotaStatus(next, stu, refDate);
+    if (quotaStatus?.paused) {
+      upsertAutoTask(quotaTaskId, {
+        title: `Fee payment paused classes for ${stu.name}`,
+        category: 'Payment',
+        priority: 'High',
+        linkedTable: 'students',
+        linkedId: stu.id,
+        linkedName: stu.name,
+        dueDate: refDate,
+        notes: `${quotaStatus.completed} of ${quotaStatus.monthlyQuota} monthly classes completed for this fee cycle. Attendance is paused until the fee payment is recorded as Paid.`,
+      });
+    } else {
+      resolveAutoTask(quotaTaskId);
     }
 
     const check = getStudentMissingEnrollmentFields(stu, next);
@@ -1192,6 +1322,7 @@ export function syncEnrollmentAndDemoTasks(next, refDate = todayISO()) {
       (t.id.startsWith('AUTO-PAY-') ||
         t.id.startsWith('AUTO-ENR-') ||
         t.id.startsWith('AUTO-EMAIL-') ||
+        t.id.startsWith('AUTO-FEE-PAUSE-') ||
         t.id.startsWith('AUTO-ZOOM-STU-')) &&
       !stuIdSet.has(t.linkedId)
     ) {
@@ -1393,6 +1524,7 @@ export function getStudentSummary(student, data) {
     markedTotal,
     attendanceRate,
     pendingCount,
+    quotaStatus: getStudentQuotaStatus(data, student),
     zoomAccount,
     tasks,
     events,
@@ -2254,6 +2386,21 @@ export function getAutoOperationalTasks(data, refDate = todayISO()) {
         linkedName: stu.name,
         targetPage: 'Schedule',
         actionLabel: 'Open schedule',
+      });
+    }
+    const quota = getStudentQuotaStatus(data, stu, refDate);
+    if (quota?.paused) {
+      alerts.push({
+        id: `AUTO-FEE-PAUSE-${stu.id}`,
+        title: `Fee payment paused classes for ${stu.name}`,
+        detail: `${quota.completed} of ${quota.monthlyQuota} monthly classes completed. Attendance stays paused until the fee payment is recorded as Paid.`,
+        category: 'Payment',
+        priority: 'High',
+        linkedTable: 'students',
+        linkedId: stu.id,
+        linkedName: stu.name,
+        targetPage: 'Students',
+        actionLabel: 'Record payment',
       });
     }
   }
@@ -3301,6 +3448,9 @@ const STUDENT_DEMO_SHARED_FIELDS = [
   'sharedConfirmed',
   'relationNotes',
   'notes',
+  'paymentProofLabel',
+  'paymentDate',
+  'country',
 ];
 
 export function upsertRecord(data, table, record) {
@@ -3439,6 +3589,21 @@ export function upsertRecord(data, table, record) {
             'Attendance for this class is confirmed and locked. Reopen the confirmation first, then edit it.',
         };
       }
+    }
+
+    // Monthly class quota / fee pause: a paused student's new attendance is
+    // refused through the record form too (notes and fixes to existing
+    // conducted classes stay allowed).
+    const newAttendance = !oldRecord
+      ? attendanceTouched
+      : ['studentMark', 'teacherMark'].some(
+          (f) => clean[f] !== undefined && String(clean[f] ?? '') !== String(oldRecord[f] ?? '')
+        ) ||
+        (clean.conducted === true && oldRecord.conducted !== true) ||
+        (clean.reviewed === true && oldRecord.reviewed !== true);
+    if (newAttendance && !effective.cancelled) {
+      const quotaBlock = getSessionQuotaBlock(next, effective, oldRecord);
+      if (quotaBlock) return { ok: false, error: quotaBlock };
     }
   }
 
@@ -3905,6 +4070,14 @@ export function upsertRecord(data, table, record) {
       webAccount: saved.webAccount || '',
       roll: saved.roll || '',
       followup: saved.followup || '',
+      parent: saved.parent || '',
+      country: saved.country || '',
+      notes: saved.notes || '',
+      relatedTo: saved.relatedTo || '',
+      relationType: saved.relationType || '',
+      studyTogether: Boolean(saved.studyTogether),
+      relationNotes: saved.relationNotes || '',
+      sharedConfirmed: Boolean(saved.sharedConfirmed),
       rosterStatus: saved.status === 'Enrolled' ? 'Enrolled' : saved.status === 'Follow-up' ? 'Follow-up' : 'Lead',
       enrollmentRequest: saved.status === 'Enrolled' ? 'Enrolled' : saved.status === 'Withdrawn' ? 'Refused' : 'Pending',
     };
@@ -4152,18 +4325,35 @@ export function upsertRecord(data, table, record) {
     // number must reach the student record too, not just the demo. Only
     // propagate fields that actually changed, so unrelated edits never
     // overwrite a student's own number.
-    const phonePatch = {};
-    if (oldRecord && saved.contact && saved.contact !== oldRecord.contact) {
-      phonePatch.contact = saved.contact;
-    }
-    if (oldRecord && saved.whatsapp && saved.whatsapp !== oldRecord.whatsapp) {
-      phonePatch.whatsapp = saved.whatsapp;
-    }
-    if (Object.keys(phonePatch).length) {
-      next.students = next.students.map((s) => {
-        const matched = (saved.id && s.id === saved.id) || (dNorm && normalize(s.name) === dNorm);
-        return matched ? { ...s, ...phonePatch } : s;
-      });
+    // Every shared field the admin actually changed on the demo is pushed to
+    // the linked student (age, email, parent, course, fee, plan, payment,
+    // name, notes ...) so a later student save can never overwrite it with
+    // stale data. Goes through upsertRecord so rename cascades, slots and
+    // conflict checks all run.
+    if (oldRecord) {
+      const linkedStudent =
+        findStudentForDemo(next.students || [], oldRecord) || findStudentForDemo(next.students || [], saved);
+      if (linkedStudent && (!linkedStudent.sourceDemoId || linkedStudent.sourceDemoId === saved.id)) {
+        const stuPatch = {};
+        for (const field of STUDENT_DEMO_SHARED_FIELDS) {
+          if (saved[field] === undefined) continue;
+          if (String(saved[field] ?? '') === String(oldRecord[field] ?? '')) continue;
+          if (String(saved[field] ?? '') === String(linkedStudent[field] ?? '')) continue;
+          // Never blank out a student's value because the demo field was cleared.
+          if (saved[field] === '' && linkedStudent[field]) continue;
+          stuPatch[field] = saved[field];
+        }
+        if (Object.keys(stuPatch).length) {
+          const stuRes = upsertRecord(next, 'students', {
+            ...stuPatch,
+            _existing: linkedStudent.id,
+            sourceDemoId: linkedStudent.sourceDemoId || saved.id,
+          });
+          if (!stuRes.ok) return { ok: false, error: `Demo not saved - the linked student could not be updated: ${stuRes.error}` };
+          Object.assign(next, stuRes.data);
+          saved = next.demos.find((d) => d.id === saved.id) || saved;
+        }
+      }
     }
 
     const leadIdx = next.leads.findIndex(
@@ -4204,6 +4394,9 @@ export function upsertRecord(data, table, record) {
         plan: saved.plan || row.plan || '',
         days: saved.days || row.days || '',
         followup: saved.followup || row.followup || '',
+        email: saved.email || row.email || '',
+        parent: saved.parent || row.parent || '',
+        notes: saved.notes || row.notes || '',
         payment: isPaymentConfirmed(saved.payment) ? saved.payment : row.payment || 'Pending',
         ...(saved.enrollment === 'Follow-up' && row.rosterStatus !== 'Enrolled'
           ? { rosterStatus: 'Follow-up', enrollmentRequest: 'Pending' }
@@ -4392,6 +4585,18 @@ function attendanceLogFor(target, patch, actor) {
 }
 
 export function markSessionFields(data, row, patch, actor = null) {
+  // Monthly class quota: once a student's classes for this fee cycle are
+  // complete and the fee is unpaid, new attendance stays paused. Reopening a
+  // confirmation, notes and un-conducting an existing conducted class remain
+  // allowed so records can still be corrected.
+  const touchesAttendance =
+    Boolean(patch?.studentMark || patch?.teacherMark) ||
+    patch?.conducted === true ||
+    patch?.reviewed === true;
+  if (touchesAttendance) {
+    const block = getSessionQuotaBlock(data, row);
+    if (block) return { data, session: null, error: block };
+  }
   const next = cloneData(data);
   const stu = findStudentFor(next.students, row.student || row.name);
   if (row.template) {
@@ -4510,7 +4715,11 @@ export function markSessionAttendance(data, row, field, value, actor = null) {
   }
   const res = markSessionFields(data, row, { [field]: value }, actor);
   if (!res.session) {
-    return { ok: false, data, error: 'This class could not be found. Refresh the page and try again.' };
+    return {
+      ok: false,
+      data,
+      error: res.error || 'This class could not be found. Refresh the page and try again.',
+    };
   }
   if (isSessionConducted(res.session) && activeCoverupForSession(data, res.session)) {
     return {
@@ -4574,7 +4783,16 @@ export function toggleSessionConducted(data, row, actor = null) {
       error: 'A coverup class is already scheduled for this missed class. Cancel the coverup before marking the original class conducted.',
     };
   }
+  const quotaBlock = getSessionQuotaBlock(data, row);
+  if (quotaBlock) return { ok: false, data, error: quotaBlock };
   const res = markSessionFields(data, row, { conducted: true }, actor);
+  if (!res.session) {
+    return {
+      ok: false,
+      data,
+      error: res.error || 'This class could not be found. Refresh the page and try again.',
+    };
+  }
   return { ok: true, data: res.data, session: res.session, conducted: true };
 }
 
@@ -4597,7 +4815,11 @@ export function toggleSessionReviewed(data, row, actor = null) {
   }
   const res = markSessionFields(data, row, { reviewed: !row.reviewed }, actor);
   if (!res.session) {
-    return { ok: false, data, error: 'This class could not be found. Refresh the page and try again.' };
+    return {
+      ok: false,
+      data,
+      error: res.error || 'This class could not be found. Refresh the page and try again.',
+    };
   }
   return { ok: true, ...res };
 }
@@ -4695,66 +4917,59 @@ export function createSessionsForDate(data, date) {
 }
 
 export function markAllPresentForDate(data, date, filterTeacher = '') {
-  const next = cloneData(data);
+  let working = cloneData(data);
   const teacherNorm = normalize(filterTeacher);
   // Only classes that have already started: bulk marking must never mark a
   // future class present (it would become payable before it happened).
-  const rows = getDaySessions(date, next).filter(
+  const rows = getDaySessions(date, working).filter(
     (r) => (!teacherNorm || normalize(r.teacher) === teacherNorm) && isSessionDue(r)
   );
-  if (!rows.length) return { data: next, updatedCount: 0 };
+  if (!rows.length) return { data: working, updatedCount: 0, skippedPaused: [] };
 
-  const templateIds = new Set(rows.filter((r) => r.template).map((r) => r.id));
-  const persistedIds = new Set(rows.filter((r) => !r.template).map((r) => r.id));
+  const skippedPaused = [];
+  let updatedCount = 0;
+  // Mark one class at a time so the monthly fee pause is checked against the
+  // live count: a student who reaches their monthly quota cannot have further
+  // classes marked present until the fee is paid.
+  for (const row of rows) {
+    const persisted = row.template
+      ? null
+      : (working.sessions || []).find((s) => s.id === row.id);
+    if (persisted?.reviewed) continue;
+    if (row.type !== 'Demo') {
+      const block = getSessionQuotaBlock(working, row);
+      if (block) {
+        const stu = findStudentFor(working.students, row.student || row.name);
+        const label = stu?.name || sessionStudentName(row);
+        if (!skippedPaused.includes(label)) skippedPaused.push(label);
+        continue;
+      }
+    }
+    const res = markSessionFields(
+      working,
+      row,
+      { studentMark: 'Present', teacherMark: 'Present', ...(row.type === 'Demo' ? {} : { conducted: true }) },
+      { name: 'Mark all present' }
+    );
+    if (!res.session) {
+      if (res.error) {
+        const label = sessionStudentName(row);
+        if (!skippedPaused.includes(label)) skippedPaused.push(label);
+      }
+      continue;
+    }
+    working = res.data;
+    updatedCount += 1;
+  }
 
-  next.sessions = next.sessions.map((s) =>
-    persistedIds.has(s.id) && !s.reviewed
-      ? {
-          ...s,
-          studentMark: 'Present',
-          teacherMark: 'Present',
-          conducted: s.type !== 'Demo' && !s.cancelled,
-          status: 'Recorded',
-        }
-      : s
-  );
-
-  const created = rows
-    .filter((r) => templateIds.has(r.id))
-    .map((r) => {
-      const stu = findStudentFor(next.students, r.student || r.name);
-      return {
-        id: genId('S'),
-        student: stu?.id || r.student || '',
-        name: stu?.name || r.name || '',
-        type: 'Class',
-        date,
-        time: r.time || '',
-        end: r.end || '',
-        duration: Number(r.duration) || 30,
-        teacher: r.teacher || '',
-        slotId: r.slotId || '',
-        status: 'Recorded',
-        studentMark: 'Present',
-        teacherMark: 'Present',
-        conducted: r.type !== 'Demo',
-        reviewed: false,
-        notes: '',
-      };
-    });
-
-  next.sessions = [...created, ...next.sessions];
-  return {
-    data: next,
-    updatedCount: rows.filter((r) => r.template || !r.reviewed).length,
-  };
+  return { data: working, updatedCount, skippedPaused };
 }
 
 // Spreadsheet imports build whole rows directly, so they need the same
 // validation as the UI: valid marks, real dates/times, no duplicate IDs or
 // exact duplicate classes, no attendance on a future class, and confirmed
 // attendance stays locked.
-export function sanitizeSessionRows(existingSessions = [], incomingRows = []) {
+export function sanitizeSessionRows(existingSessions = [], incomingRows = [], data = null) {
   const existingById = new Map((existingSessions || []).map((s) => [s.id, s]));
   const seenIds = new Set();
   const seenKeys = new Set();
@@ -4815,6 +5030,23 @@ export function sanitizeSessionRows(existingSessions = [], incomingRows = []) {
       clean.reviewed = false;
       clean.conducted = false;
     }
+    // Monthly fee pause: an import cannot mark new attendance for a paused
+    // student (already conducted rows stay untouched for corrections).
+    if (
+      data &&
+      !old?.reviewed &&
+      !(old && isSessionConducted(old)) &&
+      clean.type !== 'Demo' &&
+      (clean.studentMark || clean.teacherMark || clean.conducted === true)
+    ) {
+      const stu = findStudentFor(data.students || [], clean.student || clean.name);
+      if (stu && getStudentQuotaStatus(data, stu, todayISO())?.paused) {
+        clean.studentMark = '';
+        clean.teacherMark = '';
+        clean.reviewed = false;
+        clean.conducted = false;
+      }
+    }
     const key = `${normalize(clean.student || clean.name)}|${clean.date}|${clean.time}|${normalize(clean.teacher)}`;
     if (clean.date && seenKeys.has(key)) {
       skipped.push(clean);
@@ -4866,6 +5098,13 @@ function enrollDemoStudentToRoster(data, demo, overrides = {}) {
     whatsapp: overrides.whatsapp || demo.whatsapp || '',
     email: overrides.email ?? demo.email ?? existingStu?.email ?? '',
     age: overrides.age || demo.age || existingStu?.age || '',
+    parent: overrides.parent || demo.parent || existingStu?.parent || '',
+    notes: overrides.notes || demo.notes || existingStu?.notes || '',
+    country: overrides.country || demo.country || existingStu?.country || '',
+    paymentProof: overrides.paymentProof || demo.paymentProof || existingStu?.paymentProof || '',
+    paymentProofLabel: overrides.paymentProofLabel || demo.paymentProofLabel || existingStu?.paymentProofLabel || '',
+    paymentDate: overrides.paymentDate || demo.paymentDate || existingStu?.paymentDate || '',
+    followup: overrides.followup || demo.followup || existingStu?.followup || '',
     days: overrides.days || demo.days || '',
     plan: overrides.plan || demo.plan || existingStu?.plan || '',
     time: overrides.time || demo.time || '',
@@ -6395,7 +6634,7 @@ export function getAllCoverupOverview(data) {
   const completedCoverups = [];
   const seenCoverupIds = new Set();
 
-  for (const student of (data?.students || []).filter((s) => s.status !== 'Follow-up')) {
+  for (const student of (data?.students || []).filter((s) => s.status !== 'Follow-up' && s.status !== 'Withdrawn')) {
     const ledger = getStudentCoverupLedger(student, data);
     for (const item of ledger.missedItems) {
       if (item.status === 'Needs Coverup') {
@@ -7167,8 +7406,7 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
 
   const today = refDate || todayISO();
   const overdue = getOverdueSessions(data, today);
-  const todaySessions = getDaySessions(today, data);
-  const todayUnmarked = todaySessions.filter((s) => !s.studentMark || !s.teacherMark);
+  const pendingAttendance = getPendingAttendance(data, today);
   const conflicts = getScheduleConflicts(data);
   const followUps = getFollowUpPipeline(data, today);
   const coverups = getAllCoverupOverview(data);
@@ -7197,6 +7435,7 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
 
   const outsideHoursConflicts = conflicts.filter((c) => c.type === 'outside-hours');
   const teachersMissingHours = activeTeachers.filter((t) => !getTeacherWeeklyHours(t));
+  const quotaPaused = getQuotaPausedStudents(data, today);
 
   const studentsNeedingScheduleOrPay = incompleteStudents.filter(
     ({ stu, check }) =>
@@ -7273,6 +7512,22 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
             .join(', ')} — add per-day hours so demo and class bookings check against them.`,
           fixLabel: 'Add Hours',
           action: { type: 'edit_record', table: 'teachers', record: teachersMissingHours[0] },
+        });
+      }
+      if (quotaPaused.length > 0) {
+        const firstQ = quotaPaused[0];
+        push({
+          id: 'dash-quota-paused',
+          severity: 'warning',
+          badge: 'Fee Paused',
+          title: `${quotaPaused.length} student${quotaPaused.length === 1 ? '' : 's'} paused for fee payment (monthly classes complete)`,
+          detail: `${firstQ.studentName} completed ${firstQ.completed} of ${firstQ.monthlyQuota} monthly classes. Attendance resumes once payment is recorded as Paid.`,
+          fixLabel: 'Record Payment',
+          action: {
+            type: 'edit_record',
+            table: 'students',
+            record: (data.students || []).find((s) => s.id === firstQ.studentId),
+          },
         });
       }
       if (feePlanGaps.length > 0) {
@@ -7375,18 +7630,35 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
     }
 
     case 'Attendance': {
-      for (const sess of overdue) {
+      for (const q of quotaPaused) {
+        const stu = (data.students || []).find((s) => s.id === q.studentId);
+        push({
+          id: `att-quota-paused-${q.studentId}`,
+          severity: 'urgent',
+          badge: 'Fee Paused',
+          title: `${q.studentName} — attendance paused until fees are paid`,
+          detail: `${q.completed} of ${q.monthlyQuota} monthly classes completed for this fee cycle (${prettyDate(q.cycleStart)} onwards). New attendance is blocked until payment is recorded as Paid.`,
+          fixLabel: 'Record Payment',
+          action: { type: 'edit_record', table: 'students', record: stu },
+        });
+      }
+      // Every unmarked class is listed one by one (never collapsed into a
+      // summary or cut off), matching the pending count shown on the badge.
+      const pendingIds = new Set(pendingAttendance.map((s) => s.id));
+      for (const sess of pendingAttendance) {
         const name = sessionStudentName(sess);
+        const isDemo = sess.type === 'Demo';
         const missingWho = [
           !sess.studentMark ? 'Student' : '',
-          !sess.teacherMark ? 'Teacher' : '',
+          !isDemo && !sess.teacherMark ? 'Teacher' : '',
         ]
           .filter(Boolean)
           .join(' & ');
+        const isOverdue = Boolean(sess.date && sess.date < today);
         push({
-          id: `att-overdue-${sess.id}`,
-          severity: 'urgent',
-          badge: 'Overdue',
+          id: `att-pending-${sess.id}`,
+          severity: isOverdue ? 'urgent' : 'warning',
+          badge: isOverdue ? 'Overdue' : 'Today',
           title: `${name} — unmarked attendance on ${prettyDate(sess.date)}`,
           detail: `${missingWho || 'Attendance'} mark pending${sess.teacher ? ` · ${sess.teacher}` : ''}${sess.time ? ` · ${timeLabel(sess.time)}` : ''}.`,
           fixLabel: 'Mark Now',
@@ -7395,30 +7667,22 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
             student: sess.student || name,
             initialDate: sess.date,
           },
-          secondaryAction: {
-            label: 'Overdue Tab',
-            action: { type: 'attendance_view', view: 'Overdue', date: sess.date },
-          },
-        });
-      }
-
-      if (todayUnmarked.length > 0) {
-        const first = todayUnmarked[0];
-        push({
-          id: 'att-today-unmarked',
-          severity: 'warning',
-          badge: 'Today',
-          title: `${todayUnmarked.length} class${todayUnmarked.length === 1 ? '' : 'es'} today still unmarked`,
-          detail:
-            todayUnmarked.length <= 2
-              ? todayUnmarked.map((s) => `${sessionStudentName(s)}${s.time ? ` (${timeLabel(s.time)})` : ''}`).join(', ')
-              : `Includes ${sessionStudentName(first)} and ${todayUnmarked.length - 1} more scheduled today.`,
-          fixLabel: 'Mark Today',
-          action: { type: 'attendance_view', view: 'Day', date: today },
+          secondaryAction: isOverdue
+            ? {
+                label: 'Overdue Tab',
+                action: { type: 'attendance_view', view: 'Overdue', date: sess.date },
+              }
+            : {
+                label: 'Today',
+                action: { type: 'attendance_view', view: 'Day', date: sess.date || today },
+              },
         });
       }
 
       for (const cu of coverups.needsCoverup) {
+        // An unmarked missed class already has its own pending item above;
+        // only list coverups for classes that were actually marked as missed.
+        if (pendingIds.has(cu.missedSession.id)) continue;
         push({
           id: `att-coverup-${cu.missedSession.id}`,
           severity: 'warning',
@@ -7511,6 +7775,22 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
     }
 
     case 'Students': {
+      for (const q of quotaPaused) {
+        const stu = (data.students || []).find((s) => s.id === q.studentId);
+        push({
+          id: `stu-quota-paused-${q.studentId}`,
+          severity: 'warning',
+          badge: 'Fee Paused',
+          title: `${q.studentName} — attendance paused until fees are paid`,
+          detail: `${q.completed} of ${q.monthlyQuota} monthly classes completed for this fee cycle. Record the payment to resume attendance.`,
+          fixLabel: 'Record Payment',
+          action: { type: 'edit_record', table: 'students', record: stu },
+          secondaryAction: {
+            label: 'Calendar',
+            action: { type: 'open_calendar', student: stu },
+          },
+        });
+      }
       for (const { stu, check } of incompleteStudents.slice(0, 6)) {
         const parts = [];
         if (check.paymentPending) parts.push(`Payment (${stu.payment || 'Pending'})`);
@@ -8109,7 +8389,10 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
       break;
   }
 
-  return issues
-    .sort((a, b) => (ISSUE_SEVERITY_RANK[a.severity] ?? 9) - (ISSUE_SEVERITY_RANK[b.severity] ?? 9))
-    .slice(0, 15);
+  const sortedIssues = issues.sort(
+    (a, b) => (ISSUE_SEVERITY_RANK[a.severity] ?? 9) - (ISSUE_SEVERITY_RANK[b.severity] ?? 9)
+  );
+  // Attendance lists every unmarked class and needed coverup so the banner
+  // count matches the real pending attendance; other pages stay compact.
+  return page === 'Attendance' ? sortedIssues : sortedIssues.slice(0, 15);
 }

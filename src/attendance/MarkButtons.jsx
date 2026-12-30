@@ -53,13 +53,19 @@ export function MarkButtons({
   canMark = false,
   locked = false,
   notDue,
+  paused = false,
+  pausedMessage = '',
   onChange,
 }) {
   const column = COLUMN[field] || COLUMN.studentMark;
   const value = session?.[field] || '';
   const notStarted = notDue === undefined ? !isDue(session) : Boolean(notDue);
+  const isPaused = Boolean(paused) && !locked;
+  const pauseTitle =
+    pausedMessage ||
+    'Monthly classes for this fee cycle are complete. Attendance is paused until the fee payment is recorded as Paid.';
 
-  if (!canMark || locked || notStarted) {
+  if (!canMark || locked || notStarted || isPaused) {
     return (
       <span
         title={
@@ -67,16 +73,22 @@ export function MarkButtons({
             ? 'Attendance is confirmed and locked. Reopen the confirmation to edit it.'
             : notStarted
               ? 'This class has not started yet.'
-              : undefined
+              : isPaused
+                ? pauseTitle
+                : undefined
         }
-        aria-label={`${column.label}: ${value || 'Pending'}${locked ? ' (confirmed, locked)' : ''}`}
+        aria-label={`${column.label}: ${value || 'Pending'}${
+          locked ? ' (confirmed, locked)' : isPaused ? ' (paused for fee payment)' : ''
+        }`}
         className={`inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold ${
-          VALUE_TONE[value] || 'border-line bg-pale text-muted'
+          isPaused
+            ? 'border-gold/40 bg-[#fdf4e4] text-gold'
+            : VALUE_TONE[value] || 'border-line bg-pale text-muted'
         }`}
       >
-        {(locked || notStarted) && <Lock size={11} />}
+        {(locked || notStarted || isPaused) && <Lock size={11} />}
         <i aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${column.dot}`} />
-        {value || 'Pending'}
+        {isPaused ? `${value || 'Pending'} · Paused` : value || 'Pending'}
       </span>
     );
   }

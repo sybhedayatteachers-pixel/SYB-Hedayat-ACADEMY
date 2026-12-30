@@ -84,8 +84,11 @@ import { buildMeetingTopic, findZoomMeeting, resolveMeetingTarget } from './zoom
   getOverdueSessions,
   getPagePendingIssues,
   getPendingAttendance,
+  getQuotaPausedStudents,
   getRescheduleBoard,
   getScheduleConflicts,
+  getSessionQuotaBlock,
+  getStudentQuotaStatus,
   getTeacherPayoutReport,
   getTeacherStudentsAndClasses,
   activeCoverupForSession,
@@ -447,6 +450,9 @@ export function aiDataSnapshot(data, context = {}) {
   const catalog = getMergedCourseCatalog(data);
   const courseMetrics = getCourseMetricsMap(data, catalog.courses);
   const missingZoomAccounts = getMissingZoomAssignments(data);
+  // Monthly class quota & fee pause: Enrolled students who completed their
+  // schedule's monthly class allowance without a paid fee stay paused.
+  const quotaPausedStudents = getQuotaPausedStudents(data, today);
   // Fee-plan watch: students whose fee differs from the standard PKR plan
   // fee for their class days (discounted or above plan). Mirrors the badge
   // and banner in the UI so the agent can point them out by name.
@@ -548,6 +554,7 @@ export function aiDataSnapshot(data, context = {}) {
       upcomingDemos: (data.demos || []).filter((d) => d.date && d.date > today && d.status !== 'Cancelled').length,
       pendingAttendance: pending.length,
       overdueAttendance: overdue.length,
+      quotaPausedStudents: quotaPausedStudents.length,
       activeSlots: (data.slots || []).filter((s) => s.status === 'Active').length,
       reviewSlots: (data.slots || []).filter((s) => s.status === 'Review').length,
       availableZoom: (data.zoom || []).filter((z) => z.status === 'Available').length,
@@ -571,6 +578,20 @@ export function aiDataSnapshot(data, context = {}) {
       coverupTrackRecordCount: rescheduleBoard.counts.totalCoverups,
       missedCoverupsCount: rescheduleBoard.counts.missedCoverups,
       cancelledCoverupsCount: rescheduleBoard.counts.cancelled,
+    },
+    quotaPausedStudents: {
+      total: quotaPausedStudents.length,
+      students: cap(quotaPausedStudents, 30).map((q) => ({
+        studentId: q.studentId,
+        name: q.studentName,
+        weeklyClasses: q.weeklyClasses,
+        monthlyQuota: q.monthlyQuota,
+        completed: q.completed,
+        remaining: q.remaining,
+        cycleStart: q.cycleStart,
+        paused: q.paused,
+        message: q.message,
+      })),
     },
     feePlanWatch: hidePaymentInSnapshot
       ? undefined
@@ -605,6 +626,7 @@ export function aiDataSnapshot(data, context = {}) {
     students: cap(data.students, 100).map((s) => {
       const { id, name, age, course, teacher, joined, status, plan, days, time, dayTimes, payment, paymentAmount, paymentDate, paymentProof, fee, email, contact, whatsapp, followup, zoom, roll, relatedTo, relationType, studyTogether, fxRateToPKR, sourceDemoId, sourceLeadId } = s;
       const planCheck = hidePaymentInSnapshot ? null : getFeePlanCheck(s);
+      const quotaStatus = getStudentQuotaStatus(data, s, today);
       return {
         id,
         name,
@@ -640,6 +662,18 @@ export function aiDataSnapshot(data, context = {}) {
               gapFormatted: planCheck.gapFormatted || planCheck.detail || '',
               gapPct: planCheck.gapPct,
               daysMismatch: planCheck.daysMismatch,
+            }
+          : undefined,
+        quotaStatus: quotaStatus
+          ? {
+              weeklyClasses: quotaStatus.weeklyClasses,
+              monthlyQuota: quotaStatus.monthlyQuota,
+              completed: quotaStatus.completed,
+              remaining: quotaStatus.remaining,
+              cycleStart: quotaStatus.cycleStart,
+              feePaid: quotaStatus.feePaid,
+              paused: quotaStatus.paused,
+              message: quotaStatus.message || undefined,
             }
           : undefined,
         email,
@@ -1072,6 +1106,7 @@ RESPONSE STYLE (CRITICAL):
 - DEMO DATE FILTERS & VIEW-ONLY LINKS: The Demos page has instant Today (demo date = today PKT), Tomorrow (demo date = tomorrow PKT), and Upcoming (demo date after today) filters - answer from snapshot demoViews/demoDateFilterCounts and always name the students. When the admin asks for a copyable/demo view link for today, tomorrow, or upcoming demos, use the share_demo_view action below: it copies a link that opens the Demos page with the same status/date/search filters and works signed-out in view-only mode (no login needed, nothing editable). Never invent a demo link in prose; if the action cannot run the browser will say so clearly.
 - ${hideLeadMessages ? 'LEAD MESSAGES HIDDEN: This signed-in role does not have Leads, Demos & Follow-ups access, so Lead Messages content (new-lead lists and message templates) is hidden from you. NEVER mention, quote or prepare lead messages, course info or fee info for leads; if asked, politely say their role does not include Lead Messages and an Admin with admissions access can help.' : 'LEAD MESSAGES (NEW LEADS ON WHATSAPP): The Lead Messages page (sidebar, under Admissions & Students, admissions access only) holds ready WhatsApp copy-paste parts for new leads — greeting, course info, free-demo booking details, and payment info (monthly fee plans). Snapshot leadMessages lists new leads awaiting a first message (newLeadsAwaitingMessage), the supported languages (languages: en English, ur Urdu script, roman Roman Urdu), the exact template texts (templates in English, templateTranslations for ur/roman) and feePlanCountries (each country\'s monthly plan lines and payment template: Pakistan = PKR, United Kingdom = GBP) — always name the lead properly when mentioning them. When the admin asks you to message a new lead, prepare the intro message, or copy/send the course or fee info for a lead, use prepare_lead_message with that lead\'s leadId or exact name and the parts to include (all four parts by default; set a part to false to leave it out, e.g. fees only or no fees), the language (language: "en" English default, "ur" Urdu script, or "roman" Roman Urdu — e.g. "lead ko Urdu mein message bhejo" means language "ur") and the fee country (country: "United Kingdom" for the £ plans or "Pakistan" for PKR; omit it to follow the lead\'s saved country). Never invent different course or fee wording — the action builds the message from the snapshot templates. If the named lead cannot be found, say so clearly instead of claiming the message is ready.'}
 - STUDENT GAME LINKS: The Student Links page (sidebar) holds the game and practice links (for example Wordwall games) staff send to students — snapshot studentLinks lists every saved link with its title, URL, and group (Games, Practice, Quiz, Reading, Quran, Other), including the starter links shown until staff save their own list. When the admin asks for a game/practice link to send to a student, answer from studentLinks only (never invent or rewrite a URL), always name the student properly, and use share_student_link to copy the ready message. Adding a new link with add_student_link and removing one with delete_student_link need Attendance & Timetable access; if the asked-for link cannot be found, say so clearly instead of claiming it is ready.
+- MONTHLY CLASS QUOTA & FEE PAUSE (CRITICAL): Every Enrolled student has a monthly class allowance equal to their weekly scheduled classes x 4 (Active weekly slots if any, otherwise class days or plan days; a 60-minute day counts as 2 thirty-minute classes = 2 classes per week). Once they complete that many conducted classes in their current fee cycle (from paymentDate, or joining date if no paymentDate) and their fee is NOT confirmed as Paid/Free for a full amount, their next attendance is paused until the fee payment is recorded as Paid (update_record on students with payment:"Paid", paymentAmount and paymentDate set to the new payment date — which starts a fresh cycle and resumes classes automatically). Snapshot quotaPausedStudents lists every paused student with weeklyClasses, monthlyQuota, completed, remaining and cycleStart, and each student's quotaStatus mirrors it. NEVER mark attendance, mark conducted, confirm or bulk-mark a paused student's new class — the system refuses it and you must explain that monthly classes are complete and the fee needs to be paid first (offer update_record to record the payment). Demos are never paused. Editing or un-conducting an already conducted class is still allowed for corrections, and moving paymentDate to a new cycle resets the pause.
 - PAYMENT SCREENSHOT LINK: A student, demo or intake record can carry a payment screenshot / receipt link in its paymentProof field (the form option "Payment link (screenshot / proof)", usually a Google Drive link). The Students and Intake lists show an eye button beside the payment only when that link exists, and the record detail opens it. Snapshot students/demos expose paymentProof. To save or replace one use update_record on the right table and record id with {"paymentProof":"https://..."}; to answer "open/copy the payment link" quote the exact saved link. Never invent, shorten or guess a link URL, and never say a screenshot exists when paymentProof is empty.
 - FOLLOW-UPS & PAYMENT GATE RULE: Committed or post-demo students who have NOT paid yet (payment not Paid or Free) must NEVER be placed into active Enrolled Students (so missing teacher/timing/timetable tasks are not created for unpaid leads). Keep them in Follow-ups (status "Follow-up") until payment is confirmed as Paid or Free, then promote via confirm_payment_and_enroll.
 - ${hidePayment ? 'MULTI-CURRENCY PAYMENT DETAILS HIDDEN: This signed-in role does not have Fees & Teacher Payouts access, so currencies, foreign amounts and exchange rates are hidden from you. NEVER mention, quote or record any fee amount or currency for this role — politely say their role does not include Payment Details and an Admin can help.' : `MULTI-CURRENCY PAYMENTS RULE: Every student/demo/intake record has ONE fee currency — PKR (default), GBP, USD, EUR, AED or SAR — covering both fee and paymentAmount, plus an optional fxRateToPKR (how many PKR 1 foreign unit was worth when paid, e.g. 340 for GBP). Understand money words in English, Urdu and Roman Urdu alike: "30 pound/pounds/£" = GBP 30, "$40/dollar" = USD 40, "€25/euro" = EUR 25, "dirham" = AED, "riyal" = SAR, "PKR/rupee" = PKR — so "Raful ne 30 pound pay kiye" means a GBP 30 payment, never PKR 30. NEVER store a foreign amount as PKR: always pass fee and paymentAmount as the plain number together with currency (e.g. "GBP") and fxRateToPKR whenever the admin gives a rate or a PKR conversion. The standard PKR fee tiers (${ACADEMY_FEE_PLANS.map((p) => p.formatted).join(', ')}) apply ONLY to PKR records. Saved foreign fee tiers per currency: ${Object.entries(FOREIGN_FEE_PLANS).map(([code, plans]) => `${code} (${feePlanCountryLabel(code)}) ${plans.map((p) => p.formatted).join(', ')}`).join('; ')} — use them for foreign students of that country and never copy 3000/5000 as £/$. Snapshot students/demos/followUps show currency plus feeFormatted/paymentAmountFormatted (e.g. "£30 (≈ PKR 10,200)") — quote amounts exactly in that form, and if no fxRateToPKR is saved say the PKR equivalent needs the exchange rate instead of inventing one.`}
@@ -2926,7 +2961,18 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
         summary: 'This class has not started yet. Attendance can be marked after its start time.',
       };
     }
+    if (attendanceTouched) {
+      const quotaBlock = getSessionQuotaBlock(data, target);
+      if (quotaBlock) return { ok: false, data, summary: quotaBlock };
+    }
     const res = markSessionFields(data, target, patch, member);
+    if (!res.session) {
+      return {
+        ok: false,
+        data,
+        summary: res.error || 'This class could not be found. Refresh the page and try again.',
+      };
+    }
     if (isSessionConducted(res.session) && activeCoverupForSession(data, target)) {
       return {
         ok: false,
@@ -2983,13 +3029,22 @@ export function executeAiAction(action, data, member = null, hasCloudAuth = fals
       }
     }
     const res = markAllPresentForDate(data, date, teacherFilter);
+    const skippedPaused = res.skippedPaused || [];
     if (!res.updatedCount) {
-      return { ok: false, data, summary: `No sessions found on ${date} to mark.` };
+      return {
+        ok: false,
+        data,
+        summary: skippedPaused.length
+          ? `Attendance is paused for ${skippedPaused.join(', ')} until the fee payment is recorded as Paid.`
+          : `No sessions found on ${date} to mark.`,
+      };
     }
     return {
       ok: true,
       data: res.data,
-      summary: `Marked ${res.updatedCount} session(s) on ${date} present.`,
+      summary: `Marked ${res.updatedCount} session(s) on ${date} present.${
+        skippedPaused.length ? ` Skipped paused students: ${skippedPaused.join(', ')}.` : ''
+      }`,
     };
   }
 

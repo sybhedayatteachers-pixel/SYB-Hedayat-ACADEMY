@@ -23,7 +23,9 @@ import {
   getAllCoverupOverview,
   getDaySessions,
   getOverdueSessions,
+  getSessionQuotaBlock,
   getStudentCoverupLedger,
+  getStudentQuotaStatus,
   getStudentSummary,
   getTeacherSummary,
   isSessionConducted,
@@ -202,6 +204,30 @@ export function AttendancePage({
             String(v || '').toLowerCase().includes(search.toLowerCase())
           )
       );
+
+  const quotaByStudentId = useMemo(() => {
+    const map = new Map();
+    for (const stu of data.students || []) {
+      map.set(stu.id, getStudentQuotaStatus(data, stu, today));
+    }
+    return map;
+  }, [data, today]);
+  const quotaForRow = (row) => {
+    if (!row || row.type === 'Demo') return null;
+    const stu = findStudentFor(
+      data?.students || [],
+      row.student || row.name || sessionStudentName(row)
+    );
+    return stu ? quotaByStudentId.get(stu.id) || null : null;
+  };
+  const quotaBlockForRow = (row) => {
+    if (!row || row.type === 'Demo') return '';
+    const stu = findStudentFor(data?.students || [], row.student || row.name || sessionStudentName(row));
+    const status = stu ? quotaByStudentId.get(stu.id) : null;
+    if (!status?.paused) return '';
+    if (isSessionConducted(row)) return '';
+    return getSessionQuotaBlock(data, row) || status.message;
+  };
 
   const allDayRows = useMemo(() => getDaySessions(date, data), [date, data]);
   const dayRows = useMemo(
@@ -573,6 +599,7 @@ export function AttendancePage({
                           (r) =>
                             !r.reviewed &&
                             isSessionDue(r) &&
+                            !quotaBlockForRow(r) &&
                             (r.type === 'Demo'
                               ? !r.studentMark
                               : !r.studentMark || !r.teacherMark)
@@ -652,6 +679,11 @@ export function AttendancePage({
                               </button>
                             )}
                             {(r.type === 'Coverup' || r.type === 'Demo') && <KindTag item={r} />}
+                            {quotaForRow(r)?.paused && (
+                              <span title={quotaForRow(r).message}>
+                                <Badge status="Pending">Fee Paused</Badge>
+                              </span>
+                            )}
                           </div>
                           <div className="mt-0.5 text-xs text-muted">
                             {r.teacher && go ? (
@@ -674,11 +706,11 @@ export function AttendancePage({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Student:</span>
-                          <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
+                          <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} paused={Boolean(quotaBlockForRow(r))} pausedMessage={quotaBlockForRow(r)} />
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Teacher:</span>
-                          <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
+                          <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} paused={Boolean(quotaBlockForRow(r))} pausedMessage={quotaBlockForRow(r)} />
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -687,13 +719,13 @@ export function AttendancePage({
                             <button
                               type="button"
                               onClick={() => onToggleConducted(r)}
-                              disabled={Boolean(r.reviewed) || Boolean(r.template) || !isSessionDue(r)}
+                              disabled={Boolean(r.reviewed) || Boolean(r.template) || !isSessionDue(r) || Boolean(quotaBlockForRow(r))}
                               title={
                                 r.reviewed
                                   ? 'Reopen the confirmation to change this.'
                                   : r.template || !isSessionDue(r)
                                     ? 'Mark attendance after the class starts (templates must be marked first).'
-                                    : undefined
+                                    : quotaBlockForRow(r) || undefined
                               }
                               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                 isSessionConducted(r)
@@ -708,8 +740,14 @@ export function AttendancePage({
                             <button
                               type="button"
                               onClick={() => onToggleReviewed(r)}
-                              disabled={!canConfirm(r)}
-                              title={canConfirm(r) ? undefined : 'Mark attendance for this class first (it must have started).'}
+                              disabled={!canConfirm(r) || (!r.reviewed && Boolean(quotaBlockForRow(r)))}
+                              title={
+                                !canConfirm(r)
+                                  ? 'Mark attendance for this class first (it must have started).'
+                                  : !r.reviewed && quotaBlockForRow(r)
+                                    ? quotaBlockForRow(r)
+                                    : undefined
+                              }
                               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                 r.reviewed
                                   ? 'border-gold/40 bg-[#fdf4e4] text-gold'
@@ -810,6 +848,11 @@ export function AttendancePage({
                                 </button>
                               )}
                               {(r.type === 'Coverup' || r.type === 'Demo') && <KindTag item={r} />}
+                              {quotaForRow(r)?.paused && (
+                                <span title={quotaForRow(r).message}>
+                                  <Badge status="Pending">Fee Paused</Badge>
+                                </span>
+                              )}
                               <button type="button" onClick={() => copyAttendanceDetails(r)} title="Copy full attendance details" aria-label={`Copy attendance details for ${sessionStudentName(r)}`} className="grid size-7 shrink-0 place-items-center rounded-lg border border-line bg-white text-muted hover:border-brand/30 hover:text-brand">
                                 <Copy size={13} />
                               </button>
@@ -832,10 +875,10 @@ export function AttendancePage({
                             </span>
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
+                            <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} paused={Boolean(quotaBlockForRow(r))} pausedMessage={quotaBlockForRow(r)} />
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
+                            <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} paused={Boolean(quotaBlockForRow(r))} pausedMessage={quotaBlockForRow(r)} />
                           </td>
                           <td className="px-4 py-3 align-middle">
                             {r.type === 'Demo' ? (
@@ -847,13 +890,13 @@ export function AttendancePage({
                               <button
                                 type="button"
                                 onClick={() => onToggleConducted(r)}
-                                disabled={Boolean(r.reviewed) || Boolean(r.template) || !isSessionDue(r)}
+                                disabled={Boolean(r.reviewed) || Boolean(r.template) || !isSessionDue(r) || Boolean(quotaBlockForRow(r))}
                                 title={
                                   r.reviewed
                                     ? 'Reopen the confirmation to change this.'
                                     : r.template || !isSessionDue(r)
                                       ? 'Mark attendance after the class starts (templates must be marked first).'
-                                      : undefined
+                                      : quotaBlockForRow(r) || undefined
                                 }
                                 className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                                   isSessionConducted(r)
@@ -1018,11 +1061,11 @@ export function AttendancePage({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Student:</span>
-                          <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
+                          <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} paused={Boolean(quotaBlockForRow(r))} pausedMessage={quotaBlockForRow(r)} />
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] font-semibold text-muted">Teacher:</span>
-                          <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
+                          <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} paused={Boolean(quotaBlockForRow(r))} pausedMessage={quotaBlockForRow(r)} />
                         </div>
                       </div>
                     </div>
@@ -1086,10 +1129,10 @@ export function AttendancePage({
                             </span>
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
+                            <MarkButtons session={r} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} paused={Boolean(quotaBlockForRow(r))} pausedMessage={quotaBlockForRow(r)} />
                           </td>
                           <td className="px-4 py-3 align-middle">
-                            <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} />
+                            <MarkButtons session={r} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(r, field, value)} locked={Boolean(r.reviewed)} paused={Boolean(quotaBlockForRow(r))} pausedMessage={quotaBlockForRow(r)} />
                           </td>
                         </tr>
                       ))}
@@ -1228,8 +1271,8 @@ export function AttendancePage({
                             </div>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <MarkButtons session={coverupSession} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(coverupSession, field, value)} locked={Boolean(coverupSession.reviewed)} />
-                            <MarkButtons session={coverupSession} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(coverupSession, field, value)} locked={Boolean(coverupSession.reviewed)} />
+                            <MarkButtons session={coverupSession} field="studentMark" canMark={canAttendance} onChange={(field, value) => onMark(coverupSession, field, value)} locked={Boolean(coverupSession.reviewed)} paused={Boolean(quotaBlockForRow(coverupSession))} pausedMessage={quotaBlockForRow(coverupSession)} />
+                            <MarkButtons session={coverupSession} field="teacherMark" canMark={canAttendance} onChange={(field, value) => onMark(coverupSession, field, value)} locked={Boolean(coverupSession.reviewed)} paused={Boolean(quotaBlockForRow(coverupSession))} pausedMessage={quotaBlockForRow(coverupSession)} />
                             <Button
                               size="sm"
                               variant="secondary"

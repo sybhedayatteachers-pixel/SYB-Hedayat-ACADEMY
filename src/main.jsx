@@ -2661,12 +2661,23 @@ function App() {
     }
     const prevSnapshot = data;
     const res = markAllPresentForDate(data, date, scope);
+    const skippedPaused = res.skippedPaused || [];
     if (!res.updatedCount) {
-      setToast('Nothing to mark: classes are either in the future or already confirmed.', { kind: 'warning' });
+      setToast(
+        skippedPaused.length
+          ? `Attendance is paused for ${skippedPaused.join(', ')} until the fee payment is recorded as Paid.`
+          : 'Nothing to mark: classes are either in the future or already confirmed.',
+        { kind: 'warning' }
+      );
       return;
     }
     setData(res.data);
-    notify(`${res.updatedCount} session${res.updatedCount === 1 ? '' : 's'} marked present`, prevSnapshot);
+    notify(
+      `${res.updatedCount} session${res.updatedCount === 1 ? '' : 's'} marked present${
+        skippedPaused.length ? ` · paused for fee payment: ${skippedPaused.join(', ')}` : ''
+      }`,
+      prevSnapshot
+    );
   }
 
   function handleCreateDaySessions(date) {
@@ -6088,7 +6099,7 @@ function App() {
             setData((prev) => {
               const rows =
                 table === 'sessions'
-                  ? sanitizeSessionRows(prev.sessions || [], nextRows).rows
+                  ? sanitizeSessionRows(prev.sessions || [], nextRows, prev).rows
                   : nextRows;
               return hydrateAndRepairData({ ...prev, [table]: rows });
             });

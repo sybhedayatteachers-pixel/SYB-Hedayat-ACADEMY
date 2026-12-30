@@ -223,3 +223,29 @@
 - **AR-121** Two admins editing the same class end with the newest edit, and a confirmation is never lost by a stale save.
 - **AR-122** A past scheduled class that was never loaded still appears in overdue within the lookback window.
 - **AR-123** Every summary, calendar and payout figure matches the saved attendance records.
+
+## 18. Monthly Class Quota & Fee Pause (New)
+
+- **AR-124** Every Enrolled student has a monthly class allowance equal to their weekly scheduled classes × 4 (Active weekly slots if any, otherwise class days or plan days; a 60-minute day counts as 2 thirty-minute classes = 2 classes per week). The allowance resets at the start of each fee cycle (from `paymentDate`, or `joined` date if no paymentDate).
+
+- **AR-125** Once a student completes their monthly quota of conducted classes (non-demo, non-cancelled, with student Present + teacher Present + conducted===true) in the current fee cycle, and their fee is NOT confirmed as Paid/Free for the full amount, their next attendance stays paused until the fee payment is recorded as Paid (with a valid `paymentDate` that starts a new cycle).
+
+- **AR-126** The pause is a derived state: no record is mutated to mark a student as paused. The system simply refuses new attendance marks, `mark conducted`, confirmation, or bulk-mark actions for a student whose quota is complete and fee unpaid. An error explains: "Monthly classes for [student name] are complete (X of Y) for this fee cycle. Attendance is paused until the fee payment is recorded as Paid."
+
+- **AR-127** Editing or un-conducting an already-conducted class is still allowed for corrections. Moving the `paymentDate` to a new cycle resets the pause and resumes classes automatically.
+
+- **AR-128** Demos are never subject to the monthly quota or fee pause rule.
+
+- **AR-129** The `getStudentQuotaStatus` helper returns `{ weeklyClasses, monthlyQuota, completed, remaining, cycleStart, feePaid, paused, message }` for any student, enabling UI badges, task generation, and SYB Agent parity.
+
+- **AR-130** Auto-tasks `AUTO-FEE-PAUSE-${stu.id}` (category: Payment, priority: High) are created for enrolled students whose quota is complete and fee unpaid, and auto-resolve when the fee is recorded as Paid or the cycle resets.
+
+- **AR-131** The `getQuotaPausedStudents` function returns all enrolled students currently paused for fee payment, enabling page banners (Attendance/Students/Dashboard) and summary counts.
+
+- **AR-132** The `getSessionQuotaBlock` function returns a refusal message when a session's student is paused for fees and the session is not already conducted (existing conducted classes stay editable for corrections and un-conducting).
+
+- **AR-133** Page-level pending issue banners (via `getPagePendingIssues`) list each paused student with a "Fee Paused" severity badge, title, detail, and "Record Payment" action that opens the student record for fee entry.
+
+- **AR-134** MarkButtons, StudentAttendanceModal, and AttendancePage UIs display a "Fee Paused" badge/tooltip on rows for paused students, and disable Conducted/Confirm/Mark All actions with the pause reason.
+
+- **AR-135** The SYB Agent snapshot includes `quotaPausedStudents` with per-student `quotaStatus`, and the prompt rule explains: "weekly × 4 = monthly quota, pause when complete + unpaid, allow corrections to conducted classes, resume by recording payment Paid with new paymentDate."

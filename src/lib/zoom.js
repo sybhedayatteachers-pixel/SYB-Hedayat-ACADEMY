@@ -429,6 +429,21 @@ export function applyZoomAttendance(data, meeting, participants = []) {
     notes: [target.notes, note].filter(Boolean).join(' '),
   };
   const marked = markSessionFields(data, target, patch, { name: 'Zoom auto-attendance' });
+  if (marked.error || !marked.session) {
+    // Monthly fee pause or another rule refused the attendance change: record
+    // the meeting outcome but leave the class unmarked with the reason.
+    const next = patchZoomMeeting(data, meeting.id, {
+      attendanceNote: marked.error || 'Zoom attendance could not be applied.',
+      status: 'Ended',
+      participants,
+    });
+    return {
+      ok: true,
+      data: next,
+      summary: marked.error || `Attendance for ${studentName} could not be applied automatically.`,
+      session: target,
+    };
+  }
   const next = patchZoomMeeting(marked.data, meeting.id, {
     attendanceApplied: true,
     attendanceNote: note,
