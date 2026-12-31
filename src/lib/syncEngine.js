@@ -7245,7 +7245,7 @@ export function findAvailableTeachers(
     dayTimes = null,
   } = {}
 ) {
-  const activeTeachers = (data?.teachers || []).filter((t) => !t.status || t.status === 'Active');
+  const activeTeachers = (data?.teachers || []).filter((t) => !t.status || ['Active', 'Left'].includes(t.status));
   const dayList = weekdays.length ? weekdays : weekday ? [weekday] : [];
   const courseWords = String(course || '')
     .toLowerCase()
@@ -7412,7 +7412,7 @@ export function getPagePendingIssues(data = {}, page = 'Dashboard', refDate = to
   const coverups = getAllCoverupOverview(data);
 
   const enrolledStudents = (data.students || []).filter((s) => s.status === 'Enrolled');
-  const activeTeachers = (data.teachers || []).filter((t) => !t.status || t.status === 'Active');
+  const activeTeachers = (data.teachers || []).filter((t) => !t.status || ['Active', 'Left'].includes(t.status));
   const activeDemos = (data.demos || []).filter((d) => d.status !== 'Cancelled');
   const pastScheduledDemos = activeDemos.filter(
     (d) => d.date && d.date < today && (!d.status || d.status === 'Scheduled')

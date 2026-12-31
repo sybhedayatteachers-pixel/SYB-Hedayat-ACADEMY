@@ -849,7 +849,7 @@ export const TABLES = {
     fields: [
       ['name', 'Teacher name', 'text', true],
       ['id', 'Staff ID', 'text'],
-      ['status', 'Status', 'select', 'Active|Inactive'],
+      ['status', 'Status', 'select', 'Active|Inactive|Left'],
       ['contact', 'Contact number', 'text'],
       ['email', 'Personal email', 'email'],
       ['age', 'Age', 'text'],
