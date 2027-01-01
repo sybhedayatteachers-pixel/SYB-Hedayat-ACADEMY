@@ -3391,28 +3391,86 @@ function App() {
       setToast('Could not open spreadsheet tools. Please try again.', { kind: 'error' });
       return;
     }
-    const sheetRows = rowsToExport.map((r) => ({
-      Teacher: r.name,
-      Status: r.status,
-      'Conducted Classes (Payable)': r.payableClasses,
-      'Payable Units (30-min)': enrichSalaryRow(r).salaryUnits,
-      'Rate per 30-min Unit (Rs)': enrichSalaryRow(r).salaryRate,
-      'Salary Amount (Rs)': enrichSalaryRow(r).salaryAmount,
-      Students: [...(r.conductedList || []).reduce((m, x) => m.set(x.name || x.studentName || x.student || 'Student', (m.get(x.name || x.studentName || x.student || 'Student') || 0) + 1), new Map())].map(([n, c]) => `${n} (${c})`).join(', '),
-      'Regular Conducted': r.conductedRegular,
-      'Coverup Conducted': r.conductedCoverup,
-      'Not Conducted (Unpaid)': r.notConductedMarked,
-      'Teacher Present Only (Unpaid)': r.teacherPresentButNotConducted,
-      'Demos Taken (Unpaid)': r.demosConducted,
-      'Upcoming Demos': r.demosScheduled,
-      'Teacher Present': r.teacherPresent,
-      'Teacher Absent': r.teacherAbsent,
-      'Teacher Excused': r.teacherExcused,
-      'Punctuality %': r.punctualityRate != null ? `${r.punctualityRate}%` : '—',
-    }));
+    const studentNameOf = (x) => x.name || x.studentName || x.student || 'Student';
+    const sessionsInClass = (x) => Math.max(1, Math.round((Number(x.duration) > 0 ? Number(x.duration) : 30) / 30));
+    const chrono = (list) =>
+      [...(list || [])].sort(
+        (a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || '')
+      );
+    const dayOf = (iso) => {
+      const d = new Date(`${iso}T00:00:00`);
+      return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-GB', { weekday: 'short' });
+    };
+    const sheetRows = rowsToExport.map((r) => {
+      const e = enrichSalaryRow(r);
+      const byStudent = new Map();
+      for (const x of r.conductedList || []) {
+        const cur = byStudent.get(studentNameOf(x)) || { classes: 0, sessions: 0 };
+        cur.classes += 1;
+        cur.sessions += sessionsInClass(x);
+        byStudent.set(studentNameOf(x), cur);
+      }
+      return {
+        Teacher: r.name,
+        Status: r.status,
+        'Conducted Classes (Payable)': r.payableClasses,
+        'Payable Sessions (30-min)': e.salarySessions,
+        'Rate per 30-min Session (Rs)': e.salaryRate,
+        'Salary Amount (Rs)': e.salaryAmount,
+        Students: [...byStudent.entries()]
+          .map(([n, c]) => `${n} (${c.classes} classes/${c.sessions} sessions = Rs ${c.sessions * e.salaryRate})`)
+          .join(', '),
+        'Regular Conducted': r.conductedRegular,
+        'Coverup Conducted': r.conductedCoverup,
+        'Not Conducted (Unpaid)': r.notConductedMarked,
+        'Teacher Present Only (Unpaid)': r.teacherPresentButNotConducted,
+        'Demos Taken (Unpaid)': r.demosConducted,
+        'Upcoming Demos': r.demosScheduled,
+        'Teacher Present': r.teacherPresent,
+        'Teacher Absent': r.teacherAbsent,
+        'Teacher Excused': r.teacherExcused,
+        'Punctuality %': r.punctualityRate != null ? `${r.punctualityRate}%` : '—',
+      };
+    });
+    // Complete date-wise detail: every conducted class with date, student,
+    // sessions and amount, plus unpaid classes/demos with the reason, so
+    // the sheet can be sent to teachers as their salary record.
+    const detailRows = [];
+    for (const r of rowsToExport) {
+      const e = enrichSalaryRow(r);
+      for (const x of chrono(r.conductedList)) {
+        detailRows.push({
+          Teacher: r.name, Date: x.date || '', Day: dayOf(x.date), Student: studentNameOf(x),
+          'Time (PKT)': x.time || '', Type: x.type === 'Coverup' ? 'Coverup' : 'Regular',
+          'Duration (min)': Number(x.duration) > 0 ? Number(x.duration) : 30,
+          Sessions: sessionsInClass(x), 'Rate per Session (Rs)': e.salaryRate,
+          'Amount (Rs)': sessionsInClass(x) * e.salaryRate, Status: 'Payable',
+        });
+      }
+      for (const x of chrono(r.notConductedList)) {
+        detailRows.push({
+          Teacher: r.name, Date: x.date || '', Day: dayOf(x.date), Student: studentNameOf(x),
+          'Time (PKT)': x.time || '', Type: x.type === 'Coverup' ? 'Coverup' : 'Regular',
+          'Duration (min)': Number(x.duration) > 0 ? Number(x.duration) : 30,
+          Sessions: 0, 'Rate per Session (Rs)': e.salaryRate, 'Amount (Rs)': 0,
+          Status: `Unpaid — Student: ${x.studentMark || 'Pending'}, Teacher: ${x.teacherMark || 'Pending'}, not conducted`,
+        });
+      }
+      for (const d of chrono(r.demosList)) {
+        detailRows.push({
+          Teacher: r.name, Date: d.date || '', Day: dayOf(d.date), Student: d.name || '',
+          'Time (PKT)': d.time || '', Type: 'Demo', 'Duration (min)': '',
+          Sessions: 0, 'Rate per Session (Rs)': e.salaryRate, 'Amount (Rs)': 0,
+          Status: `Unpaid — Demo ${d.status || ''}`,
+        });
+      }
+    }
     const ws = XLSX.utils.json_to_sheet(sheetRows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Teachers Salaries');
+    if (detailRows.length) {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detailRows), 'Salary Detail');
+    }
     XLSX.writeFile(wb, `SYB-teachers-salaries-${periodLabel}.xlsx`);
   }
 

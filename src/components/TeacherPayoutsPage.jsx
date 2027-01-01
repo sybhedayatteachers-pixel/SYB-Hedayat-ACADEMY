@@ -24,15 +24,15 @@ import { printPayoutSlip } from '../lib/printDocs.js';
 import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, StatCard, TimeTag } from './ui.jsx';
 import { KindTag } from './KindTag.jsx';
 import { EntityHover } from './EntityHover.jsx';
-import { enrichSalaryRow, rowSalaryAmount, rowSalaryUnits, sessionSalaryUnits, teacherSalaryRate } from './salaryRates.jsx';
+import { classSalarySessions, enrichSalaryRow, rowSalaryAmount, rowSalarySessions, teacherSalaryRate } from './salaryRates.jsx';
 
-// Salary rule (user-confirmed): pay per 30-minute unit at each
-// teacher's own rate (default Rs 300/unit; Fatima Ubaid and Humaira
-// Iqbal Rs 400/unit — see salaryRates.jsx). A 60-minute class is
-// 2 units. Demos, absent, excused and not-conducted classes unpaid.
+// Salary rule (user-confirmed): pay per 30-minute session at each
+// teacher's own rate (default Rs 300/session; Fatima Ubaid and Humaira
+// Iqbal Rs 400/session — see salaryRates.jsx). A 60-minute class is
+// 2 sessions. Demos, absent, excused and not-conducted classes unpaid.
 const money = (n) => `Rs ${Number(n || 0).toLocaleString('en-PK')}`;
 const salaryOf = (row) => rowSalaryAmount(row);
-const unitsOf = (row) => rowSalaryUnits(row);
+const sessionsOf = (row) => rowSalarySessions(row);
 const rateOf = (row) => teacherSalaryRate(row);
 const dayName = (iso) => {
   const d = new Date(`${iso}T00:00:00`);
@@ -53,14 +53,29 @@ const unpaidReason = (s) => {
     return 'Both Present but marked Not Conducted';
   return 'Not conducted';
 };
-const studentsOf = (row) => {
+// Per-student subtotals for the salary detail/slip: every student the
+// teacher taught in the period, with classes, sessions and amount.
+const studentTotalsOf = (row) => {
   const map = new Map();
   for (const s of row?.conductedList || []) {
     const name = sessionStudentName(s);
-    map.set(name, (map.get(name) || 0) + 1);
+    const cur = map.get(name) || { name, classes: 0, sessions: 0 };
+    cur.classes += 1;
+    cur.sessions += classSalarySessions(s);
+    map.set(name, cur);
   }
-  return [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  return [...map.values()]
+    .map((x) => ({ ...x, amount: x.sessions * rateOf(row) }))
+    .sort((a, b) => b.sessions - a.sessions || a.name.localeCompare(b.name));
 };
+// Salary detail is date-wise, oldest first, so a teacher can check it
+// day by day against their own record.
+const chronological = (list) =>
+  [...(list || [])].sort(
+    (a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || '')
+  );
+const sessionLine = (s) =>
+  `${prettyDate(s.date)}${s.date ? ` (${dayName(s.date)})` : ''} · ${sessionStudentName(s)} · ${s.time || ''} · ${s.type === 'Coverup' ? 'Coverup' : 'Regular'} · ${sessionDuration(s)} min`;
 
 const PAYOUT_SORTS = [
   { key: 'salary', label: 'Salary Amount', type: 'number', defaultDir: 'desc', getValue: (r) => salaryOf(r) },
@@ -91,6 +106,10 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
 
   const activeMonth = periodMode === 'month' ? activeMonthValue : '';
   const periodLabel = periodMode === 'month' ? activeMonthValue : 'all-time';
+  const periodTitle =
+    periodMode === 'month'
+      ? new Date(`${activeMonthValue}-01T00:00:00`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
+      : 'All Time';
 
   const report = useMemo(
     () => getTeacherPayoutReport(data, { month: activeMonth }),
@@ -117,24 +136,24 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
   const engagedRows = filteredRows.filter((r) => r.payableClasses > 0);
   const zeroRows = filteredRows.filter((r) => r.payableClasses === 0);
   const visibleRows = showZero ? filteredRows : engagedRows;
-  const totalUnits = report.rows.reduce((sum, r) => sum + unitsOf(r), 0);
+  const totalSessions = report.rows.reduce((sum, r) => sum + sessionsOf(r), 0);
   const totalSalary = report.rows.reduce((sum, r) => sum + salaryOf(r), 0);
   const engagedCount = report.rows.filter((r) => r.payableClasses > 0).length;
 
   const copySalarySummary = async () => {
     const lines = [
-      `SYB Hedayat — Teachers Salaries (${periodLabel})`,
-      `Rate: per 30-minute unit at each teacher's own rate (default ${money(300)}/unit; Fatima Ubaid & Humaira Iqbal ${money(400)}/unit) · 60-min class = 2 units · Demos / Absent / Excused / Not Conducted: unpaid`,
+      `SYB Hedayat — Teachers Salaries (${periodTitle})`,
+      `Rate: per 30-minute session at each teacher's own rate (default ${money(300)}/session; Fatima Ubaid & Humaira Iqbal ${money(400)}/session) · 60-min class = 2 sessions · Demos / Absent / Excused / Not Conducted: unpaid`,
       '',
       ...engagedRows.map(
         (r) =>
-          `${r.name}: ${r.payableClasses} classes (${unitsOf(r)} units) x ${money(rateOf(r))}/unit = ${money(salaryOf(r))}` +
-          (studentsOf(r).length
-            ? ` (${studentsOf(r).map(([n, c]) => `${n} ${c}`).join(', ')})`
+          `${r.name}: ${r.payableClasses} classes (${sessionsOf(r)} sessions) x ${money(rateOf(r))}/session = ${money(salaryOf(r))}` +
+          (studentTotalsOf(r).length
+            ? ` (${studentTotalsOf(r).map((x) => `${x.name} ${x.classes} classes/${x.sessions} sessions`).join(', ')})`
             : '')
       ),
       '',
-      `Total: ${report.totals.payableClasses} conducted/payable classes (${totalUnits} units) · ${money(totalSalary)} · ${engagedCount} engaged teachers`,
+      `Total: ${report.totals.payableClasses} conducted/payable classes (${totalSessions} sessions) · ${money(totalSalary)} · ${engagedCount} engaged teachers`,
     ];
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
@@ -142,6 +161,55 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
       /* clipboard unavailable; print/export remain */
     }
   };
+
+  // Complete per-teacher salary slip as plain text, ready to send to the
+  // teacher (e.g. WhatsApp): every conducted class date-wise with the
+  // student, per-student subtotals, then sessions x rate = total salary,
+  // and the unpaid classes with reasons.
+  const copyTeacherSlip = async (row) => {
+    const conducted = chronological(row.conductedList);
+    const notConducted = chronological(row.notConductedList);
+    const demos = chronological(row.demosList);
+    const lines = [
+      `SYB Hedayat — Salary Slip`,
+      `Teacher: ${row.name}`,
+      `Period: ${periodTitle}`,
+      `Rate: ${money(rateOf(row))} per 30-minute session (60-min class = 2 sessions)`,
+      '',
+      `Conducted classes (payable) — ${conducted.length} classes, ${sessionsOf(row)} sessions`,
+      ...conducted.map(
+        (s, i) =>
+          `${i + 1}. ${sessionLine(s)} · ${classSalarySessions(s)} session${classSalarySessions(s) > 1 ? 's' : ''} x ${money(rateOf(row))} = ${money(classSalarySessions(s) * rateOf(row))}`
+      ),
+      '',
+      'Student-wise subtotal',
+      ...studentTotalsOf(row).map(
+        (x) => `${x.name}: ${x.classes} classes, ${x.sessions} sessions = ${money(x.amount)}`
+      ),
+      '',
+      `Total: ${sessionsOf(row)} sessions x ${money(rateOf(row))} = ${money(salaryOf(row))}`,
+    ];
+    if (notConducted.length) {
+      lines.push('', `Not conducted (unpaid) — ${notConducted.length}`);
+      lines.push(...notConducted.map((s) => `${sessionLine(s)} · ${unpaidReason(s)} — unpaid`));
+    }
+    if (demos.length) {
+      lines.push('', `Demos (unpaid) — ${demos.length}`);
+      lines.push(
+        ...demos.map(
+          (d) => `${prettyDate(d.date)}${d.date ? ` (${dayName(d.date)})` : ''} · ${d.name} · ${d.time || ''} · Demo ${d.status} — unpaid`
+        )
+      );
+    }
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+    } catch {
+      /* clipboard unavailable; print/export remain */
+    }
+  };
+
+  const printTeacherSlip = (row) =>
+    printPayoutSlip(enrichSalaryRow(row), { periodLabel: periodTitle });
 
   const hasPayoutFilters = Boolean(periodMode !== 'month' || activeMonthValue !== latestDataMonth || statusFilter !== 'All' || query.trim());
   const clearPayoutFilters = () => {
@@ -178,20 +246,43 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
   };
 
   const renderBreakdown = (row) => (
-    <div className="grid grid-cols-1 gap-4 bg-pale/50 p-4 lg:grid-cols-3">
+    <div className="bg-pale/50 p-4">
+      {/* Salary slip actions for this teacher */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand/20 bg-white px-3 py-2">
+        <b className="text-xs font-bold text-brand">
+          {row.name} — Salary Slip ({periodTitle}): {row.payableClasses} classes · {sessionsOf(row)} sessions x {money(rateOf(row))}/session = {money(salaryOf(row))}
+        </b>
+        <span className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={() => copyTeacherSlip(row)}>
+            <Copy size={13} /> Copy Slip
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => printTeacherSlip(row)}>
+            <Printer size={13} /> Print Slip
+          </Button>
+        </span>
+      </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
       {/* 1. Conducted Payable Classes */}
       <div className="rounded-xl border border-line bg-white p-3">
         <div className="mb-2 flex items-center justify-between">
           <b className="text-xs font-bold text-brand">
-            Conducted Classes ({row.payableClasses})
+            Conducted Classes ({row.payableClasses}) · Showing {row.conductedList.length} of {row.payableClasses}
           </b>
           <Badge status="Conducted">Payable</Badge>
         </div>
+        {studentTotalsOf(row).length > 0 && (
+          <div className="mb-2 rounded-lg bg-mint/40 px-2.5 py-2 text-[11px] text-ink">
+            <b className="font-bold text-brand">Student-wise:</b>{' '}
+            {studentTotalsOf(row)
+              .map((x) => `${x.name} — ${x.classes} classes, ${x.sessions} sessions = ${money(x.amount)}`)
+              .join(' · ')}
+          </div>
+        )}
         {row.conductedList.length === 0 ? (
           <p className="text-[11px] text-muted">No conducted classes in this period.</p>
         ) : (
-          <div className="max-h-60 divide-y divide-line overflow-y-auto overscroll-contain">
-            {row.conductedList.map((s) => (
+          <div className="max-h-96 divide-y divide-line overflow-y-auto overscroll-contain">
+            {chronological(row.conductedList).map((s) => (
               <div key={s.id} className="flex items-center justify-between gap-2 py-2 text-xs">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -215,7 +306,7 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
                     <span>·</span>
                     <TimeTag t={s.time} compact />
                     <span>· {s.type === 'Coverup' ? 'Coverup' : 'Regular'} · {sessionDuration(s)} min</span>
-                    <span className="font-semibold text-brand">· {sessionSalaryUnits(s)} unit{sessionSalaryUnits(s) > 1 ? 's' : ''} x {money(rateOf(row))} = {money(sessionSalaryUnits(s) * rateOf(row))}</span>
+                    <span className="font-semibold text-brand">· {classSalarySessions(s)} session{classSalarySessions(s) > 1 ? 's' : ''} x {money(rateOf(row))} = {money(classSalarySessions(s) * rateOf(row))}</span>
                   </div>
                 </div>
                 <Button
@@ -231,9 +322,9 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
           </div>
         )}
         <div className="mt-2 border-t border-line pt-2 text-[11px] font-bold text-brand">
-          {row.payableClasses} classes ({unitsOf(row)} units) x {money(rateOf(row))}/unit = {money(salaryOf(row))}
+          Total: {row.payableClasses} classes · {sessionsOf(row)} sessions x {money(rateOf(row))}/session = {money(salaryOf(row))}
           {row.conductedList.some((s) => sessionDuration(s) !== 30) &&
-            ' · Longer classes count per 30 minutes (60 min = 2 units)'}
+            ' · Longer classes count per 30 minutes (60 min = 2 sessions)'}
         </div>
       </div>
 
@@ -241,15 +332,15 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
       <div className="rounded-xl border border-line bg-white p-3">
         <div className="mb-2 flex items-center justify-between">
           <b className="text-xs font-bold text-ink">
-            Not Conducted ({row.notConductedMarked})
+            Not Conducted ({row.notConductedMarked}) · Showing {row.notConductedList.length} of {row.notConductedMarked}
           </b>
           <Badge status="Unpaid">Not Payable</Badge>
         </div>
         {row.notConductedList.length === 0 ? (
           <p className="text-[11px] text-muted">No non-conducted marked classes in this period.</p>
         ) : (
-          <div className="max-h-60 divide-y divide-line overflow-y-auto overscroll-contain">
-            {row.notConductedList.map((s) => (
+          <div className="max-h-96 divide-y divide-line overflow-y-auto overscroll-contain">
+            {chronological(row.notConductedList).map((s) => (
               <div key={s.id} className="flex items-center justify-between gap-2 py-2 text-xs">
                 <div className="min-w-0">
                   <b className="block break-words font-semibold text-ink">
@@ -266,7 +357,7 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
                     )}
                   </b>
                   <div className="mt-0.5 text-[11px] text-muted">
-                    {prettyDate(s.date)}{s.date ? ` (${dayName(s.date)})` : ''} · {s.type === 'Coverup' ? 'Coverup' : 'Regular'} · Student: {s.studentMark || 'Pending'} · Teacher:{' '}
+                    {prettyDate(s.date)}{s.date ? ` (${dayName(s.date)})` : ''} · {s.time || ''} · {s.type === 'Coverup' ? 'Coverup' : 'Regular'} · {sessionDuration(s)} min · Student: {s.studentMark || 'Pending'} · Teacher:{' '}
                     {s.teacherMark || 'Pending'}
                     <span className="block font-semibold text-gold">{unpaidReason(s)} — unpaid</span>
                   </div>
@@ -289,15 +380,15 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
       <div className="rounded-xl border border-line bg-white p-3">
         <div className="mb-2 flex items-center justify-between">
           <b className="text-xs font-bold text-ink">
-            Demos Taken ({row.demosConducted})
+            Demos Taken ({row.demosConducted}) · Showing {row.demosList.length} of {row.demosConducted}
           </b>
           <KindTag item={{ kind: 'demo' }} label="Unpaid" />
         </div>
         {row.demosList.length === 0 ? (
           <p className="text-[11px] text-muted">No completed demos in this period.</p>
         ) : (
-          <div className="max-h-60 divide-y divide-line overflow-y-auto overscroll-contain">
-            {row.demosList.map((d) => (
+          <div className="max-h-96 divide-y divide-line overflow-y-auto overscroll-contain">
+            {chronological(row.demosList).map((d) => (
               <div key={d.id} className="flex items-center justify-between gap-2 py-2 text-xs">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -339,6 +430,7 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
           </div>
         )}
       </div>
+      </div>
     </div>
   );
 
@@ -347,10 +439,10 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
       <PageHeader
         eyebrow="SYB HEDAYAT · STAFF & SETTINGS"
         title="Teachers Salaries"
-        sub={`Salary is paid per 30-minute unit at each teacher's own rate (default ${money(300)}/unit; Fatima Ubaid and Humaira Iqbal ${money(400)}/unit). Every payable and non-payable class is listed date-wise per teacher, with the reason, so the salary sheet always matches attendance.`}
+        sub={`Salary is paid per 30-minute session at each teacher's own rate (default ${money(300)}/session; Fatima Ubaid and Humaira Iqbal ${money(400)}/session). Every payable and non-payable class is listed date-wise per teacher, with the reason, so the salary sheet always matches attendance.`}
         primaryAction={
           <>
-            <Button variant="soft" onClick={() => askPrompt(`Summarize teacher salaries per 30-minute unit at each teacher's own rate (default Rs 300/unit, Fatima Ubaid and Humaira Iqbal Rs 400/unit; 60-minute class = 2 units), conducted classes, unpaid demos, and punctuality for ${activeMonth || 'all time'}.`)}><Sparkles size={14} /> Ask Assistant</Button>
+            <Button variant="soft" onClick={() => askPrompt(`Summarize teacher salaries per 30-minute session at each teacher's own rate (default Rs 300/session, Fatima Ubaid and Humaira Iqbal Rs 400/session; 60-minute class = 2 sessions), conducted classes, unpaid demos, and punctuality for ${activeMonth || 'all time'}.`)}><Sparkles size={14} /> Ask Assistant</Button>
             <Button variant="primary" onClick={() => onExportReport(filteredRows, periodLabel)} disabled={filteredRows.length === 0}><ArrowDownToLine size={14} /> Export Salary Sheet</Button>
           </>
         }
@@ -363,10 +455,11 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
               variant="secondary"
               disabled={filteredRows.length === 0}
               onClick={() => {
-                if (filteredRows.length === 1) printPayoutSlip(enrichSalaryRow(filteredRows[0]), { periodLabel });
-                else printPayoutSlip(enrichSalaryRow(filteredRows[0]), { periodLabel: `${periodLabel} · first slip (${filteredRows.length} teachers in the list)` });
+                const target =
+                  filteredRows.find((r) => r.id === expandedId) || filteredRows[0];
+                if (target) printTeacherSlip(target);
               }}
-              title="Print payout slip (first filtered teacher; select one teacher to print theirs)"
+              title="Print salary slip (expanded teacher, or first in the list; open a teacher's Details to print theirs)"
             >
               <Printer size={14} /> Print Slip
             </Button>
@@ -378,7 +471,7 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
       <div className="flex items-start gap-2.5 rounded-xl border border-brand/20 bg-mint/50 px-4 py-3 text-xs text-ink">
         <ShieldCheck size={16} className="mt-0.5 shrink-0 text-brand" />
         <div className="min-w-0 flex-1 leading-relaxed">
-          <b className="font-bold text-brand">Salary Rule — per 30-minute unit at each teacher's own rate</b> (default {money(300)}/unit; Fatima Ubaid and Humaira Iqbal {money(400)}/unit; a 60-minute class counts as 2 units): Teachers are paid only for{' '}
+          <b className="font-bold text-brand">Salary Rule — per 30-minute session at each teacher's own rate</b> (default {money(300)}/session; Fatima Ubaid and Humaira Iqbal {money(400)}/session; a 60-minute class counts as 2 sessions): Teachers are paid only for{' '}
           <b>conducted regular and coverup classes</b> (both student and teacher present, class conducted).
           Teacher attendance alone does not count as payable, <b>demos are tracked as unpaid</b>, and
           teacher attendance is used to measure punctuality and progress.
@@ -404,7 +497,7 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
         <StatCard
           label="Total Salary Payable"
           value={money(totalSalary)}
-          delta={`${report.totals.payableClasses} classes · ${totalUnits} units at each teacher's rate`}
+          delta={`${report.totals.payableClasses} classes · ${totalSessions} sessions at each teacher's rate`}
           icon={Wallet}
           tint="mint"
         />
@@ -520,11 +613,11 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
                           <div className="mt-0.5 break-words text-[11px] text-muted">{row.teacherObj.subjects}</div>
                         ) : null}
                         <div className="mt-1 text-xs font-bold text-brand">
-                          {row.payableClasses} classes ({unitsOf(row)} units) x {money(rateOf(row))}/unit = {money(salaryOf(row))}
+                          {row.payableClasses} classes ({sessionsOf(row)} sessions) x {money(rateOf(row))}/session = {money(salaryOf(row))}
                         </div>
-                        {studentsOf(row).length > 0 && (
+                        {studentTotalsOf(row).length > 0 && (
                           <div className="mt-0.5 break-words text-[11px] text-muted">
-                            {studentsOf(row).map(([n, c]) => `${n} (${c})`).join(' · ')}
+                            {studentTotalsOf(row).map((x) => `${x.name} (${x.classes} classes/${x.sessions} sessions)`).join(' · ')}
                           </div>
                         )}
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -624,10 +717,10 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
                                 ({row.conductedRegular} reg · {row.conductedCoverup} cov)
                               </span>
                             </div>
-                            <div className="text-[11px] font-bold text-brand">{unitsOf(row)} units x {money(rateOf(row))} = {money(salaryOf(row))}</div>
-                            {studentsOf(row).length > 0 && (
+                            <div className="text-[11px] font-bold text-brand">{sessionsOf(row)} sessions x {money(rateOf(row))} = {money(salaryOf(row))}</div>
+                            {studentTotalsOf(row).length > 0 && (
                               <div className="break-words text-[10px] text-muted">
-                                {studentsOf(row).map(([n, c]) => `${n} (${c})`).join(' · ')}
+                                {studentTotalsOf(row).map((x) => `${x.name} (${x.classes} classes/${x.sessions} sessions)`).join(' · ')}
                               </div>
                             )}
                           </td>
