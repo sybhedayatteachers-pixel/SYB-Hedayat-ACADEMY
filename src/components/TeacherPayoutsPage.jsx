@@ -7,6 +7,8 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
+  Wallet,
   Pencil,
   Printer,
   Search,
@@ -23,7 +25,42 @@ import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, S
 import { KindTag } from './KindTag.jsx';
 import { EntityHover } from './EntityHover.jsx';
 
+// Salary rule (user-confirmed): 300 per conducted class. Demos, absent,
+// excused and not-conducted classes are unpaid. Duration is shown in the
+// detail for transparency but does not change the per-class amount.
+export const SALARY_RATE_PER_CLASS = 300;
+const money = (n) => `Rs ${Number(n || 0).toLocaleString('en-PK')}`;
+const salaryOf = (row) => (row?.payableClasses || 0) * SALARY_RATE_PER_CLASS;
+const dayName = (iso) => {
+  const d = new Date(`${iso}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-GB', { weekday: 'short' });
+};
+const sessionDuration = (s) => {
+  const d = Number(s?.duration);
+  return Number.isFinite(d) && d > 0 ? d : 30;
+};
+// Why a marked class is NOT payable — shown verbatim in the detail so the
+// calendar and the salary sheet can never disagree silently.
+const unpaidReason = (s) => {
+  if (s?.teacherMark === 'Absent') return 'Teacher Absent — class not conducted';
+  if (s?.teacherMark === 'Excused') return 'Teacher Excused — class not conducted';
+  if (s?.studentMark === 'Absent') return 'Student Absent — class not conducted';
+  if (s?.studentMark === 'Excused') return 'Student Excused — class not conducted';
+  if (s?.studentMark === 'Present' && s?.teacherMark === 'Present' && s?.conducted === false)
+    return 'Both Present but marked Not Conducted';
+  return 'Not conducted';
+};
+const studentsOf = (row) => {
+  const map = new Map();
+  for (const s of row?.conductedList || []) {
+    const name = sessionStudentName(s);
+    map.set(name, (map.get(name) || 0) + 1);
+  }
+  return [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+};
+
 const PAYOUT_SORTS = [
+  { key: 'salary', label: 'Salary Amount', type: 'number', defaultDir: 'desc', getValue: (r) => salaryOf(r) },
   { key: 'payableClasses', label: 'Conducted (Payable)', type: 'number', defaultDir: 'desc', getValue: (r) => r.payableClasses },
   { key: 'demosConducted', label: 'Demos (Unpaid)', type: 'number', defaultDir: 'desc', getValue: (r) => r.demosConducted },
   { key: 'punctualityRate', label: 'Punctuality %', type: 'number', defaultDir: 'desc', getValue: (r) => r.punctualityRate ?? -1 },
@@ -33,15 +70,24 @@ const PAYOUT_SORTS = [
 
 export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQuickView, askPrompt }) {
   const currentMonth = todayISO().slice(0, 7);
+  const latestDataMonth = useMemo(() => {
+    const months = (data?.sessions || [])
+      .map((s) => (s.date || '').slice(0, 7))
+      .filter((m) => /^\d{4}-\d{2}$/.test(m) && m <= currentMonth)
+      .sort();
+    return months.length ? months[months.length - 1] : currentMonth;
+  }, [data, currentMonth]);
   const [periodMode, setPeriodMode] = useState('month');
-  const [month, setMonth] = useState(currentMonth);
+  const [month, setMonth] = useState(null);
+  const activeMonthValue = month || latestDataMonth;
+  const [showZero, setShowZero] = useState(false);
   const [statusFilter, setStatusFilter] = useState('All');
   const [query, setQuery] = useState('');
   const [expandedId, setExpandedId] = useState(null);
   const [sort, setSort] = useState({ key: 'payableClasses', dir: 'desc' });
 
-  const activeMonth = periodMode === 'month' ? month : '';
-  const periodLabel = periodMode === 'month' ? month : 'all-time';
+  const activeMonth = periodMode === 'month' ? activeMonthValue : '';
+  const periodLabel = periodMode === 'month' ? activeMonthValue : 'all-time';
 
   const report = useMemo(
     () => getTeacherPayoutReport(data, { month: activeMonth }),
@@ -65,10 +111,39 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
     );
   }, [report.rows, statusFilter, query, sort]);
 
-  const hasPayoutFilters = Boolean(periodMode !== 'month' || month !== currentMonth || statusFilter !== 'All' || query.trim());
+  const engagedRows = filteredRows.filter((r) => r.payableClasses > 0);
+  const zeroRows = filteredRows.filter((r) => r.payableClasses === 0);
+  const visibleRows = showZero ? filteredRows : engagedRows;
+  const totalSalary = report.totals.payableClasses * SALARY_RATE_PER_CLASS;
+  const engagedCount = report.rows.filter((r) => r.payableClasses > 0).length;
+
+  const copySalarySummary = async () => {
+    const lines = [
+      `SYB Hedayat — Teachers Salaries (${periodLabel})`,
+      `Rate: ${money(SALARY_RATE_PER_CLASS)} per conducted class · Demos / Absent / Excused / Not Conducted: unpaid`,
+      '',
+      ...engagedRows.map(
+        (r) =>
+          `${r.name}: ${r.payableClasses} classes x ${money(SALARY_RATE_PER_CLASS)} = ${money(salaryOf(r))}` +
+          (studentsOf(r).length
+            ? ` (${studentsOf(r).map(([n, c]) => `${n} ${c}`).join(', ')})`
+            : '')
+      ),
+      '',
+      `Total: ${report.totals.payableClasses} conducted/payable classes · ${money(totalSalary)} · ${engagedCount} engaged teachers`,
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+    } catch {
+      /* clipboard unavailable; print/export remain */
+    }
+  };
+
+  const hasPayoutFilters = Boolean(periodMode !== 'month' || activeMonthValue !== latestDataMonth || statusFilter !== 'All' || query.trim());
   const clearPayoutFilters = () => {
     setPeriodMode('month');
-    setMonth(currentMonth);
+    setMonth(null);
+    setShowZero(false);
     setStatusFilter('All');
     setQuery('');
   };
@@ -132,9 +207,11 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
                     {s.type === 'Coverup' && <KindTag item={s} />}
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
-                    <span>{prettyDate(s.date)}</span>
+                    <span>{prettyDate(s.date)}{s.date ? ` (${dayName(s.date)})` : ''}</span>
                     <span>·</span>
                     <TimeTag t={s.time} compact />
+                    <span>· {s.type === 'Coverup' ? 'Coverup' : 'Regular'} · {sessionDuration(s)} min</span>
+                    <span className="font-semibold text-brand">· {money(SALARY_RATE_PER_CLASS)}</span>
                   </div>
                 </div>
                 <Button
@@ -149,6 +226,11 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
             ))}
           </div>
         )}
+        <div className="mt-2 border-t border-line pt-2 text-[11px] font-bold text-brand">
+          {row.payableClasses} classes x {money(SALARY_RATE_PER_CLASS)} = {money(salaryOf(row))}
+          {row.conductedList.some((s) => sessionDuration(s) !== 30) &&
+            ' · Includes longer-duration classes, paid per class'}
+        </div>
       </div>
 
       {/* 2. Non-Conducted Classes (Unpaid) */}
@@ -180,11 +262,9 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
                     )}
                   </b>
                   <div className="mt-0.5 text-[11px] text-muted">
-                    {prettyDate(s.date)} · Student: {s.studentMark || 'Pending'} · Teacher:{' '}
+                    {prettyDate(s.date)}{s.date ? ` (${dayName(s.date)})` : ''} · {s.type === 'Coverup' ? 'Coverup' : 'Regular'} · Student: {s.studentMark || 'Pending'} · Teacher:{' '}
                     {s.teacherMark || 'Pending'}
-                    {s.studentMark === 'Present' && s.teacherMark === 'Present' && s.conducted === false
-                      ? ' · Marked not conducted'
-                      : ''}
+                    <span className="block font-semibold text-gold">{unpaidReason(s)} — unpaid</span>
                   </div>
                 </div>
                 <Button
@@ -233,7 +313,7 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
                     <Badge status={d.status}>{d.status}</Badge>
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
-                    <span>{prettyDate(d.date)}</span>
+                    <span>{prettyDate(d.date)}{d.date ? ` (${dayName(d.date)})` : ''} · Demo — unpaid</span>
                     {d.time && (
                       <>
                         <span>·</span>
@@ -261,17 +341,20 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="PAYOUTS & PUNCTUALITY"
-        title="Teacher Payouts"
-        sub="Pay is based strictly on conducted regular & coverup classes. Demos are tracked as unpaid, and teacher attendance tracks punctuality."
+        eyebrow="SYB HEDAYAT · STAFF & SETTINGS"
+        title="Teachers Salaries"
+        sub={`Salary is ${money(SALARY_RATE_PER_CLASS)} per conducted regular or coverup class. Every payable and non-payable class is listed date-wise per teacher, with the reason, so the salary sheet always matches attendance.`}
         primaryAction={
           <>
-            <Button variant="soft" onClick={() => askPrompt(`Summarize teacher payouts, conducted classes, unpaid demos, and punctuality for ${activeMonth || 'all time'}.`)}><Sparkles size={14} /> Ask Assistant</Button>
-            <Button variant="primary" onClick={() => onExportReport(filteredRows, periodLabel)} disabled={filteredRows.length === 0}><ArrowDownToLine size={14} /> Export Payout Sheet</Button>
+            <Button variant="soft" onClick={() => askPrompt(`Summarize teacher salaries at Rs 300 per conducted class, conducted classes, unpaid demos, and punctuality for ${activeMonth || 'all time'}.`)}><Sparkles size={14} /> Ask Assistant</Button>
+            <Button variant="primary" onClick={() => onExportReport(filteredRows, periodLabel)} disabled={filteredRows.length === 0}><ArrowDownToLine size={14} /> Export Salary Sheet</Button>
           </>
         }
         action={
           <>
+            <Button variant="secondary" onClick={copySalarySummary} disabled={engagedRows.length === 0}>
+              <Copy size={14} /> Copy Summary
+            </Button>
             <Button
               variant="secondary"
               disabled={filteredRows.length === 0}
@@ -291,7 +374,7 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
       <div className="flex items-start gap-2.5 rounded-xl border border-brand/20 bg-mint/50 px-4 py-3 text-xs text-ink">
         <ShieldCheck size={16} className="mt-0.5 shrink-0 text-brand" />
         <div className="min-w-0 flex-1 leading-relaxed">
-          <b className="font-bold text-brand">Payout &amp; Tracking Rule:</b> Teachers are paid only for{' '}
+          <b className="font-bold text-brand">Salary Rule — {money(SALARY_RATE_PER_CLASS)} per class:</b> Teachers are paid only for{' '}
           <b>conducted regular and coverup classes</b> (both student and teacher present, class conducted).
           Teacher attendance alone does not count as payable, <b>demos are tracked as unpaid</b>, and
           teacher attendance is used to measure punctuality and progress.
@@ -315,18 +398,18 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
           tint="gold"
         />
         <StatCard
-          label="Demos Taken (Unpaid)"
-          value={report.totals.demosConducted}
-          delta={`${report.totals.demosScheduled} upcoming scheduled`}
-          icon={Video}
-          tint="blue"
+          label="Total Salary Payable"
+          value={money(totalSalary)}
+          delta={`${report.totals.payableClasses} classes x ${money(SALARY_RATE_PER_CLASS)}`}
+          icon={Wallet}
+          tint="mint"
         />
         <StatCard
-          label="Teacher Punctuality"
-          value={report.totals.avgPunctualityRate != null ? `${report.totals.avgPunctualityRate}%` : '—'}
-          delta={`${report.totals.teacherPresent} Present · ${report.totals.teacherAbsent} Absent · ${report.totals.teacherExcused} Excused`}
-          icon={Clock}
-          tint={report.totals.avgPunctualityRate != null && report.totals.avgPunctualityRate < 85 ? 'rose' : 'mint'}
+          label="Engaged Teachers"
+          value={engagedCount}
+          delta={`${report.rows.length} teachers on roster · ${report.totals.demosConducted} demos unpaid`}
+          icon={Video}
+          tint="blue"
         />
       </div>
 
@@ -358,8 +441,8 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
             {periodMode === 'month' && (
               <input
                 type="month"
-                value={month}
-                onChange={(e) => setMonth(e.target.value || currentMonth)}
+                value={activeMonthValue}
+                onChange={(e) => setMonth(e.target.value || latestDataMonth)}
                 className="h-8 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink outline-0"
               />
             )}
@@ -381,6 +464,11 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {zeroRows.length > 0 && (
+              <Button size="sm" variant="secondary" onClick={() => setShowZero((v) => !v)}>
+                {showZero ? 'Hide' : 'Show'} zero-payable teachers ({zeroRows.length})
+              </Button>
+            )}
             <div className="order-last ml-auto flex h-8 items-center gap-2 rounded-lg border border-line bg-pale px-2.5 max-sm:ml-0 max-sm:w-full">
               <Search size={13} className="text-muted" />
               <input
@@ -399,17 +487,17 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
           </div>
         </div>
 
-        {filteredRows.length === 0 ? (
+        {visibleRows.length === 0 ? (
           <EmptyState
             icon={BookOpen}
-            title="No matching teachers"
-            sub="Adjust your search or status filter to view teacher payouts and punctuality."
+            title="No payable classes in this period"
+            sub="Adjust the month or search, or show zero-payable teachers to see the full roster."
           />
         ) : (
           <>
             {/* Keep payout details in cards until all report columns fit comfortably. */}
             <div className="divide-y divide-line xl:hidden">
-              {filteredRows.map((row) => {
+              {visibleRows.map((row) => {
                 const isOpen = expandedId === row.id;
                 return (
                   <div key={row.id} className="p-4">
@@ -427,6 +515,14 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
                         {row.teacherObj?.subjects ? (
                           <div className="mt-0.5 break-words text-[11px] text-muted">{row.teacherObj.subjects}</div>
                         ) : null}
+                        <div className="mt-1 text-xs font-bold text-brand">
+                          {row.payableClasses} classes x {money(SALARY_RATE_PER_CLASS)} = {money(salaryOf(row))}
+                        </div>
+                        {studentsOf(row).length > 0 && (
+                          <div className="mt-0.5 break-words text-[11px] text-muted">
+                            {studentsOf(row).map(([n, c]) => `${n} (${c})`).join(' · ')}
+                          </div>
+                        )}
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
                           <Badge status={row.status}>{row.status}</Badge>
                           {row.punctualityRate != null && (
@@ -490,7 +586,7 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {filteredRows.map((row) => {
+                  {visibleRows.map((row) => {
                     const isOpen = expandedId === row.id;
                     return (
                       <React.Fragment key={row.id}>
@@ -524,6 +620,12 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
                                 ({row.conductedRegular} reg · {row.conductedCoverup} cov)
                               </span>
                             </div>
+                            <div className="text-[11px] font-bold text-brand">= {money(salaryOf(row))}</div>
+                            {studentsOf(row).length > 0 && (
+                              <div className="break-words text-[10px] text-muted">
+                                {studentsOf(row).map(([n, c]) => `${n} (${c})`).join(' · ')}
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-3 align-middle">
                             <b className="font-semibold text-ink">{row.notConductedMarked}</b>

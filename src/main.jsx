@@ -3394,6 +3394,9 @@ function App() {
       Teacher: r.name,
       Status: r.status,
       'Conducted Classes (Payable)': r.payableClasses,
+      'Rate per Class (Rs)': 300,
+      'Salary Amount (Rs)': r.payableClasses * 300,
+      Students: [...(r.conductedList || []).reduce((m, x) => m.set(x.name || x.studentName || x.student || 'Student', (m.get(x.name || x.studentName || x.student || 'Student') || 0) + 1), new Map())].map(([n, c]) => `${n} (${c})`).join(', '),
       'Regular Conducted': r.conductedRegular,
       'Coverup Conducted': r.conductedCoverup,
       'Not Conducted (Unpaid)': r.notConductedMarked,
@@ -3407,8 +3410,8 @@ function App() {
     }));
     const ws = XLSX.utils.json_to_sheet(sheetRows);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Teacher Payouts');
-    XLSX.writeFile(wb, `SYB-teacher-payouts-${periodLabel}.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, 'Teachers Salaries');
+    XLSX.writeFile(wb, `SYB-teachers-salaries-${periodLabel}.xlsx`);
   }
 
   async function exportRescheduleTrackRecord(historyRows) {

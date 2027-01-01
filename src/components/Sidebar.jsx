@@ -105,7 +105,7 @@ const Sidebar = memo(function Sidebar({
                           <span className={`absolute -right-1 -top-1 hidden size-2 rounded-full ring-2 ring-white lg:block ${badge.dot}`} aria-hidden="true" />
                         )}
                       </span>
-                      <span className={`min-w-0 flex-1 break-words ${collapsed ? 'lg:hidden' : ''}`}>{label}</span>
+                      <span className={`min-w-0 flex-1 break-words ${collapsed ? 'lg:hidden' : ''}`}>{label === 'Teacher Payouts' ? 'Teachers Salaries' : label}</span>
                       {badge && (
                         <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badge.cls} ${collapsed ? 'lg:hidden' : ''}`}>{badge.val}</span>
                       )}
