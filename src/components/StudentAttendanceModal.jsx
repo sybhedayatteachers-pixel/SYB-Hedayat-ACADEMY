@@ -37,6 +37,11 @@ const CELL_STYLES = {
   present: 'border-brand/35 bg-mint/75 text-brand hover:border-brand',
   absent: 'border-danger/35 bg-danger/10 text-danger hover:border-danger',
   excused: 'border-gold/35 bg-[#f7f1e5] text-gold hover:border-gold',
+  // Class did not happen (teacher absent/excused or marked not conducted):
+  // violet, distinct from Present green / Absent red / Excused gold.
+  'not-conducted': 'border-[#8b7bb8]/45 bg-[#efeafd] text-[#5b4a8a] hover:border-[#8b7bb8]',
+  'teacher-absent': 'border-[#8b7bb8]/45 bg-[#efeafd] text-[#5b4a8a] hover:border-[#8b7bb8]',
+  'teacher-excused': 'border-[#8b7bb8]/45 bg-[#efeafd] text-[#5b4a8a] hover:border-[#8b7bb8]',
   'coverup-done': 'border-brand-2/40 bg-[#edf2f2] text-brand-2 hover:border-brand-2',
   'coverup-scheduled': 'border-brand-2/35 border-dashed bg-[#edf2f2]/80 text-brand-2 hover:border-brand-2',
   'coverup-missed': 'border-danger/35 bg-danger/10 text-danger hover:border-danger',
@@ -50,6 +55,9 @@ const CELL_TAG = {
   present: 'Present',
   absent: 'Absent',
   excused: 'Excused',
+  'not-conducted': 'Not Conducted',
+  'teacher-absent': 'Teacher Absent',
+  'teacher-excused': 'Teacher Excused',
   'coverup-done': 'Coverup ✓',
   'coverup-scheduled': 'Coverup',
   'coverup-missed': 'CU Missed',
@@ -354,6 +362,11 @@ export function StudentAttendanceModal({
             <span className="rounded-lg border border-gold/25 bg-[#f7f1e5] px-2.5 py-1 text-gold">
               {calendar.summary.excused} Excused
             </span>
+            {(calendar.summary.notConducted || 0) > 0 && (
+              <span className="rounded-lg border border-[#8b7bb8]/30 bg-[#efeafd] px-2.5 py-1 text-[#5b4a8a]">
+                {calendar.summary.notConducted} Not Conducted
+              </span>
+            )}
             <span className="rounded-lg border border-brand-2/20 bg-[#edf2f2] px-2.5 py-1 text-brand-2">
               {calendar.summary.coverups} Coverup
             </span>
@@ -453,6 +466,9 @@ export function StudentAttendanceModal({
                 <i className="size-2.5 rounded-xs border border-gold/40 bg-[#f7f1e5]" /> Excused
               </span>
               <span className="inline-flex items-center gap-1">
+                <i className="size-2.5 rounded-xs border border-[#8b7bb8]/50 bg-[#efeafd]" /> Not Conducted
+              </span>
+              <span className="inline-flex items-center gap-1">
                 <i className="size-2.5 rounded-xs border border-brand-2/40 bg-[#edf2f2]" /> Coverup
               </span>
               <span className="inline-flex items-center gap-1">
@@ -526,12 +542,22 @@ export function StudentAttendanceModal({
                                 status={
                                   conducted
                                     ? 'Conducted'
-                                    : sess.studentMark || (sess.template ? 'Scheduled' : sess.status)
+                                    : (sess.studentMark === 'Present' && (isSessionDue(sess) || ['Absent', 'Excused'].includes(sess.teacherMark))) ||
+                                        (!sess.studentMark &&
+                                          ['Absent', 'Excused'].includes(sess.teacherMark))
+                                      ? 'Pending'
+                                      : sess.studentMark ||
+                                        (sess.template ? 'Scheduled' : sess.status)
                                 }
                               >
                                 {conducted
                                   ? 'Class Happened'
-                                  : sess.studentMark || (sess.template ? 'Scheduled' : sess.status || 'Pending')}
+                                  : (sess.studentMark === 'Present' && (isSessionDue(sess) || ['Absent', 'Excused'].includes(sess.teacherMark))) ||
+                                      (!sess.studentMark &&
+                                        ['Absent', 'Excused'].includes(sess.teacherMark))
+                                    ? 'Not Conducted'
+                                    : sess.studentMark ||
+                                      (sess.template ? 'Scheduled' : sess.status || 'Pending')}
                               </Badge>
                             </div>
                             <div className="pt-1 text-xs text-ink">

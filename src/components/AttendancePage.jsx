@@ -186,12 +186,15 @@ export function AttendancePage({
         a.total++;
         const st = combinedState(r);
         if (st === 'Present') a.present++;
-        else if (st === 'Absent') a.absent++;
-        else if (st === 'Excused') a.excused++;
+        else if (r.studentMark === 'Absent') a.absent++;
+        else if (r.studentMark === 'Excused') a.excused++;
+        // Both marks in but class not conducted (teacher absent/excused or
+        // marked not conducted): not Present, and not Pending either.
+        else if (st === 'Not Conducted' || (r.studentMark && r.teacherMark)) a.notConducted++;
         else a.pending++;
         return a;
       },
-      { total: 0, present: 0, absent: 0, excused: 0, pending: 0 }
+      { total: 0, present: 0, absent: 0, excused: 0, notConducted: 0, pending: 0 }
     );
 
   const filterRows = (rows) =>
@@ -565,12 +568,13 @@ export function AttendancePage({
                 </span>
                 <span className="text-[10px] font-medium text-muted">Selected date</span>
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                 {[
                   { label: 'Total Classes', value: stats.total, tone: 'border-brand/20 bg-[#edf2f2] text-brand-2', dot: 'bg-brand-2' },
                   { label: 'Present', value: stats.present, tone: 'border-brand/30 bg-mint/70 text-brand', dot: 'bg-brand' },
                   { label: 'Absent', value: stats.absent, tone: 'border-danger/25 bg-danger/10 text-danger', dot: 'bg-danger' },
                   { label: 'Excused', value: stats.excused, tone: 'border-gold/30 bg-[#fdf4e4] text-gold', dot: 'bg-gold' },
+                  { label: 'Not Conducted', value: stats.notConducted, tone: 'border-[#8b7bb8]/45 bg-[#efeafd] text-[#5b4a8a]', dot: 'bg-[#8b7bb8]' },
                   { label: 'Pending', value: stats.pending, tone: 'border-line bg-pale text-muted', dot: 'bg-muted' },
                 ].map((item) => (
                   <div key={item.label} className={`rounded-xl border px-3 py-2.5 ${item.tone}`}>
@@ -588,7 +592,7 @@ export function AttendancePage({
                   <span className="font-semibold text-ink">
                     {stats.pending === 0
                       ? 'All classes marked ✓'
-                      : `${stats.present + stats.absent + stats.excused} of ${stats.total} marked · ${stats.pending} pending`}
+                      : `${stats.present + stats.absent + stats.excused + stats.notConducted} of ${stats.total} marked · ${stats.pending} pending`}
                   </span>
                   {stats.pending > 0 && canEdit && (
                     <Button
@@ -1011,6 +1015,7 @@ export function AttendancePage({
                   <div className="flex flex-wrap gap-2 text-xs font-medium">
                     <span className="text-brand">{t.present}P</span>
                     <span className="text-danger">{t.absent}A</span>
+                    {t.notConducted > 0 && <span className="text-[#5b4a8a]">{t.notConducted} Not Conducted</span>}
                     <span className="text-gold">{t.pending} Pending</span>
                   </div>
                   <small className="flex items-center justify-between gap-2 text-[11px] text-muted">
