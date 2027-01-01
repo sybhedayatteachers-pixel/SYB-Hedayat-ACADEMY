@@ -50,6 +50,7 @@ import {
   X,
 } from 'lucide-react';
 import './style.css';
+import { enrichSalaryRow } from './components/salaryRates.jsx';
 import { seed } from './seedData.js';
 import {
   CONFIG,
@@ -3394,8 +3395,9 @@ function App() {
       Teacher: r.name,
       Status: r.status,
       'Conducted Classes (Payable)': r.payableClasses,
-      'Rate per Class (Rs)': 300,
-      'Salary Amount (Rs)': r.payableClasses * 300,
+      'Payable Units (30-min)': enrichSalaryRow(r).salaryUnits,
+      'Rate per 30-min Unit (Rs)': enrichSalaryRow(r).salaryRate,
+      'Salary Amount (Rs)': enrichSalaryRow(r).salaryAmount,
       Students: [...(r.conductedList || []).reduce((m, x) => m.set(x.name || x.studentName || x.student || 'Student', (m.get(x.name || x.studentName || x.student || 'Student') || 0) + 1), new Map())].map(([n, c]) => `${n} (${c})`).join(', '),
       'Regular Conducted': r.conductedRegular,
       'Coverup Conducted': r.conductedCoverup,
