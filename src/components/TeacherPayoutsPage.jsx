@@ -17,11 +17,11 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { normalize, prettyDate, todayISO } from '../lib/constants.js';
+import { normalize, todayISO } from '../lib/constants.js';
 import { sortItems, toggleSortState } from '../lib/sorting.js';
 import { getTeacherPayoutReport, sessionStudentName } from '../lib/syncEngine.js';
 import { printPayoutSlip } from '../lib/printDocs.js';
-import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, StatCard, TimeTag } from './ui.jsx';
+import { Badge, Button, Card, EmptyState, PageHeader, SortControl, SortableTh, StatCard } from './ui.jsx';
 import { KindTag } from './KindTag.jsx';
 import { EntityHover } from './EntityHover.jsx';
 import { classSalarySessions, enrichSalaryRow, rowSalaryAmount, rowSalarySessions, teacherSalaryRate } from './salaryRates.jsx';
@@ -74,8 +74,38 @@ const chronological = (list) =>
   [...(list || [])].sort(
     (a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || '')
   );
-const sessionLine = (s) =>
-  `${prettyDate(s.date)}${s.date ? ` (${dayName(s.date)})` : ''} · ${sessionStudentName(s)} · ${s.time || ''} · ${s.type === 'Coverup' ? 'Coverup' : 'Regular'} · ${sessionDuration(s)} min`;
+// Compact one-line forms (screen detail, copy slip): "21 Dec Mon ·
+// Malika Arif · 9:00 PM · 60m · 2 sess · Rs 600" — all info, one line.
+const shortDate = (iso) => {
+  const d = new Date(`${iso}T00:00:00`);
+  return Number.isNaN(d.getTime())
+    ? iso || ''
+    : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${dayName(iso)}`;
+};
+const fmtTime = (time) => {
+  const m = String(time || '').match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return time || '';
+  const h = Number(m[1]);
+  return `${h % 12 || 12}:${m[2]} ${h >= 12 ? 'PM' : 'AM'}`;
+};
+const unpaidShort = (s) => {
+  if (s?.teacherMark === 'Absent') return 'Teacher Absent';
+  if (s?.teacherMark === 'Excused') return 'Teacher Excused';
+  if (s?.studentMark === 'Absent') return 'Student Absent';
+  if (s?.studentMark === 'Excused') return 'Student Excused';
+  if (s?.studentMark === 'Present' && s?.teacherMark === 'Present' && s?.conducted === false)
+    return 'Both Present, Not Conducted';
+  return 'Not Conducted';
+};
+const groupByReason = (list) => {
+  const map = new Map();
+  for (const s of list || []) {
+    const key = unpaidShort(s);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(s);
+  }
+  return [...map.entries()];
+};
 
 const PAYOUT_SORTS = [
   { key: 'salary', label: 'Salary Amount', type: 'number', defaultDir: 'desc', getValue: (r) => salaryOf(r) },
@@ -171,36 +201,30 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
     const notConducted = chronological(row.notConductedList);
     const demos = chronological(row.demosList);
     const lines = [
-      `SYB Hedayat — Salary Slip`,
-      `Teacher: ${row.name}`,
-      `Period: ${periodTitle}`,
-      `Rate: ${money(rateOf(row))} per 30-minute session (60-min class = 2 sessions)`,
+      `SYB Hedayat — Salary Slip · ${row.name} · ${periodTitle}`,
+      `Rate ${money(rateOf(row))}/30-min session (60m = 2 sessions) · ${conducted.length} classes · ${sessionsOf(row)} sessions · Total ${money(salaryOf(row))}`,
+      `Students: ${studentTotalsOf(row).map((x) => `${x.name} ${x.classes} cls/${x.sessions} sess ${money(x.amount)}`).join(' · ')}`,
       '',
-      `Conducted classes (payable) — ${conducted.length} classes, ${sessionsOf(row)} sessions`,
+      `Conducted (payable) ${conducted.length}/${conducted.length}:`,
       ...conducted.map(
-        (s, i) =>
-          `${i + 1}. ${sessionLine(s)} · ${classSalarySessions(s)} session${classSalarySessions(s) > 1 ? 's' : ''} x ${money(rateOf(row))} = ${money(classSalarySessions(s) * rateOf(row))}`
-      ),
-      '',
-      'Student-wise subtotal',
-      ...studentTotalsOf(row).map(
-        (x) => `${x.name}: ${x.classes} classes, ${x.sessions} sessions = ${money(x.amount)}`
+        (s) =>
+          `${shortDate(s.date)} · ${sessionStudentName(s)} · ${fmtTime(s.time)} · ${s.type === 'Coverup' ? 'Cov' : 'Reg'} ${sessionDuration(s)}m · ${classSalarySessions(s)} sess · ${money(classSalarySessions(s) * rateOf(row))}`
       ),
       '',
       `Total: ${sessionsOf(row)} sessions x ${money(rateOf(row))} = ${money(salaryOf(row))}`,
     ];
     if (notConducted.length) {
-      lines.push('', `Not conducted (unpaid) — ${notConducted.length}`);
-      lines.push(...notConducted.map((s) => `${sessionLine(s)} · ${unpaidReason(s)} — unpaid`));
+      lines.push('', `Not conducted (unpaid) ${notConducted.length}:`);
+      for (const [reason, list] of groupByReason(notConducted))
+        lines.push(
+          `${reason} (${list.length}): ${list.map((s) => `${shortDate(s.date)} ${sessionStudentName(s)} ${fmtTime(s.time)}`).join(' · ')}`
+        );
     }
-    if (demos.length) {
-      lines.push('', `Demos (unpaid) — ${demos.length}`);
+    if (demos.length)
       lines.push(
-        ...demos.map(
-          (d) => `${prettyDate(d.date)}${d.date ? ` (${dayName(d.date)})` : ''} · ${d.name} · ${d.time || ''} · Demo ${d.status} — unpaid`
-        )
+        '',
+        `Demos (unpaid) ${demos.length}: ${demos.map((d) => `${shortDate(d.date)} ${d.name} ${fmtTime(d.time)} ${d.status}`).join(' · ')}`
       );
-    }
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
     } catch {
@@ -245,194 +269,158 @@ export function TeacherPayoutsPage({ data, go, setModal, onExportReport, onOpenQ
     go('Demos', { selected: demo });
   };
 
-  const renderBreakdown = (row) => (
-    <div className="bg-pale/50 p-4">
-      {/* Salary slip actions for this teacher */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand/20 bg-white px-3 py-2">
-        <b className="text-xs font-bold text-brand">
-          {row.name} — Salary Slip ({periodTitle}): {row.payableClasses} classes · {sessionsOf(row)} sessions x {money(rateOf(row))}/session = {money(salaryOf(row))}
-        </b>
-        <span className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="secondary" onClick={() => copyTeacherSlip(row)}>
-            <Copy size={13} /> Copy Slip
-          </Button>
-          <Button size="sm" variant="secondary" onClick={() => printTeacherSlip(row)}>
-            <Printer size={13} /> Print Slip
-          </Button>
-        </span>
-      </div>
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-      {/* 1. Conducted Payable Classes */}
-      <div className="rounded-xl border border-line bg-white p-3">
-        <div className="mb-2 flex items-center justify-between">
-          <b className="text-xs font-bold text-brand">
-            Conducted Classes ({row.payableClasses}) · Showing {row.conductedList.length} of {row.payableClasses}
+  const renderBreakdown = (row) => {
+    const conducted = chronological(row.conductedList);
+    const notConducted = chronological(row.notConductedList);
+    const demos = chronological(row.demosList);
+    const editBtn = (table, record, label) => (
+      <button
+        type="button"
+        onClick={() => setModal({ type: 'record', table, record })}
+        aria-label={label}
+        className="shrink-0 rounded p-1 text-muted hover:text-brand"
+      >
+        <Pencil size={11} />
+      </button>
+    );
+    const studentBtn = (s) =>
+      go ? (
+        <button
+          type="button"
+          onClick={() => openStudent(s)}
+          className="font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
+        >
+          {sessionStudentName(s)}
+        </button>
+      ) : (
+        <b className="font-semibold text-ink">{sessionStudentName(s)}</b>
+      );
+    return (
+      <div className="bg-pale/50 p-2">
+        {/* One-line header: total formula + slip actions */}
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg border border-brand/20 bg-white px-2 py-1">
+          <b className="min-w-0 text-[11px] font-bold leading-tight text-brand">
+            {row.name} · {periodTitle} · {row.payableClasses} classes · {sessionsOf(row)} sessions x {money(rateOf(row))} = {money(salaryOf(row))}
           </b>
-          <Badge status="Conducted">Payable</Badge>
+          <span className="flex shrink-0 items-center gap-1.5">
+            <Button size="sm" variant="secondary" onClick={() => copyTeacherSlip(row)}>
+              <Copy size={12} /> Copy Slip
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => printTeacherSlip(row)}>
+              <Printer size={12} /> Print Slip
+            </Button>
+          </span>
         </div>
+        {/* Student subtotals as compact inline chips */}
         {studentTotalsOf(row).length > 0 && (
-          <div className="mb-2 rounded-lg bg-mint/40 px-2.5 py-2 text-[11px] text-ink">
-            <b className="font-bold text-brand">Student-wise:</b>{' '}
-            {studentTotalsOf(row)
-              .map((x) => `${x.name} — ${x.classes} classes, ${x.sessions} sessions = ${money(x.amount)}`)
-              .join(' · ')}
-          </div>
-        )}
-        {row.conductedList.length === 0 ? (
-          <p className="text-[11px] text-muted">No conducted classes in this period.</p>
-        ) : (
-          <div className="max-h-96 divide-y divide-line overflow-y-auto overscroll-contain">
-            {chronological(row.conductedList).map((s) => (
-              <div key={s.id} className="flex items-center justify-between gap-2 py-2 text-xs">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <b className="min-w-0 break-words font-semibold text-ink">
-                      {go ? (
-                        <button
-                          type="button"
-                          onClick={() => openStudent(s)}
-                          className="text-left underline-offset-2 hover:text-brand hover:underline"
-                        >
-                          {sessionStudentName(s)}
-                        </button>
-                      ) : (
-                        sessionStudentName(s)
-                      )}
-                    </b>
-                    {s.type === 'Coverup' && <KindTag item={s} />}
-                  </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
-                    <span>{prettyDate(s.date)}{s.date ? ` (${dayName(s.date)})` : ''}</span>
-                    <span>·</span>
-                    <TimeTag t={s.time} compact />
-                    <span>· {s.type === 'Coverup' ? 'Coverup' : 'Regular'} · {sessionDuration(s)} min</span>
-                    <span className="font-semibold text-brand">· {classSalarySessions(s)} session{classSalarySessions(s) > 1 ? 's' : ''} x {money(rateOf(row))} = {money(classSalarySessions(s) * rateOf(row))}</span>
-                  </div>
-                </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setModal({ type: 'record', table: 'sessions', record: s })}
-                  aria-label="Edit class"
-                >
-                  <Pencil size={12} />
-                </Button>
-              </div>
+          <div className="mb-1.5 flex flex-wrap gap-1 text-[11px] leading-tight">
+            {studentTotalsOf(row).map((x) => (
+              <span key={x.name} className="rounded-full bg-mint/60 px-2 py-0.5 text-ink">
+                <b className="font-semibold">{x.name}</b> {x.classes} cls · {x.sessions} sess · {money(x.amount)}
+              </span>
             ))}
           </div>
         )}
-        <div className="mt-2 border-t border-line pt-2 text-[11px] font-bold text-brand">
-          Total: {row.payableClasses} classes · {sessionsOf(row)} sessions x {money(rateOf(row))}/session = {money(salaryOf(row))}
-          {row.conductedList.some((s) => sessionDuration(s) !== 30) &&
-            ' · Longer classes count per 30 minutes (60 min = 2 sessions)'}
-        </div>
-      </div>
-
-      {/* 2. Non-Conducted Classes (Unpaid) */}
-      <div className="rounded-xl border border-line bg-white p-3">
-        <div className="mb-2 flex items-center justify-between">
-          <b className="text-xs font-bold text-ink">
-            Not Conducted ({row.notConductedMarked}) · Showing {row.notConductedList.length} of {row.notConductedMarked}
-          </b>
-          <Badge status="Unpaid">Not Payable</Badge>
-        </div>
-        {row.notConductedList.length === 0 ? (
-          <p className="text-[11px] text-muted">No non-conducted marked classes in this period.</p>
-        ) : (
-          <div className="max-h-96 divide-y divide-line overflow-y-auto overscroll-contain">
-            {chronological(row.notConductedList).map((s) => (
-              <div key={s.id} className="flex items-center justify-between gap-2 py-2 text-xs">
-                <div className="min-w-0">
-                  <b className="block break-words font-semibold text-ink">
-                    {go ? (
-                      <button
-                        type="button"
-                        onClick={() => openStudent(s)}
-                        className="text-left underline-offset-2 hover:text-brand hover:underline"
-                      >
-                        {sessionStudentName(s)}
-                      </button>
-                    ) : (
-                      sessionStudentName(s)
-                    )}
-                  </b>
-                  <div className="mt-0.5 text-[11px] text-muted">
-                    {prettyDate(s.date)}{s.date ? ` (${dayName(s.date)})` : ''} · {s.time || ''} · {s.type === 'Coverup' ? 'Coverup' : 'Regular'} · {sessionDuration(s)} min · Student: {s.studentMark || 'Pending'} · Teacher:{' '}
-                    {s.teacherMark || 'Pending'}
-                    <span className="block font-semibold text-gold">{unpaidReason(s)} — unpaid</span>
+        <div className="grid grid-cols-1 gap-1.5 lg:grid-cols-5">
+          {/* Conducted — dense one line per class */}
+          <div className="rounded-lg border border-line bg-white px-2 py-1.5 lg:col-span-3">
+            <div className="flex items-center justify-between gap-2">
+              <b className="text-[11px] font-bold text-brand">
+                Conducted · Showing {conducted.length} of {row.payableClasses}
+              </b>
+              <Badge status="Conducted">Payable</Badge>
+            </div>
+            {conducted.length === 0 ? (
+              <p className="py-1 text-[11px] text-muted">No conducted classes in this period.</p>
+            ) : (
+              <div className="max-h-[26rem] divide-y divide-line/70 overflow-y-auto overscroll-contain">
+                {conducted.map((s) => (
+                  <div key={s.id} className="flex items-center gap-1 py-[3px] text-[11px] leading-tight">
+                    <span className="min-w-0 flex-1 break-words">
+                      <span className="whitespace-nowrap font-medium text-muted">{shortDate(s.date)}</span>
+                      {' · '}
+                      {studentBtn(s)}
+                      <span className="text-muted">
+                        {' · '}{fmtTime(s.time)} · {s.type === 'Coverup' ? 'Cov' : 'Reg'} · {sessionDuration(s)}m · {classSalarySessions(s)} sess
+                      </span>
+                    </span>
+                    <b className="shrink-0 font-semibold text-brand">{money(classSalarySessions(s) * rateOf(row))}</b>
+                    {editBtn('sessions', s, 'Edit class')}
                   </div>
-                </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setModal({ type: 'record', table: 'sessions', record: s })}
-                  aria-label="Edit class"
-                >
-                  <Pencil size={12} />
-                </Button>
+                ))}
               </div>
-            ))}
+            )}
+            <div className="border-t border-line pt-1 text-[11px] font-bold leading-tight text-brand">
+              Total: {row.payableClasses} classes · {sessionsOf(row)} sessions x {money(rateOf(row))} = {money(salaryOf(row))}
+            </div>
           </div>
-        )}
-      </div>
-
-      {/* 3. Demos Taken (Unpaid) */}
-      <div className="rounded-xl border border-line bg-white p-3">
-        <div className="mb-2 flex items-center justify-between">
-          <b className="text-xs font-bold text-ink">
-            Demos Taken ({row.demosConducted}) · Showing {row.demosList.length} of {row.demosConducted}
-          </b>
-          <KindTag item={{ kind: 'demo' }} label="Unpaid" />
-        </div>
-        {row.demosList.length === 0 ? (
-          <p className="text-[11px] text-muted">No completed demos in this period.</p>
-        ) : (
-          <div className="max-h-96 divide-y divide-line overflow-y-auto overscroll-contain">
-            {chronological(row.demosList).map((d) => (
-              <div key={d.id} className="flex items-center justify-between gap-2 py-2 text-xs">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <b className="min-w-0 break-words font-semibold text-ink">
+          {/* Unpaid — stacked compact lists, grouped reasons */}
+          <div className="flex flex-col gap-1.5 lg:col-span-2">
+            <div className="rounded-lg border border-line bg-white px-2 py-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <b className="text-[11px] font-bold text-ink">
+                  Not Conducted · Showing {notConducted.length} of {row.notConductedMarked}
+                </b>
+                <Badge status="Unpaid">Unpaid</Badge>
+              </div>
+              {notConducted.length === 0 ? (
+                <p className="py-1 text-[11px] text-muted">None in this period.</p>
+              ) : (
+                <div className="max-h-52 overflow-y-auto overscroll-contain">
+                  {groupByReason(notConducted).map(([reason, list]) => (
+                    <div key={reason} className="py-[3px] text-[11px] leading-snug">
+                      <b className="font-semibold text-gold">{reason} ({list.length}):</b>{' '}
+                      {list.map((s, i) => (
+                        <span key={s.id}>
+                          {i > 0 && ' · '}
+                          <span className="whitespace-nowrap text-muted">{shortDate(s.date)}</span> {studentBtn(s)}{' '}
+                          <span className="text-muted">{fmtTime(s.time)} {s.type === 'Coverup' ? 'Cov' : 'Reg'} {sessionDuration(s)}m</span>
+                          {editBtn('sessions', s, 'Edit class')}
+                        </span>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="rounded-lg border border-line bg-white px-2 py-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <b className="text-[11px] font-bold text-ink">
+                  Demos · Showing {demos.length} of {row.demosConducted}
+                </b>
+                <KindTag item={{ kind: 'demo' }} label="Unpaid" />
+              </div>
+              {demos.length === 0 ? (
+                <p className="py-1 text-[11px] text-muted">No completed demos in this period.</p>
+              ) : (
+                <div className="max-h-52 overflow-y-auto overscroll-contain py-[3px] text-[11px] leading-snug">
+                  {demos.map((d, i) => (
+                    <span key={d.id}>
+                      {i > 0 && ' · '}
+                      <span className="whitespace-nowrap text-muted">{shortDate(d.date)}</span>{' '}
                       {go ? (
                         <button
                           type="button"
                           onClick={() => openDemo(d)}
-                          className="break-words text-left underline-offset-2 hover:text-brand hover:underline"
+                          className="font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
                         >
                           {d.name}
                         </button>
                       ) : (
-                        d.name
-                      )}
-                    </b>
-                    <Badge status={d.status}>{d.status}</Badge>
-                  </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
-                    <span>{prettyDate(d.date)}{d.date ? ` (${dayName(d.date)})` : ''} · Demo — unpaid</span>
-                    {d.time && (
-                      <>
-                        <span>·</span>
-                        <TimeTag t={d.time} compact />
-                      </>
-                    )}
-                  </div>
+                        <b className="font-semibold text-ink">{d.name}</b>
+                      )}{' '}
+                      <span className="text-muted">{fmtTime(d.time)} {d.status}</span>
+                      {editBtn('demos', d, 'Edit demo')}
+                    </span>
+                  ))}
                 </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setModal({ type: 'record', table: 'demos', record: d })}
-                  aria-label="Edit demo"
-                >
-                  <Pencil size={12} />
-                </Button>
-              </div>
-            ))}
+              )}
+            </div>
           </div>
-        )}
+        </div>
       </div>
-      </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="space-y-4">
